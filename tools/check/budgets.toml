@@ -1,0 +1,11 @@
+# Word budgets for the prose a session loads. tools/check/prose.py reads this file.
+#
+# A file over its row is cut to fit. A file more than `slack` words under its row has its row lowered, so a
+# trim holds. A row is added or raised only on Tyler's word; a model never proposes a raise.
+
+slack = 50
+
+[files]
+"AGENTS.md" = 1150
+"tools/AGENTS.md" = 375
+".agents/skills/council/SKILL.md" = 400

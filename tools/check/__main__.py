@@ -1,0 +1,72 @@
+"""The harness checks: every rule a script can hold, behind one registry.
+
+Usage, from the repo root:
+    python tools/check                  run every check over the whole tree; exit 1 on any hit
+    python tools/check --subject FILE   check one commit message file (the commit-msg hook)
+    python tools/check --list           print every rule id, what enforces it, and the rule
+
+A hit prints as `path:line  message`, grouped under its rule id, followed by `rule:` and the sentence that
+states the rule, which the check itself carries. Fix the code, or, if the code is right, fix the check and
+say so in the report; a gate has no exceptions and no allow list.
+
+Every hit is also appended to the gate log (tools/gatelog.py). A failure to log never changes the verdict.
+Exit codes: 0 clean, 1 hits, 2 the checker itself failed.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+
+import commits  # noqa: E402
+import core  # noqa: E402
+import gatelog  # noqa: E402
+import instructions  # noqa: E402, F401
+import prose  # noqa: E402, F401
+import skills  # noqa: E402, F401
+import toolsdoc  # noqa: E402, F401
+
+
+def report(hits: list[core.Hit], source: str) -> int:
+    """Print hits grouped by rule, each group ending with its rule; log them, and return the exit code."""
+    for rule in sorted({hit.rule for hit in hits}):
+        print(f"[{rule}]")
+        for hit in sorted((hit for hit in hits if hit.rule == rule), key=lambda hit: (hit.path, hit.line)):
+            where = f"{hit.path}:{hit.line}" if hit.line else hit.path
+            print(f"  {where}  {hit.message}" if where else f"  {hit.message}")
+        print(f"  rule: {core.RULES[rule]}")
+    gatelog.record(source, hits)
+    if hits:
+        print(f"\n{len(hits)} hit(s). Fix the line; if the line is right, the check is wrong: fix it and say so.")
+    return 1 if hits else 0
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["--list"]:
+        for rule in sorted(core.OWNERS):
+            print(f"{rule:20} {core.OWNERS[rule].__module__}.py\n    {core.RULES[rule]}")
+        for rule, home in sorted(core.EXTERNAL.items()):
+            print(f"{rule:20} verify\n    {home}")
+        return 0
+    if argv[:1] == ["--subject"] and len(argv) == 2:
+        lines = Path(argv[1]).read_text(encoding="utf-8").splitlines()
+        fault = commits.subject_fault(lines[0] if lines else "")
+        return report([core.Hit("commit-subject", "", 0, fault)] if fault else [], "commit-msg")
+    if argv:
+        print(__doc__)
+        return 2
+    hits = [hit for function in dict.fromkeys(core.OWNERS.values()) for hit in function()]
+    code = report(hits, "check")
+    if not hits:
+        print(f"harness checks: {len(core.OWNERS)} rules, no hits")
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception as error:  # noqa: BLE001 - a crash must exit 2, never look like a pass or a hit
+        print(f"tools/check failed: {type(error).__name__}: {error}", file=sys.stderr)
+        sys.exit(2)

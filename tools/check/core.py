@@ -1,0 +1,89 @@
+"""Shared parts of the gate package: the Hit record, the file listing, the registry and rule homes.
+
+A check is a function registered under the rule id it enforces. It returns Hits and prints nothing;
+`__main__.py` prints, logs and sets the exit code.
+
+A rule is stated once, where it is enforced: `@check(id, rule=...)` takes the sentence that states the rule,
+and Python refuses a check written without one. A hit prints that sentence, so no prose file repeats it.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Rule ids that verify's other steps hold. Each is stated by the rows of the file named here, a reason
+# beside each row, and the step's own output is what a hit prints. `--list` shows them beside this package's.
+EXTERNAL = {
+    "unsafe-code": "Cargo.toml [workspace.lints.rust], through cargo clippy",
+    "lints": "Cargo.toml [workspace.lints] and clippy.toml, through cargo clippy -D warnings",
+    "fmt": "rustfmt's defaults, through cargo fmt --check",
+    "deps": "deny.toml, through cargo deny check",
+    "tool-lint": "ruff.toml, through ruff check tools",
+    "tool-pins": "tools/pins.toml and rust-toolchain.toml, through tools/pins.py",
+}
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One place a rule is broken. `path` is repo-relative; `line` is 0 when the hit is about a whole file."""
+
+    rule: str
+    path: str
+    line: int
+    message: str
+
+
+Check = Callable[[], Iterable[Hit]]
+OWNERS: dict[str, Check] = {}
+# Each rule id's one statement: the sentence a hit prints.
+RULES: dict[str, str] = {}
+
+
+def check(rule_id: str, *, rule: str) -> Callable[[Check], Check]:
+    """Register a function as the enforcer of a rule id. `rule` is the sentence that states the rule."""
+    if rule_id in OWNERS or rule_id in EXTERNAL:
+        raise ValueError(f"rule id {rule_id!r} already has an enforcer")
+    if not rule.strip():
+        raise ValueError(f"rule id {rule_id!r} has an empty rule: state it in one sentence")
+
+    def register(function: Check) -> Check:
+        OWNERS[rule_id] = function
+        RULES[rule_id] = rule
+        return function
+
+    return register
+
+
+def git(*args: str) -> str:
+    """Run a read-only git command in the repo and return its stdout; raise if git fails."""
+    done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
+    return done.stdout
+
+
+def files() -> list[str]:
+    """Every file git tracks or would track: tracked plus untracked-and-not-ignored, as posix paths."""
+    listed = git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0")
+    return sorted({path for path in listed if path and (ROOT / path).is_file()})
+
+
+def read(path: str) -> str:
+    """The text of a repo file."""
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+def instruction_files() -> list[str]:
+    """Every AGENTS.md, root first."""
+    found = [path for path in files() if Path(path).name == "AGENTS.md"]
+    return sorted(found, key=lambda path: (path.count("/"), path))
+
+
+def prose_files() -> list[str]:
+    """The prose a session loads: instruction files, skills and standing rules."""
+    skills = [path for path in files() if path.startswith(".agents/skills/") and path.endswith("/SKILL.md")]
+    rulings = [path for path in files() if path.startswith("docs/general-rules/") and path.endswith(".md")]
+    return instruction_files() + skills + rulings

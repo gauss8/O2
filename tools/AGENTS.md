@@ -1,0 +1,38 @@
+# tools/ — when to run each
+
+One line per tool: when to run it, and what it must never do. A tool's docstring is its manual; read that
+before running it a new way. Run every tool from the repo root.
+
+## Every change
+
+- `verify.py` — the one check, before saying a change is done and on every push. A failing step is fixed,
+  not skipped; nothing here has an exception or an allow list.
+- `pins.py` — verify's first step, and by hand when a tool seems missing. `pins.toml` holds each tool's
+  version and install line; `rust-toolchain.toml` holds Rust's. A pin moves only on Tyler's word.
+- `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule id, what
+  enforces it and the rule. If a hit lands on code that is right, the check is wrong: fix the check and say
+  so in the report.
+- `hooks/` — git's hooks, wired by `git config core.hooksPath tools/hooks`. `commit-msg` checks the
+  subject; `pre-push` refuses a dirty tree and then runs verify. Never pass `--no-verify`: that is Tyler's
+  alone.
+
+## Leads, never verdicts
+
+- `gatelog.py` — the tally of which rules have fired. Every gate appends its hits. A rule that never fires
+  is a question for Tyler, not a rule to delete.
+- `dispatch.py` — runs a vendor's CLI headless and read-only, and logs the run; by hand it tallies.
+- `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
+
+## Adding a tool
+
+A tool earns a file when a step is mechanical and repeats; a one-off is a scratch script that is not kept.
+A tool is Python on the standard library alone and is read-only unless its name says it changes something.
+
+## Adding a rule
+
+A rule is stated once, by what enforces it; no instruction file repeats it.
+
+- A rule a script can hold is a check in `check/`: `@check("id", rule="...")`, where `rule` is the sentence
+  that states it. Python refuses a check without one, and a hit prints it.
+- A rule the Rust toolchain can hold is a row in `Cargo.toml`, `clippy.toml` or `deny.toml`, its reason on
+  the row. The tool's message is the rule line.
