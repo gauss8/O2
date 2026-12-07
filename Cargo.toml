@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Every crate takes these with `[lints] workspace = true`. verify runs clippy with `-D warnings`, so a
+# "warn" here fails the check. Each row says what it is for; a row with no reason does not belong.
+[workspace.lints.rust]
+# Memory safety is the compiler's job in every crate but the ones that talk to Vulkan. A crate that needs
+# `unsafe` overrides this row in its own manifest, and AGENTS.md lists which crates may.
+unsafe_code = "forbid"
+# Inside an unsafe fn, each unsafe operation still gets its own block and its own SAFETY comment.
+unsafe_op_in_unsafe_fn = "deny"
+# A public item says what it is for; the reader of a crate's API is usually a model that has not read its
+# source.
+missing_docs = "warn"
+# `pub` means reachable from outside the crate. An item only its own crate uses is `pub(crate)`, so a
+# crate's public surface is exactly what another crate may call.
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+# A failure is returned or handled, not turned into a panic in engine code. Tests are exempt (clippy.toml).
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+# A fallible result is not dropped on the floor: `let _ =` on a must-use value, and a `map_err` that throws
+# the cause away, both make a failure vanish while the run reports success.
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+# Silencing a lint states why, in the attribute, so the reason travels with the silence. And it is
+# `#[expect]`, never `#[allow]`: an expectation the code no longer needs warns, so a silence cannot go stale.
+allow_attributes_without_reason = "warn"
+allow_attributes = "warn"
+# Every unsafe block says why it is sound, and holds one unsafe operation, so each SAFETY comment answers
+# for exactly one thing.
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+# A value's destructor runs. `mem::forget` on a GPU resource leaks it without a trace.
+mem_forget = "warn"
+# Floats are compared within a tolerance, never for equality against a constant.
+float_cmp_const = "warn"
+# An engine library does not write to the console; output goes through logging or the profiler. Tests are
+# exempt (clippy.toml).
+print_stdout = "warn"
+print_stderr = "warn"
+# Leftovers from a debugging session or an unfinished build do not land.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

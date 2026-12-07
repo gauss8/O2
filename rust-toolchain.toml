@@ -1,0 +1,6 @@
+# The one Rust version every checkout and every agent builds with. cargo reads this file; nothing else
+# states the version.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
