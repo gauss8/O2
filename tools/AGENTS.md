@@ -24,14 +24,16 @@ before running it a new way. Run every tool from the repo root.
 - `dispatch.py` — runs a vendor's CLI headless and read-only, and logs the run; by hand it tallies.
 - `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
 
+## To-dos
+
+- `issue.py` — the `file-issue` skill's tool. No worker runs it.
+
 ## Adding a tool
 
 A tool earns a file when a step is mechanical and repeats; a one-off is a scratch script that is not kept.
 A tool is Python on the standard library alone and is read-only unless its name says it changes something.
 
 ## Adding a rule
-
-A rule is stated once, by what enforces it; no instruction file repeats it.
 
 - A rule a script can hold is a check in `check/`: `@check("id", rule="...")`, where `rule` is the sentence
   that states it. Python refuses a check without one, and a hit prints it.
