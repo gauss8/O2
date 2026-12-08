@@ -1,0 +1,5 @@
+# LF everywhere (Tyler, 2026-12-06): one line-ending rule, set here, so no tool has to normalise.
+* text=auto eol=lf
+
+*.png binary
+*.spv binary

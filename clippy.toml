@@ -1,0 +1,16 @@
+# Tests may unwrap and panic: a panic is how a test fails. They may print: the runner captures it.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+
+# Banned types and methods, each with its reason. Clippy's `disallowed_types` and `disallowed_methods`
+# report a use; verify fails on the report. A row for a crate's item is added when that crate becomes a
+# dependency: clippy warns about a path it cannot resolve.
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "its iteration order changes from run to run, so a simulation that walks one is not repeatable; use BTreeMap" },
+    { path = "std::collections::HashSet", reason = "its iteration order changes from run to run, so a simulation that walks one is not repeatable; use BTreeSet" },
+]
+disallowed-methods = [
+    { path = "core::mem::transmute", reason = "it reinterprets bits with no check on size, alignment or validity; convert through a typed cast or a checked byte view" },
+]

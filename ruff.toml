@@ -1,0 +1,6 @@
+# The harness's own Python is linted: an undefined name on a rare path is a silent hole in a check.
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "B", "I"]

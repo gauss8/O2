@@ -1,0 +1,6 @@
+#!/bin/sh
+# commit-msg: drop any session trailer a tool added, then check the subject's shape (tools/check).
+# A commit carries one Co-Authored-By trailer at most; a "Claude-Session:" line is never kept.
+sed -i '/^Claude-Session:/d' "$1"
+[ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] && exit 0
+exec python tools/check --subject "$1"

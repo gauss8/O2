@@ -1,0 +1,9 @@
+# Cargo settings for every checkout. This is the only cargo config in the repository.
+
+# A version published less than a week ago is not selected when dependencies are resolved: a hijacked or
+# typo-squatted release is usually caught within days. Versions already in Cargo.lock are not re-checked.
+[registry]
+global-min-publish-age = "7 days"
+
+[resolver]
+incompatible-publish-age = "deny"

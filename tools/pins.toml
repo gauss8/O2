@@ -1,0 +1,32 @@
+# The tools verify needs, each pinned to one version. tools/pins.py reads this file.
+#
+# command  prints the tool's version
+# version  must appear in that output
+# install  what to run when it is missing or off its pin
+#
+# The Rust version is not here: rust-toolchain.toml owns it, and cargo installs it on first use.
+
+[cargo-nextest]
+command = ["cargo", "nextest", "--version"]
+version = "0.9.152"
+install = "cargo install --locked cargo-nextest@0.9.152"
+
+[cargo-deny]
+command = ["cargo", "deny", "--version"]
+version = "0.22.3"
+install = "cargo install --locked cargo-deny@0.22.3"
+
+[ruff]
+command = ["python", "-m", "ruff", "--version"]
+version = "0.17.6"
+install = "python -m pip install --user ruff==0.17.6"
+
+[ast-grep]
+command = ["ast-grep", "--version"]
+version = "0.51.1"
+install = "winget install --id ast-grep.ast-grep -e --version 0.51.1"
+
+[slangc]
+command = ["slangc", "-version"]
+version = "2026.17"
+install = "winget install --id KhronosGroup.VulkanSDK -e --version 1.4.363.0   (Slang ships in the Vulkan SDK)"

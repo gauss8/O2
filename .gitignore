@@ -1,0 +1,11 @@
+# Cargo build output
+/target/
+
+# Python caches from tools/
+__pycache__/
+.ruff_cache/
+
+# Everything that stays on this PC: the working output of a research run (each agent's notes, and the
+# report before it is filed; the kept result is the dated file in docs/research/), and studies of a
+# private project's harness, which a public repository cannot hold.
+/local/
