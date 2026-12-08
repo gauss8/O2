@@ -7,6 +7,9 @@
 # [effort] is each vendor's default reasoning effort; a caller may ask for another. Gemini sits at medium
 # (Tyler, 2026-12-06): at high, one council answer took ten to thirteen minutes of thinking where the other
 # two vendors took under thirty seconds.
+#
+# [tier] is what a brief's `tier:` means: the tier, then each vendor's row for it. A tier is listed once a
+# brief that is run needs it.
 
 [effort]
 claude = "high"
@@ -16,6 +19,7 @@ gemini = "medium"
 [claude] # claude -p --model NAME --effort EFFORT
 opus = "claude-opus-5-5"
 mythos = "claude-mythos-5-2"
+haiku = "claude-haiku-5-5"
 
 [chatgpt] # codex exec -m NAME -c model_reasoning_effort=EFFORT
 astra = "gpt-6.2-astra"
@@ -24,3 +28,6 @@ sol = "gpt-6.2-sol"
 [gemini] # agy --model NAME-EFFORT
 carbon = "gemini-4-carbon"
 neon = "gemini-4-neon"
+
+[tier]
+small = { claude = "haiku" }

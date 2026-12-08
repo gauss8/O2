@@ -1,0 +1,15 @@
+#!/bin/sh
+# reference-transaction: once a push has gone through, or a fetch has moved origin/main, start tools/land.py.
+# git has no post-push hook. It runs this one on every ref change, so all but those two leave at once.
+# A remote-tracking ref moves only after the remote took the push, and by then nothing here can undo it:
+# land.py's failure is reported and never fails git.
+[ "$1" = committed ] || exit 0
+[ -n "$O2_LANDING" ] && exit 0
+moved=
+while read -r _old new ref; do
+    case "$ref" in refs/remotes/origin/*) moved="$moved $ref:$new" ;; esac
+done
+[ -n "$moved" ] || exit 0
+python tools/land.py --hook $moved >&2 ||
+    echo "!! land: tools/land.py could not run. Nothing was opened, merged or cleared; the push stands." >&2
+exit 0

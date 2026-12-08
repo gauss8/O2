@@ -62,9 +62,10 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   verify.py                # the one check
   check/                   # the gate package: one module per concern, one registry
   rules/                   # ast-grep rules for Rust and Slang
-  hooks/                   # git commit-msg and pre-push
+  hooks/                   # git commit-msg, pre-push and reference-transaction
   doctor.py  generate.py  dispatch.py  hook.py  gatelog.py
   issue.py                 # files a to-do from a draft
+  land.py                  # opens a pushed branch's pull request, merges it, clears what has landed
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of a to-do; the backlog itself is GitHub's issues
 
@@ -101,7 +102,9 @@ A slower tier, run on request and never from the push hook: synchronisation and 
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
 
 Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`); `pre-push` refuses a push to `main` and a dirty tree,
-checks the review stamp, then runs `verify`, whose `secret` check reads every commit the push can send.
+checks the review stamp, then runs `verify`, whose `secret` check reads every commit the push can send;
+`reference-transaction` starts `tools/land.py` once a push has gone through or a fetch has moved
+`origin/main`, as "The push agent" below has it.
 
 ## Rust gates
 
@@ -278,7 +281,8 @@ themselves — `tools/`, the lint tables, `clippy.toml`, `deny.toml`, the cargo 
 Tyler, 2026-12-06: GitHub issues on the O2 repository are the to-dos. ElyteLab's to-do files and the
 script that lists them do not carry over. Its sequence does: file the issue, trace and design,
 a design review before a build, the build in a worktree, the landing gate, a commit and a push only on
-Tyler's word, the pull request, Tyler's in-person checks once they resume, Tyler's merge.
+Tyler's word. The push agent then opens the pull request, merges it and clears the branch. Where Tyler's
+in-person checks sit once they resume is not decided.
 
 **What an issue is**
 
@@ -294,7 +298,8 @@ Tyler's word, the pull request, Tyler's in-person checks once they resume, Tyler
   role, never a person.
 - The ready view is a search, `gh issue list --author @me --search "-is:blocked -label:needs-dev"`, and
   `python tools/issue.py --ready` runs it.
-- Filing is `tools/issue.py`, and nothing else wraps `gh`. It takes a draft, four header lines and then
+- Filing is `tools/issue.py`, and nothing else files. The one other tool that calls `gh` is
+  `tools/land.py`, for pull requests. The script takes a draft, four header lines and then
   the template's slots, checks it whole and files it with its labels and relations. The template owns
   the slots and the script reads them from it. `gh issue create --template` cannot do this: without a
   prompt, gh 2.106.0 refuses the flag when no body is given and refuses it beside one.
@@ -323,7 +328,9 @@ Tyler's word, the pull request, Tyler's in-person checks once they resume, Tyler
 - The lead session files, edits and comments on issues without asking each time (Tyler, 2026-12-06). A
   worker never calls `gh`: `dispatch.py` fetches the issue and puts its text in the brief. A worker's
   sandbox may have no network, and fetched text then passes the author rule once, in one place.
-- A commit and a push stay on Tyler's word, so opening a pull request does too. The merge is Tyler's own.
+- A commit and a push stay on Tyler's word. A push is then his word for the rest (Tyler, 2026-12-07):
+  `tools/land.py` opens the branch's pull request and merges it, and no session does either by hand. It
+  never pushes, never deletes a branch on GitHub, and reads no issue or pull request text.
 - Nobody closes an issue by hand to tidy; closing as not planned is Tyler's.
 
 **One pull request per issue, merged by squash** (Tyler, 2026-12-06)
@@ -341,10 +348,37 @@ Tyler's word, the pull request, Tyler's in-person checks once they resume, Tyler
 - `main` takes no push. A ruleset on GitHub requires the pull request and refuses a force push or a
   delete, with no bypass, and `pre-push` says so first.
 
+**The push agent** (Tyler, 2026-12-07)
+
+- **What starts it** is git's `reference-transaction` hook. git has no post-push hook. It runs this one on
+  every ref change, and a remote-tracking ref changes only once the remote has taken the push. For any
+  other ref the hook leaves at its first line; that costs about 0.17 s a commit on Tyler's PC.
+- **A push that went through**, `origin/NN-short-name` now at the local branch's tip, gets a pull request
+  if the branch has none open, and that pull request is merged by squash at exactly the pushed commit.
+- **It merges only what `verify` passed.** The commit must be the one `verify` last recorded in this
+  checkout, and the branch must hold `origin/main`'s head. Otherwise the pull request stays open and the
+  report says why.
+- **The clean-up** runs straight after that merge, and again whenever a fetch moves `origin/main`, which
+  covers a merge made on GitHub; `doctor.py` fetches at the start of work. Nothing runs in the
+  background. "Merged" is read from GitHub's record of the pull request and the head it merged, never
+  from the history: a local branch is deleted only when its tip is that head or is held by it. Local
+  `main` moves only by a fast-forward.
+- **A script drives and a model writes.** `tools/land.py` does every step and is the only caller of
+  `gh`. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
+  commits and their diff; the script checks that text, adds `Closes #NN` itself and posts it. So no
+  brief class means "may call `gh`", and the clean-up uses no model.
+- **The writer is Claude's small tier whoever pushed**: a git hook cannot tell which tool ran git, and it
+  has no session to spawn a native subagent from, so the run goes through `dispatch.py`. If the model
+  cannot run or its text is refused, the title is the last commit's subject: a merge never waits on a
+  model.
+- **It reports** in the output of the push or the fetch that started it, and to a log. A failure never
+  fails the push: push again, or run `python tools/land.py --clear`. The script's docstring lists what
+  it leaves alone.
+
 **Git checks**
 
-- `commit-subject` holds the shape today: `Issue #NN: what changed`, else `Area: what changed`. Nothing
-  checks a pull request's title yet.
+- `commit-subject` holds the shape today: `Issue #NN: what changed`, else `Area: what changed`.
+  `tools/land.py` holds a pull request's title to the first shape when it opens one.
 - The three below are issue #8.
 - To add: on a branch named `NN-…` every commit carries that number.
 - To add: at push, every `#NN` in a pushed subject names an open issue — not a pull request, and not a
@@ -378,7 +412,8 @@ The engine's own work — the solver family first — starts after step 4.
 
 Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script are built,
 and the two issue checks are issue #8. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
-form, for the `council` skill, and one brief, `issue-drafter`, is written with no generated form yet.
+form, for the `council` skill and the push agent; `models.toml` names one tier, small, for Claude alone;
+and two briefs, `issue-drafter` and `pr-writer`, are written with no generated form yet.
 Filing the rest as parent issues is issue #7.
 
 ## Crates this layout assumes
@@ -407,3 +442,5 @@ From the stack study, and accepted by Tyler:
 - Whether the workspace `.agents/hooks.json` applies in the Antigravity CLI.
 - The exact shape of Slang's reflection JSON.
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
+- The push agent against GitHub. Each case was tried in a scratch clone with a stand-in for `gh`; its
+  first real run is the first push made after it landed.
