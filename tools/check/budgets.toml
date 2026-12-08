@@ -7,6 +7,6 @@ slack = 50
 
 [files]
 "AGENTS.md" = 1150
-"tools/AGENTS.md" = 375
+"tools/AGENTS.md" = 400
 ".agents/skills/council/SKILL.md" = 400
 ".agents/skills/file-issue/SKILL.md" = 475

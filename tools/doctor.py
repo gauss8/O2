@@ -39,7 +39,7 @@ import verify  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOKS = "tools/hooks"
-REQUIRED_HOOKS = ("commit-msg", "pre-push")
+REQUIRED_HOOKS = ("commit-msg", "pre-push", "reference-transaction")
 MAIN = "origin/main"
 ACT, LEAD, FACT = "!!", "--", "  "
 Line = tuple[str, str]
@@ -139,7 +139,7 @@ def hooks() -> Iterable[Line]:
             faults += 1
             yield ACT, f"{path} is not executable in the index: `git update-index --chmod=+x {path}`"
     if wired == HOOKS and not faults:
-        yield FACT, f"git runs {' and '.join(REQUIRED_HOOKS)} from {HOOKS}"
+        yield FACT, f"git runs {', '.join(REQUIRED_HOOKS)} from {HOOKS}"
 
 
 def branches() -> Iterable[Line]:

@@ -1,0 +1,504 @@
+"""land: open the pull request for a pushed branch, merge it, and clear the branches that have landed.
+
+Usage, from the repo root:
+    python tools/land.py --hook REF:SHA ...   what tools/hooks/reference-transaction calls; not for a hand
+    python tools/land.py --clear              fetch, then clear what has landed: for when a hook's run could not
+    python tools/land.py --last               print the last report again
+
+git runs the hook when a remote-tracking ref moves, and this script acts on two moves.
+
+`origin/NN-short-name` moved to the tip of the local branch of that name: a push went through.
+    1. If the branch has no open pull request, one is opened: title `Issue #NN: what changed`, body ending
+       `Closes #NN`. The title and the description are written by the `pr-writer` brief (harness/agents/), run
+       read-only through tools/dispatch.py on Claude's small tier. If the model cannot run, or its text fails
+       a check below, the title is the last commit's subject and the body is the closing line alone.
+    2. The pull request is merged by squash, at exactly the commit that was pushed.
+    3. The clear below runs.
+
+`origin/main` moved: a fetch brought a merge in. The clear runs.
+    Local `main` is fast-forwarded to `origin/main`. Each local branch whose pull request GitHub shows as
+    merged, at the branch's tip or at a commit that holds it, is deleted with its remote-tracking ref; if it
+    is the branch checked out, the checkout moves to `main` first.
+
+What is left alone, each with a line in the report that says why:
+    a branch not named `NN-short-name`, or whose NN is not an open issue here: no pull request is opened
+    a commit GitHub already merged: no second pull request for it
+    a pull request that is a draft, conflicts, or is not into `main`: not merged
+    a commit verify has no pass on record for in this checkout, or a branch that does not hold
+        `origin/main`'s head: not merged, since main takes only a tree verify passed
+    a branch whose pull request is open or was closed without a merge, or that holds a commit its merged
+        pull request does not: kept
+    a merged branch checked out with uncommitted changes, or in another worktree: kept
+    `main`, when it holds a commit `origin/main` does not: it changes only by a fast-forward
+
+The model's text is refused, and the plain title used, when the title is not one line `Issue #NN: ...` of at
+most 100 characters with this branch's number; when the description is empty or over 4,000 characters; when
+either names an issue to close, which would close it at the merge; when a line looks like a secret
+(tools/check/leaks.py); or when it holds a path into a user's folder.
+
+This script never pushes, never deletes a branch on GitHub, and reads no issue or pull request text: the
+model is given the commits and their diff, so nothing another account wrote reaches it.
+
+The report prints as it goes: `  ` done, `--` left alone, `!!` failed. It is also appended to a log in the
+git common directory, because a caller that captures git's output never shows it. A failure here never
+fails the push or the fetch that started it: push again, or run --clear, once the cause is fixed.
+
+Exit codes: 0 done; 1 a `!!` line under --clear; 2 usage.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
+
+import dispatch  # noqa: E402
+import gatelog  # noqa: E402
+import issue  # noqa: E402
+import leaks  # noqa: E402
+import verify  # noqa: E402
+
+ROOT = TOOLS.parent
+BRIEF = ROOT / "harness" / "agents" / "pr-writer.md"
+MAIN = "origin/main"
+LOG = "o2-land.log"
+HEADER = "== land"
+# Set for every git command run here; tools/hooks/reference-transaction leaves at once when it finds it.
+GUARD = "O2_LANDING"
+BRANCH = re.compile(r"(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*")
+PULL = re.compile(r"/pull/(\d+)\s*$", re.MULTILINE)
+FENCE = re.compile(r"^\s*(?:```|~~~)")
+# The words GitHub closes an issue on at a merge, before a number or a link.
+CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*(?:[\w.-]+/[\w.-]+)?(?:#\d|https?://)", re.I)
+HOME = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]|/home/\w|/users/\w")
+TITLE_MAX = 100
+DESCRIPTION_MAX = 4000
+WRITER_TIMEOUT = 180
+FIELDS = "number,state,headRefOid,url,isCrossRepository"
+# GitHub works out whether a new pull request can merge a moment after it is opened.
+WAITS, WAIT_SECONDS = 10, 3
+
+
+class Report:
+    """What this run did, left alone and failed at. A line prints as it is added."""
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def _add(self, mark: str, text: str) -> None:
+        if not self.lines:
+            print(HEADER, flush=True)
+        self.lines.append(f"{mark} {text}")
+        print(self.lines[-1], flush=True)
+
+    def did(self, text: str) -> None:
+        self._add("  ", text)
+
+    def left(self, text: str) -> None:
+        self._add("--", text)
+
+    def failed(self, text: str) -> None:
+        self._add("!!", text)
+
+    @property
+    def failures(self) -> int:
+        return sum(line.startswith("!!") for line in self.lines)
+
+    def keep(self) -> None:
+        """Append the report to the log. Never raises: the work is done whether or not it is logged."""
+        if not self.lines:
+            return
+        try:
+            with log_path().open("a", encoding="utf-8") as log:
+                log.write(f"{HEADER} {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n" + "\n".join(self.lines) + "\n")
+        except Exception as error:  # noqa: BLE001 - see the docstring
+            print(f"land: the report was not logged ({type(error).__name__}: {error})", file=sys.stderr)
+
+
+def log_path() -> Path:
+    """Where the reports are kept: beside the gate log."""
+    return gatelog.log_path().with_name(LOG)
+
+
+def git(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run git in the repo, marked so that the hook which started this script does not start it again."""
+    env = {**os.environ, GUARD: "1"}
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
+
+
+def ask(*args: str) -> str | None:
+    """What a git command printed, or None if git refused it."""
+    done = git(*args)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def refusal(*args: str) -> str:
+    """Run a git command that changes something: empty if it worked, else the last line git said."""
+    done = git(*args)
+    if done.returncode == 0:
+        return ""
+    return (done.stderr.strip().splitlines() or [f"exit {done.returncode}"])[-1]
+
+
+def holds(ancestor: str, descendant: str) -> bool:
+    """Whether `descendant` contains the commit `ancestor`. False if either is not in this clone."""
+    return git("merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
+
+
+def pull_requests(branch: str) -> list[dict]:
+    """This repository's own pull requests from `branch`, newest first. A fork's are another account's."""
+    found = json.loads(issue.asked("pr", "list", "--head", branch, "--state", "all", "--limit", "50", "--json", FIELDS))
+    return [pr for pr in found if not pr["isCrossRepository"]]
+
+
+# --- the pull request's text
+
+
+def brief() -> tuple[str, str]:
+    """The pr-writer brief: its tier, and its body."""
+    _, front, body = BRIEF.read_text(encoding="utf-8").split("---\n", 2)
+    tier = re.search(r"^tier:\s*(\S+)", front, re.MULTILINE)
+    if tier is None:
+        raise ValueError(f"{BRIEF.name} names no tier")
+    return tier[1], body.strip()
+
+
+def prompt_for(body: str, branch: str, number: int, sha: str) -> str:
+    """The brief, then the push as data: the commits, the files and as much of the diff as fits."""
+    base = ask("merge-base", MAIN, sha) or MAIN
+    commits = ask("log", "--reverse", "--format=- %s%n%b", f"{base}..{sha}") or "(could not be read)"
+    stat = ask("diff", "--stat", "--no-color", base, sha) or "(could not be read)"
+    head = (
+        f"{body}\n\n## The push\n\nBranch: {branch}\nIssue number: {number}\n\n"
+        f"Commits, oldest first:\n{commits}\n\nFiles changed:\n{stat}\n\nThe diff:\n"
+    )
+    diff = ask("diff", "--no-ext-diff", "--no-color", base, sha) or ""
+    room = max(dispatch.MAX_PROMPT - len(head) - 200, 0)
+    if len(diff) > room:
+        diff = f"{diff[:room]}\n(the diff is cut here, {len(diff) - room:,} characters short: read the files)"
+    return head + diff
+
+
+def parsed(answer: str) -> tuple[str, str]:
+    """The title and the description in the model's answer; an empty title if it has no `Title:` line."""
+    lines = answer.strip().splitlines()
+    if len(lines) > 1 and FENCE.match(lines[0]) and FENCE.match(lines[-1]):
+        lines = lines[1:-1]  # the block it was told to return, fence and all
+    start = next((index for index, line in enumerate(lines) if line.startswith("Title:")), None)
+    if start is None:
+        return "", ""
+    return lines[start].removeprefix("Title:").strip(), "\n".join(lines[start + 1 :]).strip()
+
+
+def text_fault(title: str, description: str, number: int) -> str | None:
+    """Why the model's text is not posted, or None if it is fit to post."""
+    if not re.fullmatch(rf"Issue #{number}: \S.*", title):
+        return f"its title is not one line `Issue #{number}: what changed`"
+    if len(title) > TITLE_MAX:
+        return f"its title is {len(title)} characters; the most is {TITLE_MAX}"
+    if not description:
+        return "it gave no description"
+    if len(description) > DESCRIPTION_MAX:
+        return f"its description is {len(description):,} characters; the most is {DESCRIPTION_MAX:,}"
+    for line in (title, *description.splitlines()):
+        if CLOSING.search(line):
+            return "it names an issue to close, which the merge would then close"
+        kind = leaks.kind(line)
+        if kind:
+            return f"a line looks like {kind}"
+        if HOME.search(line):
+            return "it holds a path into a user's folder"
+    return None
+
+
+def written(branch: str, number: int, sha: str) -> tuple[str, str] | str:
+    """The model's title and description, or why there is none to use. Never raises."""
+    try:
+        tier, body = brief()
+        name = dispatch.tier(tier, "claude")
+        done = dispatch.run(
+            "claude",
+            name,
+            prompt_for(body, branch, number, sha),
+            kind="pr-text",
+            effort="low",
+            tags={"branch": branch},
+            timeout=WRITER_TIMEOUT,
+        )
+    except Exception as error:  # noqa: BLE001 - whatever stops the model, the plain title is the answer
+        return f"the pr-writer could not be run ({type(error).__name__}: {error})"
+    if done.status != "ok":
+        said = done.error.splitlines()[0][:200] if done.error else "no answer"
+        return f"the pr-writer's run was {done.status}: {said}"
+    title, description = parsed(done.output)
+    fault = text_fault(title, description, number)
+    return f"the pr-writer's text was refused: {fault}" if fault else (title, description)
+
+
+def plain_title(branch: str, number: int, sha: str) -> str:
+    """The last commit's subject if it names this issue, else the branch's own name as words."""
+    subject = ask("log", "-1", "--format=%s", sha) or ""
+    if subject.startswith(f"Issue #{number}: ") and len(subject) <= TITLE_MAX:
+        return subject
+    return f"Issue #{number}: {branch.partition('-')[2].replace('-', ' ')}"
+
+
+# --- a push went through
+
+
+def issue_fault(number: int) -> str | None:
+    """Why `Closes #number` cannot be written, or None if the number is an open issue here."""
+    done = issue.gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}")
+    if done.returncode != 0:
+        if "HTTP 404" in done.stderr:
+            return f"there is no issue #{number} here"
+        raise issue.GhError(f"#{number} could not be looked up: {done.stderr.strip()}")
+    found = json.loads(done.stdout)
+    if "pull_request" in found:
+        return f"#{number} is a pull request, not an issue"
+    return None if found["state"] == "open" else f"issue #{number} is closed"
+
+
+def open_pull_request(branch: str, number: int, sha: str, report: Report) -> int | None:
+    """Open the branch's pull request and return its number, or None if gh did not open it."""
+    text = written(branch, number, sha)
+    if isinstance(text, str):
+        title, body = plain_title(branch, number, sha), f"Closes #{number}\n"
+    else:
+        title, body = text[0], f"{text[1]}\n\nCloses #{number}\n"
+    done = issue.gh("pr", "create", "--head", branch, "--base", "main", "--title", title, "--body-file", "-", body=body)
+    opened = PULL.search(done.stdout)
+    if opened is None:
+        report.failed(f"{branch}: gh did not open a pull request (exit {done.returncode}): {done.stderr.strip()}")
+        return None
+    report.did(f"opened #{opened[1]} for {branch}: {title}\n   {done.stdout.strip().splitlines()[-1]}")
+    if isinstance(text, str):
+        report.left(f"#{opened[1]} has the plain title and no description: {text}")
+    return int(opened[1])
+
+
+def merge(number: int, branch: str, sha: str, report: Report) -> bool:
+    """Merge the pull request by squash at `sha`, if everything it rests on holds. True if it merged."""
+    record = verify.recorded()
+    if record is None or record[1] != sha or record[0] != ask("rev-parse", f"{sha}^{{tree}}"):
+        report.left(
+            f"#{number} is open and was not merged: verify has no pass on record in this checkout for "
+            f"{sha[:7]}, and main takes only a tree verify passed"
+        )
+        return False
+    said = refusal("fetch", "-q", "--no-write-fetch-head", "origin", "main")
+    if said:
+        report.failed(f"#{number} is open and was not merged: {MAIN} could not be fetched: {said}")
+        return False
+    if not holds(MAIN, sha):
+        report.left(
+            f"#{number} is open and was not merged: {branch} does not hold {MAIN}'s head, so the squash would "
+            "put a tree on main that verify never saw. Bringing main in is the dev's word"
+        )
+        return False
+    fields = "state,isDraft,baseRefName,headRefOid,mergeable"
+    for _ in range(WAITS):
+        held = json.loads(issue.asked("pr", "view", str(number), "--json", fields))
+        if held["mergeable"] != "UNKNOWN":
+            break
+        time.sleep(WAIT_SECONDS)
+    why = None
+    if held["state"] != "OPEN":
+        why = f"GitHub shows it as {held['state'].lower()}"
+    elif held["isDraft"]:
+        why = "it is a draft"
+    elif held["baseRefName"] != "main":
+        why = f"it is into {held['baseRefName']}, not main"
+    elif held["headRefOid"] != sha:
+        why = f"GitHub holds {held['headRefOid'][:7]} for it, not the {sha[:7]} that was pushed"
+    elif held["mergeable"] == "CONFLICTING":
+        why = "it conflicts with main"
+    if why:
+        report.left(f"#{number} was not merged: {why}")
+        return False
+    done = issue.gh("pr", "merge", str(number), "--squash", "--match-head-commit", sha)
+    if done.returncode != 0:
+        report.failed(f"#{number} was not merged: gh said: {done.stderr.strip() or f'exit {done.returncode}'}")
+        return False
+    report.did(f"merged #{number} by squash, at {sha[:7]}")
+    said = refusal("fetch", "-q", "--no-write-fetch-head", "origin", "main")
+    if said:
+        report.failed(f"{MAIN} could not be fetched after the merge, so nothing was cleared: {said}")
+        return False
+    return True
+
+
+def pushed(branch: str, sha: str, report: Report) -> bool:
+    """Carry a branch whose push went through. True if it was merged, so the clear is owed."""
+    if ask("rev-parse", "-q", "--verify", f"refs/heads/{branch}") != sha:
+        return False  # a fetch brought this commit: it was not pushed from here
+    named = BRANCH.fullmatch(branch)
+    if named is None:
+        report.left(f"{branch}: not named NN-short-name, so no issue is its own and no pull request was opened")
+        return False
+    number = int(named[1])
+    found = pull_requests(branch)
+    for pr in found:
+        if pr["state"] == "MERGED" and pr["headRefOid"] == sha:
+            report.left(f"{branch}: #{pr['number']} already merged {sha[:7]}, so no pull request was opened")
+            return False
+    current = next((pr for pr in found if pr["state"] == "OPEN"), None)
+    if current is not None:
+        report.left(f"{branch}: #{current['number']} is already open, so no second one was opened\n   {current['url']}")
+        return merge(current["number"], branch, sha, report)
+    fault = issue_fault(number)
+    if fault:
+        report.left(f"{branch}: {fault}, so no pull request was opened")
+        return False
+    opened = open_pull_request(branch, number, sha, report)
+    return opened is not None and merge(opened, branch, sha, report)
+
+
+# --- clearing what has landed
+
+
+def landed_by(tip: str, found: list[dict]) -> tuple[dict | None, str]:
+    """The merged pull request that holds everything on a branch, or None and why the branch is kept."""
+    merged = [pr for pr in found if pr["state"] == "MERGED"]
+    for pr in merged:
+        if pr["headRefOid"] == tip or holds(tip, pr["headRefOid"]):
+            return pr, ""
+    current = next((pr for pr in found if pr["state"] == "OPEN"), None)
+    if current is not None:
+        return None, f"its pull request #{current['number']} is open"
+    if merged:
+        number, head = merged[0]["number"], merged[0]["headRefOid"][:7]
+        return None, f"it holds a commit that #{number} did not merge: it is at {tip[:7]}, and {head} was merged"
+    if found:
+        return None, f"its pull request #{found[0]['number']} was closed without a merge"
+    return None, "it has no pull request"
+
+
+def forward(current: str | None, report: Report) -> None:
+    """Fast-forward local main to origin/main, checked out or not. Nothing else ever moves main."""
+    local = ask("rev-parse", "-q", "--verify", "refs/heads/main")
+    remote = ask("rev-parse", "-q", "--verify", f"refs/remotes/{MAIN}")
+    if not local or not remote or local == remote:
+        return
+    if not holds(local, remote):
+        report.left(f"main holds a commit {MAIN} does not, and it changes only by a fast-forward")
+        return
+    if current == "main":
+        said = refusal("merge", "-q", "--ff-only", MAIN)
+    else:
+        # A fetch from this clone into main: git refuses it unless it is a fast-forward, and refuses it when
+        # another worktree has main checked out.
+        said = refusal("fetch", "-q", "--no-write-fetch-head", ".", f"refs/remotes/{MAIN}:refs/heads/main")
+    if said:
+        report.left(f"main was not fast-forwarded: {said}")
+    else:
+        report.did(f"fast-forwarded main to {MAIN}, {remote[:7]}")
+
+
+def clear(report: Report) -> None:
+    """Fast-forward main, and delete each local branch that GitHub shows as merged."""
+    current = ask("symbolic-ref", "-q", "--short", "HEAD")
+    gone: list[tuple[str, dict]] = []
+    try:
+        rows = ask("for-each-ref", "refs/heads", "--format=%(refname:short) %(objectname)") or ""
+        for row in rows.splitlines():
+            name, _, tip = row.partition(" ")
+            if name == "main":
+                continue
+            pr, why = landed_by(tip, pull_requests(name))
+            if pr is None:
+                report.left(f"kept {name}: {why}")
+            else:
+                gone.append((name, pr))
+    except issue.GhError as error:
+        report.failed(f"GitHub could not be asked which branches have landed, so none was cleared: {error}")
+        gone = []
+    for name, pr in list(gone):
+        if name != current:
+            continue
+        said = "it is checked out with changes that are not committed"
+        if ask("status", "--porcelain", "--untracked-files=no") == "":
+            said = refusal("checkout", "-q", "main")
+            said = f"git would not switch to main: {said}" if said else ""
+        if said:
+            gone.remove((name, pr))
+            report.left(f"kept {name}: #{pr['number']} merged it, but {said}")
+        else:
+            current = "main"
+            report.did(f"switched from {name} to main")
+    forward(current, report)
+    for name, pr in gone:
+        said = refusal("branch", "-D", name)
+        if said:
+            report.left(f"kept {name}: #{pr['number']} merged it, but git would not delete it: {said}")
+            continue
+        report.did(f"deleted {name}: #{pr['number']} merged it")
+        remote = f"refs/remotes/origin/{name}"
+        if ask("rev-parse", "-q", "--verify", remote) == pr["headRefOid"]:
+            refusal("update-ref", "-d", remote)  # GitHub deletes the branch at the merge; this is its record
+
+
+# --- entry
+
+
+def hooked(pairs: list[str], report: Report) -> None:
+    """Act on the remote-tracking refs the hook saw move, each given as REF:SHA."""
+    main_moved = merged = False
+    for pair in pairs:
+        ref, _, sha = pair.rpartition(":")
+        name = ref.removeprefix("refs/remotes/origin/")
+        if name == "main":
+            main_moved = True
+        elif name != "HEAD" and sha.strip("0"):
+            try:
+                merged = pushed(name, sha, report) or merged
+            except issue.GhError as error:
+                report.failed(f"{name}: GitHub could not be reached, so nothing was opened or merged: {error}")
+    if main_moved or merged:
+        clear(report)
+
+
+def last() -> int:
+    path = log_path()
+    blocks = path.read_text(encoding="utf-8").split(f"{HEADER} ") if path.exists() else []
+    print(f"{HEADER} {blocks[-1]}".rstrip() if len(blocks) > 1 else "land has not reported yet")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    if argv == ["--last"]:
+        return last()
+    by_hand = argv == ["--clear"]
+    if not by_hand and (argv[:1] != ["--hook"] or len(argv) < 2):
+        print(__doc__)
+        return 2
+    report = Report()
+    try:
+        if by_hand:
+            said = refusal("fetch", "-q", "--prune", "origin")
+            if said:
+                report.failed(f"could not fetch from origin, so this clears from what is already here: {said}")
+            clear(report)
+            if not report.lines:
+                report.did("nothing to clear: main is at origin/main and no local branch has landed")
+        else:
+            hooked(argv[1:], report)
+    except Exception as error:  # noqa: BLE001 - a crash is a line of the report: the push or the fetch stands
+        report.failed(f"land.py stopped ({type(error).__name__}: {error}); what is above was done")
+    report.keep()
+    return 1 if by_hand and report.failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

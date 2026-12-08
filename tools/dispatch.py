@@ -15,7 +15,8 @@ The three CLIs, each unmodified and signed in with its own plan:
                             because agy's docs say a run with no mode named picks auto, which
                             approves edits
 A worker may read the repo and changes nothing. harness/models.toml names the models and each vendor's
-default effort; a caller may ask for another of EFFORTS.
+default effort; a caller may ask for another of EFFORTS. It also says which model a brief's tier means for a
+vendor: `tier()`.
 
 The log is JSON lines beside the gate log, in the git common directory (shared by every worktree, never
 committed): one object per run with the time, kind, vendor, model, effort, CLI version, status, seconds, the
@@ -93,6 +94,11 @@ class Run:
 def models() -> dict:
     """harness/models.toml: each vendor's default effort, and its table of short name to model name."""
     return tomllib.loads(MODELS.read_text(encoding="utf-8"))
+
+
+def tier(name: str, vendor: str) -> str:
+    """The row of `vendor`'s table that harness/models.toml gives the tier `name`, for `run()`."""
+    return models()["tier"][name][vendor]
 
 
 def log_path() -> Path:

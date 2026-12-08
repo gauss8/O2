@@ -14,8 +14,10 @@ before running it a new way. Run every tool from the repo root.
   enforces it and the rule. If a hit lands on code that is right, the check is wrong: fix the check and say
   so in the report.
 - `hooks/` — git's hooks, wired by `git config core.hooksPath tools/hooks`. `commit-msg` checks the
-  subject; `pre-push` refuses a dirty tree, then runs verify. Never pass `--no-verify`: that is Tyler's
-  alone.
+  subject; `pre-push` refuses a dirty tree, then runs verify. `reference-transaction` starts `land.py`.
+  Never pass `--no-verify`: that is Tyler's alone.
+- `land.py` — after a push: opens the branch's pull request, merges it, clears what landed. By hand only
+  `--clear` and `--last`.
 
 ## Leads, never verdicts
 
