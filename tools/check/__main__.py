@@ -24,6 +24,7 @@ import commits  # noqa: E402
 import core  # noqa: E402
 import gatelog  # noqa: E402
 import instructions  # noqa: E402, F401
+import leaks  # noqa: E402, F401
 import prose  # noqa: E402, F401
 import skills  # noqa: E402, F401
 import toolsdoc  # noqa: E402, F401

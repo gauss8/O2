@@ -11,9 +11,15 @@ The steps, each a gate with no exceptions:
     test      cargo nextest, then the doc tests nextest does not run
     deps      cargo deny check
     harness   every harness rule over the whole tree (tools/check)
+    record    note the tree that passed, so another tool can tell whether the tree has changed since
 
 Nothing is piped and nothing is filtered: a step's own output is what you read. The pre-push hook runs this
 script, so a push carries only a tree that passed. Exit code: 0 passed, otherwise the failing step's code.
+
+The record is one line, `tree head time`, in this worktree's git directory (never committed). `tree` is the
+hash git gives the working tree as it stands: every tracked file plus every file git would track. It is
+taken before the steps and again after them; if the two differ, something edited the tree while verify ran,
+the run checked neither tree whole, and it fails. tools/doctor.py reads the record.
 
 Not here yet, and added with the code they check: the shader build, the host-and-shader layout step, the GPU
 tests under the validation layer, and each kernel against its CPU reference.
@@ -21,8 +27,12 @@ tests under the validation layer, and each kernel against its CPU reference.
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,6 +41,7 @@ import pins  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
+RECORD = "o2-verified-tree"
 
 STEPS: list[tuple[str, list[list[str]]]] = [
     ("tools", [[PYTHON, "-m", "ruff", "check", "tools"]]),
@@ -48,6 +59,41 @@ STEPS: list[tuple[str, list[list[str]]]] = [
 ]
 
 
+def _git(*args: str, env: dict[str, str] | None = None) -> str:
+    """Run git in the repo and return what it printed; raise if git fails."""
+    done = subprocess.run(["git", *args], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+def working_tree() -> str:
+    """The hash git gives the working tree as it stands: tracked files plus those git would track.
+
+    The files are added to a scratch copy of the index, so the real index and the tree are left alone.
+    """
+    index = ROOT / _git("rev-parse", "--git-path", "index")
+    with tempfile.TemporaryDirectory() as folder:
+        scratch = Path(folder) / "index"
+        if index.is_file():
+            shutil.copyfile(index, scratch)
+        env = {**os.environ, "GIT_INDEX_FILE": str(scratch)}
+        _git("add", "--all", env=env)
+        return _git("write-tree", env=env)
+
+
+def record_path() -> Path:
+    """Where the record is kept: this worktree's git directory."""
+    return (ROOT / _git("rev-parse", "--git-path", RECORD)).resolve()
+
+
+def recorded() -> tuple[str, str, str] | None:
+    """The tree verify last passed here, the commit it was on and the time, or None if it never passed."""
+    path = record_path()
+    if not path.is_file():
+        return None
+    parts = path.read_text(encoding="utf-8").split()
+    return (parts[0], parts[1], parts[2]) if len(parts) == 3 else None
+
+
 def main() -> int:
     print("== pins", flush=True)
     problems = pins.faults()
@@ -57,6 +103,11 @@ def main() -> int:
         print("FAILED: pins")
         return 1
     env = pins.environment()
+    try:
+        before = working_tree()
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"FAILED: record: the working tree could not be hashed ({error})")
+        return 1
     for name, commands in STEPS:
         print(f"== {name}", flush=True)
         for command in commands:
@@ -64,6 +115,20 @@ def main() -> int:
             if code != 0:
                 print(f"FAILED: {name} (exit {code}): {' '.join(command)}")
                 return code
+    print("== record", flush=True)
+    try:
+        if working_tree() != before:
+            print("FAILED: record: the tree changed while verify ran, so neither tree was checked whole. Run it again.")
+            return 1
+        try:
+            head = _git("rev-parse", "HEAD")
+        except subprocess.CalledProcessError:
+            head = "none"  # no commit yet
+        record_path().write_text(f"{before} {head} {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n", encoding="utf-8")
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"FAILED: record: the verified tree could not be recorded ({error})")
+        return 1
+    print(f"  tree {before[:12]}")
     print("== verify passed")
     return 0
 

@@ -5,15 +5,16 @@ before running it a new way. Run every tool from the repo root.
 
 ## Every change
 
+- `doctor.py` — before starting work: what needs doing first.
 - `verify.py` — the one check, before saying a change is done and on every push. A failing step is fixed,
   not skipped; nothing here has an exception or an allow list.
-- `pins.py` — verify's first step, and by hand when a tool seems missing. `pins.toml` holds each tool's
-  version and install line; `rust-toolchain.toml` holds Rust's. A pin moves only on Tyler's word.
+- `pins.py` — verify's first step. `pins.toml` holds each tool's version and install line;
+  `rust-toolchain.toml` holds Rust's. A pin moves only on Tyler's word.
 - `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule id, what
   enforces it and the rule. If a hit lands on code that is right, the check is wrong: fix the check and say
   so in the report.
 - `hooks/` — git's hooks, wired by `git config core.hooksPath tools/hooks`. `commit-msg` checks the
-  subject; `pre-push` refuses a dirty tree and then runs verify. Never pass `--no-verify`: that is Tyler's
+  subject; `pre-push` refuses a dirty tree, then runs verify. Never pass `--no-verify`: that is Tyler's
   alone.
 
 ## Leads, never verdicts
