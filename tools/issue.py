@@ -241,6 +241,19 @@ def asked(*args: str) -> str:
     return done.stdout
 
 
+def not_open(number: int) -> str | None:
+    """Why `number` is not an open issue here, or None if it is one. Asks GitHub."""
+    done = gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}")
+    if done.returncode != 0:
+        if "HTTP 404" in done.stderr:
+            return f"there is no issue #{number} here"
+        raise GhError(f"#{number} could not be looked up: {done.stderr.strip()}")
+    found = json.loads(done.stdout)
+    if "pull_request" in found:
+        return f"#{number} is a pull request, not an issue"
+    return None if found["state"] == "open" else f"issue #{number} is closed"
+
+
 def check_against_github(draft: Draft) -> None:
     """Add a fault for each label the repository lacks and each number that is not an open issue here."""
     have = sorted(row["name"] for row in json.loads(asked("label", "list", "--json", "name", "--limit", "1000")))
@@ -251,17 +264,9 @@ def check_against_github(draft: Draft) -> None:
     if draft.parent is not None:
         named.append((draft.parent, "Parent"))
     for number, key in named:
-        done = gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}")
-        if done.returncode != 0:
-            if "HTTP 404" not in done.stderr:
-                raise GhError(f"#{number} could not be looked up: {done.stderr.strip()}")
-            draft.fault(0, f"`{key}`: there is no issue #{number} here")
-            continue
-        found = json.loads(done.stdout)
-        if "pull_request" in found:
-            draft.fault(0, f"`{key}`: #{number} is a pull request, not an issue")
-        elif found["state"] != "open":
-            draft.fault(0, f"`{key}`: #{number} is closed")
+        fault = not_open(number)
+        if fault:
+            draft.fault(0, f"`{key}`: {fault}")
 
 
 def create_call(draft: Draft) -> list[str]:

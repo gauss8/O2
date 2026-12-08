@@ -59,6 +59,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
+import commits  # noqa: E402
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
@@ -72,7 +73,6 @@ LOG = "o2-land.log"
 HEADER = "== land"
 # Set for every git command run here; tools/hooks/reference-transaction leaves at once when it finds it.
 GUARD = "O2_LANDING"
-BRANCH = re.compile(r"(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*")
 PULL = re.compile(r"/pull/(\d+)\s*$", re.MULTILINE)
 FENCE = re.compile(r"^\s*(?:```|~~~)")
 # The words GitHub closes an issue on at a merge, before a number or a link.
@@ -255,19 +255,6 @@ def plain_title(branch: str, number: int, sha: str) -> str:
 # --- a push went through
 
 
-def issue_fault(number: int) -> str | None:
-    """Why `Closes #number` cannot be written, or None if the number is an open issue here."""
-    done = issue.gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}")
-    if done.returncode != 0:
-        if "HTTP 404" in done.stderr:
-            return f"there is no issue #{number} here"
-        raise issue.GhError(f"#{number} could not be looked up: {done.stderr.strip()}")
-    found = json.loads(done.stdout)
-    if "pull_request" in found:
-        return f"#{number} is a pull request, not an issue"
-    return None if found["state"] == "open" else f"issue #{number} is closed"
-
-
 def open_pull_request(branch: str, number: int, sha: str, report: Report) -> int | None:
     """Open the branch's pull request and return its number, or None if gh did not open it."""
     text = written(branch, number, sha)
@@ -341,11 +328,10 @@ def pushed(branch: str, sha: str, report: Report) -> bool:
     """Carry a branch whose push went through. True if it was merged, so the clear is owed."""
     if ask("rev-parse", "-q", "--verify", f"refs/heads/{branch}") != sha:
         return False  # a fetch brought this commit: it was not pushed from here
-    named = BRANCH.fullmatch(branch)
-    if named is None:
+    number = commits.issue_of(branch)
+    if number is None:
         report.left(f"{branch}: not named NN-short-name, so no issue is its own and no pull request was opened")
         return False
-    number = int(named[1])
     found = pull_requests(branch)
     for pr in found:
         if pr["state"] == "MERGED" and pr["headRefOid"] == sha:
@@ -355,7 +341,7 @@ def pushed(branch: str, sha: str, report: Report) -> bool:
     if current is not None:
         report.left(f"{branch}: #{current['number']} is already open, so no second one was opened\n   {current['url']}")
         return merge(current["number"], branch, sha, report)
-    fault = issue_fault(number)
+    fault = issue.not_open(number)  # `Closes #NN` is written only for an open issue
     if fault:
         report.left(f"{branch}: {fault}, so no pull request was opened")
         return False

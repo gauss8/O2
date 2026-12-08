@@ -2,8 +2,12 @@
 
 Usage, from the repo root:
     python tools/check                  run every check over the whole tree; exit 1 on any hit
+    python tools/check --push           run the checks that need the network (the pre-push hook)
     python tools/check --subject FILE   check one commit message file (the commit-msg hook)
     python tools/check --list           print every rule id, what enforces it, and the rule
+
+The first form never touches the network, so verify never does. A check that has to ask origin or GitHub is
+marked `at_push` and runs under --push alone. It reads, and changes nothing.
 
 A hit prints as `path:line  message`, grouped under its rule id, followed by `rule:` and the sentence that
 states the rule, which the check itself carries. Fix the code, or, if the code is right, fix the check and
@@ -48,21 +52,23 @@ def report(hits: list[core.Hit], source: str) -> int:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--list"]:
         for rule in sorted(core.OWNERS):
-            print(f"{rule:20} {core.OWNERS[rule].__module__}.py\n    {core.RULES[rule]}")
+            when = ", at a push" if rule in core.AT_PUSH else ""
+            print(f"{rule:20} {core.OWNERS[rule].__module__}.py{when}\n    {core.RULES[rule]}")
         for rule, home in sorted(core.EXTERNAL.items()):
             print(f"{rule:20} verify\n    {home}")
         return 0
     if argv[:1] == ["--subject"] and len(argv) == 2:
         lines = Path(argv[1]).read_text(encoding="utf-8").splitlines()
-        fault = commits.subject_fault(lines[0] if lines else "")
-        return report([core.Hit("commit-subject", "", 0, fault)] if fault else [], "commit-msg")
-    if argv:
+        return report(commits.message_hits(lines[0] if lines else ""), "commit-msg")
+    at_push = argv == ["--push"]
+    if argv and not at_push:
         print(__doc__)
         return 2
-    hits = [hit for function in dict.fromkeys(core.OWNERS.values()) for hit in function()]
-    code = report(hits, "check")
+    owners = {rule: function for rule, function in core.OWNERS.items() if (rule in core.AT_PUSH) == at_push}
+    hits = [hit for function in dict.fromkeys(owners.values()) for hit in function()]
+    code = report(hits, "pre-push" if at_push else "check")
     if not hits:
-        print(f"harness checks: {len(core.OWNERS)} rules, no hits")
+        print(f"{'push' if at_push else 'harness'} checks: {len(owners)} rules, no hits")
     return code
 
 

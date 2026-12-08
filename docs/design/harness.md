@@ -101,8 +101,10 @@ failure and nothing is piped.
 A slower tier, run on request and never from the push hook: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
 
-Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`); `pre-push` refuses a push to `main` and a dirty tree,
-checks the review stamp, then runs `verify`, whose `secret` check reads every commit the push can send;
+Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`) and, on an issue's branch, its
+number; `pre-push` refuses a push to `main` and a dirty tree, runs the two checks that need the network
+(`tools/check --push`, under "Git checks" below), checks the review stamp, then runs `verify`, whose
+`secret` check reads every commit the push can send;
 `reference-transaction` starts `tools/land.py` once a push has gone through or a fetch has moved
 `origin/main`, as "The push agent" below has it.
 
@@ -298,8 +300,9 @@ in-person checks sit once they resume is not decided.
   role, never a person.
 - The ready view is a search, `gh issue list --author @me --search "-is:blocked -label:needs-dev"`, and
   `python tools/issue.py --ready` runs it.
-- Filing is `tools/issue.py`, and nothing else files. The one other tool that calls `gh` is
-  `tools/land.py`, for pull requests. The script takes a draft, four header lines and then
+- Filing is `tools/issue.py`, and nothing else files. Two other tools call `gh`: `tools/land.py`, for
+  pull requests, and the `issue-open` check, which reads whether a number is an open issue and writes
+  nothing. Both ask through `issue.py`. The script takes a draft, four header lines and then
   the template's slots, checks it whole and files it with its labels and relations. The template owns
   the slots and the script reads them from it. `gh issue create --template` cannot do this: without a
   prompt, gh 2.106.0 refuses the flag when no body is given and refuses it beside one.
@@ -363,8 +366,8 @@ in-person checks sit once they resume is not decided.
   background. "Merged" is read from GitHub's record of the pull request and the head it merged, never
   from the history: a local branch is deleted only when its tip is that head or is held by it. Local
   `main` moves only by a fast-forward.
-- **A script drives and a model writes.** `tools/land.py` does every step and is the only caller of
-  `gh`. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
+- **A script drives and a model writes.** `tools/land.py` does every step, each call of `gh` among
+  them. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
   commits and their diff; the script checks that text, adds `Closes #NN` itself and posts it. So no
   brief class means "may call `gh`", and the clean-up uses no model.
 - **The writer is Claude's small tier whoever pushed**: a git hook cannot tell which tool ran git, and it
@@ -377,13 +380,30 @@ in-person checks sit once they resume is not decided.
 
 **Git checks**
 
-- `commit-subject` holds the shape today: `Issue #NN: what changed`, else `Area: what changed`.
-  `tools/land.py` holds a pull request's title to the first shape when it opens one.
-- The three below are issue #8.
-- To add: on a branch named `NN-…` every commit carries that number.
-- To add: at push, every `#NN` in a pushed subject names an open issue — not a pull request, and not a
-  number that does not exist. A model invents an issue number as easily as a crate name.
-- To add: `pre-push` refuses a branch that does not contain `origin/main`, for the reason above.
+Four checks in `tools/check/commits.py`, each over the commits on the branch that main does not hold.
+`python tools/check --list` prints each rule.
+
+- `commit-subject` holds the shape: `Issue #NN: what changed`, else `Area: what changed`.
+  `tools/land.py` holds a pull request's title to the first shape when it opens one. Nothing else checks
+  that title.
+- `commit-issue`: on a branch named `NN-short-name` every commit carries that number. A subject git
+  writes for a revert of such a commit carries it too, and a merge commit is not read.
+- Both are held twice: by `commit-msg` when the commit is made, and by `verify` over the branch. The
+  first is the one that matters, since a subject found wrong later is put right only by rewriting the
+  commit, and that is Tyler's word.
+- `issue-open`, at a push: every `#NN` in a subject names an open issue — not a pull request, not a
+  closed issue, and not a number that does not exist. A model invents an issue number as easily as a
+  crate name. So a subject cannot name a pull request, and a revert of a landed commit is reworded.
+- `main-held`, at a push: the branch holds the commit origin's `main` is at, for the reason above. It
+  holds for every branch, whatever its name.
+- The two at a push need the network, which `verify` never does. They are marked `at_push` in the
+  registry, `pre-push` runs them through `python tools/check --push` before `verify`, and a plain run
+  of `tools/check` leaves them out.
+- They ask origin where `main` is with `git ls-remote`. The remote-tracking ref is as old as the last
+  fetch, and a fetch from inside the hook would move it and start the push agent in the middle of a
+  push. Nothing is fetched and no ref moves.
+- When origin or GitHub cannot be asked, the push is refused and the reason printed: a check that could
+  not run has not passed.
 
 **What this costs**
 
@@ -410,8 +430,8 @@ in-person checks sit once they resume is not decided.
 
 The engine's own work — the solver family first — starts after step 4.
 
-Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script are built,
-and the two issue checks are issue #8. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
+Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script, and the
+two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
 form, for the `council` skill and the push agent; `models.toml` names one tier, small, for Claude alone;
 and two briefs, `issue-drafter` and `pr-writer`, are written with no generated form yet.
 Filing the rest as parent issues is issue #7.
@@ -444,3 +464,6 @@ From the stack study, and accepted by Tyler:
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
 - The push agent against GitHub. Each case was tried in a scratch clone with a stand-in for `gh`; its
   first real run is the first push made after it landed.
+- The two checks at a push, on a push to GitHub. Each was tripped in a scratch clone whose origin was a
+  bare repository on this PC, with the issue numbers looked up on GitHub itself. `gh` not installed was
+  not tried.
