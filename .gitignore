@@ -5,11 +5,7 @@
 __pycache__/
 .ruff_cache/
 
-# Studies of a private project's harness. This repository is public; these stay on this PC until Tyler
-# rules on them (docs/design/2026-12-06-harness-layout.md, "For Tyler to rule on", 6).
-/docs/research/elytelab-harness/
-
-# Working output of a research run: each agent's notes, and the report before it is filed. The kept
-# result is the dated file in docs/research/.
-/research_notes/
-/reports/
+# Everything that stays on this PC: the working output of a research run (each agent's notes, and the
+# report before it is filed; the kept result is the dated file in docs/research/), and studies of a
+# private project's harness, which a public repository cannot hold.
+/local/

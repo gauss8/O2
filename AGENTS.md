@@ -1,7 +1,7 @@
 # O2 — working notes for agents
 
 The one set of instructions for every model that works here: Claude, ChatGPT/Codex and Gemini. It holds what
-every session needs and is not a log: the date, history and status of a ruling belong in `docs/design/`.
+every session needs and is not a log: the date, history and status of a ruling belong in `docs/decisions/`.
 
 O2 is a Rust game engine, and this repository is two things:
 
@@ -27,7 +27,7 @@ O2 is a Rust game engine, and this repository is two things:
 - The crates: `ash` for Vulkan, `gpu-allocator` for GPU memory, `winit` for the window, `glam` for math,
   `tracy-client` for profiling. `ash` 0.38 carries Vulkan 1.3 headers: no 1.4 name exists in it.
 - It is for a physics sandbox, real-time, on the GPU where it can be; its goal is in
-  `docs/design/2026-12-06-physics-goal.md`. The target card is Tyler's AMD Radeon
+  `docs/design/physics-goal.md`. The target card is Tyler's AMD Radeon
   RX 9070 XT, so nothing may depend on CUDA or any other single-vendor GPU stack.
 - The goal is the most performant engine whose results look the most realistic. Physical accuracy is not:
   where an approximation is faster and still looks right, take it.
@@ -102,13 +102,13 @@ Codex and Antigravity do not.
 
 ## Where things are
 
-- `docs/design/2026-12-06-harness-layout.md` — the harness's layout and build order, and the history of
-  each ruling. A plan until a piece exists.
+- `docs/design/` — how things are, kept current. `harness.md`: the harness's layout and build order, a
+  plan until a piece exists.
+- `docs/decisions/` — Tyler's rulings, a file per day: add, never rewrite.
 - `docs/research/` — one dated file each. A file's header says how far its claims were checked; read it
   before relying on a line.
   - `2026-12-06-three-vendor-orchestrator.md` — one orchestrator over the three vendors' CLIs, and how each
     loads instruction files.
   - `2026-12-06-rust-stack-facts.md` — versions and facts for the pinned Rust, Vulkan and Slang tools.
   - `2026-12-06-ai-rust-tendencies.md` — AI agents' habits in Rust, and what detects each.
-  - `2026-12-06-language-and-gpu-stack.md` — the stack comparison, superseded by The engine above.
   - `2026-12-06-experimental-physics-engines-gemini.md` — Gemini's survey of physics engines. Unverified.

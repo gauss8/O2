@@ -1,5 +1,7 @@
 # Engine language, GPU API and shader language
 
+**Superseded.** The stack is settled: "The engine" in the root `AGENTS.md` states it.
+
 Researched 2026-12-06. Question: which host language, GPU API and shader language should a real-time game
 physics engine use when its simulation runs in GPU compute on an AMD Radeon RX 9070 XT, on Windows 11, with
 the code written mostly by coding agents.
