@@ -1,126 +1,8 @@
-# Harness layout
+# The harness
 
-**2026-12-06 — the council skill, and the first piece of dispatch (Tyler).** Tyler asked for a skill,
-`council`, in which one model from each vendor brainstorms a topic he brings, answers the others and votes,
-with a record of what each vendor and model does. Built, uncommitted.
-
-- `tools/dispatch.py` exists, as the smallest piece that serves a council: it runs one vendor's CLI
-  headless and read-only and appends the run to one log beside the gate log. Tier routing, the builder's
-  sandbox, issue fetching and the review stamp are not built.
-- `harness/models.toml` exists, with model names and a default reasoning effort per vendor. It has no tiers
-  yet. The pairs are Tyler's: opus or mythos, astra or sol, carbon or neon, the first of each the default.
-  A seat takes `NAME:EFFORT`, as in `--claude mythos:medium`, and every run records its effort.
-- Gemini sits at medium effort by default, with high selectable (Tyler, after the first council). One
-  round-1 answer from Carbon, one sample of each: high in plan mode 759 s and 53,842 thinking tokens; high
-  with no mode 650 s; medium in plan mode 375 s; medium with no mode 320 s. Claude and ChatGPT, both at
-  high, answered the same prompt in 20 s and 24 s. Effort is most of the gap; plan mode's share is within
-  one sample's noise, and plan mode stays because it is the setting the write test was run under.
-- The first council, 20261206-180943, sat with Gemini at high: nine runs, none failed, every ballot
-  readable, 28 minutes.
-- The second, 20261206-185151, sat on the same topic with Gemini at medium: 12 minutes, and Gemini's reply
-  failed. `agy` asked to read a file, headless mode denied it, and the run returned no answer; the log does
-  not name the file. A read inside the repo works, tried four ways, so the read was most likely outside
-  it. The council kept Gemini's opening and counted three ballots, as designed. Two changes followed: the
-  seats are told to read nothing outside the repo, and a run that fails outright is tried once more.
-- `agy` stays in plan mode. Its docs say a headless run with no mode named picks auto, which approves
-  edits; under plan mode the write test was denied.
-- Issue #1 is filed: the solver family, to be put to a council of mythos, astra and neon, each at medium.
-  That council sat twice, each in about four minutes, with no failed run. In the first, 20261206-201601,
-  the ChatGPT seat could not read the research report: `--ignore-user-config` drops the Windows sandbox
-  that Tyler's `config.toml` names, and with none named `codex` refuses every command, a file read
-  included. Its two earlier councils turned on no repo file, so nothing showed. `dispatch.py` now names the
-  sandbox on Windows, and the read and the refused write were both tried again. The second sitting,
-  20261206-202009, is the one posted on the issue, with the claims its positions rest on checked against
-  the AVBD paper. The solver family is still Tyler's ruling.
-- `tools/council.py` runs three rounds: propose, discuss, vote. The first round is independent because the
-  research in `docs/research/2026-12-06-three-vendor-orchestrator.md` favours independent answers over
-  debate; one round of replies follows because Tyler asked for seats that talk to each other. Seats are
-  anonymous letters in a shuffled order, so the tally can show how often a model ranks its own position
-  first. Its count is a lead, as the gate log's is.
-- The skill is `.agents/skills/council/SKILL.md`, copied by hand to `.claude/skills/` because `generate.py`
-  is not built. A new check, `skill-copy`, holds the copy to its source.
-- For Tyler: the skill's row in `tools/check/budgets.toml` was added without his word, since a skill cannot
-  pass `verify` without one. Three sentences left `tools/AGENTS.md` to fit its budget, each already held by
-  `tool-listed` or `tool-lint`.
-- Run on this PC from Claude Code: `claude` 2.1.337, `codex-cli` 0.174.0, `agy` 1.5.25. Each answered
-  headless on plan sign-in and failed to write a file when asked: Claude had no tool for it, Codex's
-  sandbox blocked it, and `agy` denied it and returned no answer at all. Claude and `agy` read a repo file
-  when asked; Codex did only after the sandbox fix above. Not tried: a council convened from Codex or
-  Antigravity.
-
-**2026-12-06 — the root file cleaned up, and a rule line moves into its gate (Tyler).** Three rulings,
-built and uncommitted.
-
-- The root `AGENTS.md` is not principles only, which the entry below said. It holds what every session
-  needs, and it is not a changelog or a running log: dates, history and status stay in this file.
-- "Principles" means design guidance for Rust, Vulkan and Slang — architecture and good practice, in the
-  manner of "Extend the owner". It is guidance and no check holds it. The root file has a
-  first draft under "Design principles"; its wording waits on Tyler's reading.
-- Item 14 is settled by Tyler's question, "can't we use the compiler as the gate for a check's rule line":
-  a rule is stated by what enforces it. `@check(id, rule=...)` takes the rule's sentence as a required
-  argument, so Python refuses a check without one, and a hit prints the sentence. A rule the Rust toolchain
-  holds is its row in `Cargo.toml`, `clippy.toml` or `deny.toml`, with the reason on the row. The
-  `(checked: id)` tags, `rule_homes()` and the `rule-tag` check are removed, and no rule line needs a home
-  in prose. Python has no compiler: "refuses" means the check package fails to load, which fails `verify`.
-
-**2026-12-06 — the audit toolset agreed (Tyler).** Four rulings, and the first part built.
-
-- The toolset in "The audit toolset" below is agreed whole, so its pins may be added.
-- The root `AGENTS.md` holds principles only. Nothing in the toolset adds a line there.
-- Whether a piece becomes a tool, a skill or an agent is decided by the reasons for each, listed
-  in that section.
-- Unit-test tooling waits: the engine has no tests to guard yet.
-- Built, uncommitted: the rows that state their own reason and so need no new prose. Twelve lint rows in
-  `Cargo.toml`, the banned types and methods in `clippy.toml`, the three advisory rows in `deny.toml`, and
-  the publish-age cooldown in `.cargo/config.toml`. Each new lint and both ban tables were tripped once in
-  a scratch copy; cargo rejects a malformed cooldown value, so it reads the key. `verify` passes.
-- Waiting on Tyler: the three items under "For Tyler to rule on", 14 to 16.
-
-**2026-12-06 — vendor and tier routing added (Tyler).** Claude Code stays the interactive interface and its
-lead session delegates engine edits to worktree builders, while all three model families build and review.
-"Three vendors under one lead" now carries the two-axis routing model (tier in the brief, vendor in
-`harness/models.toml` and `tools/dispatch.py`), builder rotation, parallel design critiques, and data-gated
-specialisation.
-
-**2026-12-06 — Tyler ruled on 7 to 11.** 7 stands as built. 8: one pull request per issue, merged by squash.
-9: yes. 10: accepted, and now a line in the root `AGENTS.md`. 11: yes, with the label named `needs-dev`,
-because a label names a role and never a person. 12 is open, and 13 is new: no issue has been filed and no
-repository setting changed. The three labels were created and GitHub's default labels deleted the same day;
-there were ten of them, not the nine item 11 counted. "Backlog and workflow" is rewritten for the squash.
-
-**2026-12-06 — the backlog moves to GitHub issues (Tyler).** An issue is the to-do: no to-do files and no
-script that lists them, for less doc bloat and better GitHub integration. "Backlog and workflow" and step 2 of the build
-order are rewritten for it, and "For Tyler to rule on" gains items 7 to 12. The commit subject becomes
-`Issue #NN: …`, changed in `tools/check/commits.py` the same day. Checked on this PC with `gh` 2.106.0:
-`gh issue create` and `gh issue edit` take `--blocked-by`, `--blocking` and `--parent`; `gh issue view
---json` returns `blockedBy`, `blocking`, `parent` and `subIssues`; the search filter `is:blocked` works. No
-issue has been filed.
-
-**2026-12-06 — steps 0 and 1 built, uncommitted.** `python tools/verify.py` passes on this tree.
-
-- Step 0: Rust 1.100.1 (rustup), Vulkan SDK 1.4.363.0, cargo-nextest 0.9.152, cargo-deny 0.22.3, ruff
-  0.17.6; ast-grep 0.51.1 was already installed. Git is initialised on the O2 remote, hooks wired with
-  `core.hooksPath`.
-- Step 1: the workspace with `crates/engine`, the lints, `verify.py` (pins, tools, fmt, clippy, test, deps,
-  harness), `tools/check` with seven rules, the gate log, the two git hooks, `tools/AGENTS.md`.
-- Not built from step 1: `doctor.py`. Not built from the floor's list: the secret scan in `pre-push`, and
-  recording the verified tree.
-- Each gate was broken once by hand and failed with its rule line: a folder `AGENTS.md` with no bridge,
-  `unsafe` and `unwrap` in engine code, two malformed commit subjects.
-- Settled from "Not checked": the SDK's `Bin` holds `slangc` (Slang 2026.17), `slangd`, `spirv-val`,
-  `spirv-opt` and `dxc`; clippy accepts every lint name in `Cargo.toml`.
-- Owed at the first commit: `tools/hooks/*` need their executable bit set in the index for a non-Windows
-  clone.
-
-**2026-12-06 — accepted; step 0 under way.** Tyler ruled on "For Tyler to rule on" the same day: 1 yes, 2
-accepted, 3 Python, 4 LF. 5 is set aside: he wants something more elegant than boxes to tick for his
-in-person checks, so every "by-hand box" below is a placeholder. 6 has no ruling; the repository turned out
-to be public, so the ElyteLab study notes are git-ignored and stay on Tyler's PC until he rules.
-
-**2026-12-06 — proposed, nothing built.** Written from four studies made the same day: three of ElyteLab's
-harness (kept out of git, see above) and one of the Rust stack
-(`docs/research/2026-12-06-rust-stack-facts.md`). The decisions that are Tyler's are listed at the end; the
-rest is the layout this document recommends.
+How the harness is laid out and the order it is built in. This file is kept current: it says how things are
+and are meant to be, and it is a plan wherever a piece does not exist yet. Why each part is as it is, and
+when Tyler ruled on it, is in `docs/decisions/`.
 
 ## What carries over, what changes
 
@@ -159,7 +41,8 @@ AGENTS.md                  # root rules for all three tools; index of folder fil
 CLAUDE.md                  # @AGENTS.md
 Cargo.toml, Cargo.lock     # workspace, [workspace.lints]
 rust-toolchain.toml        # pinned stable
-clippy.toml, deny.toml, .gitattributes, sgconfig.yml
+clippy.toml, deny.toml, ruff.toml, .gitattributes, sgconfig.yml
+README.md, LICENSE         # what O2 is and how to run the check; MIT
 
 crates/                    # the engine; each crate has AGENTS.md + CLAUDE.md bridge + README.md map
   gpu/                     # the only crate allowed `unsafe`: Vulkan, allocation, synchronisation
@@ -181,12 +64,20 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   rules/                   # ast-grep rules for Rust and Slang
   hooks/                   # git commit-msg and pre-push
   doctor.py  generate.py  dispatch.py  hook.py  gatelog.py
+  issue.py                 # files a to-do from a draft
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of a to-do; the backlog itself is GitHub's issues
 
 docs/
-  design/  research/  reference/  general-rules/  patterns/  archive/
+  design/                  # how things are now, kept current; a plain topic name each
+  decisions/               # Tyler's rulings: one file per day, added to and never rewritten
+  research/                # studies, a dated snapshot each; archive/ holds the superseded ones
+
+local/                     # git-ignored: working output and private notes, never tracked
 ```
+
+The `repo-layout` check holds the top level and the three folders under `docs/`. A file with no place in
+this tree gets one here first, on Tyler's word.
 
 ## The floor: `verify` and the git hooks
 
@@ -209,8 +100,8 @@ failure and nothing is piped.
 A slower tier, run on request and never from the push hook: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
 
-Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`); `pre-push` refuses a dirty tree,
-scans the pushed commits for secrets, checks the review stamp, then runs `verify`.
+Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`); `pre-push` refuses a push to `main` and a dirty tree,
+checks the review stamp, then runs `verify`, whose `secret` check reads every commit the push can send.
 
 ## Rust gates
 
@@ -235,8 +126,8 @@ These are where an engine goes wrong and no Rust check helps, so they get their 
 - **Performance** — the engine's stated goal. Benchmark scenes carry a frame-time budget; a regression is a
   lead, and Tyler rules on it.
 - **How it looks** — not checkable by a script. A headless render writes PNGs from fixed scenes for an
-  agent to describe; the judgement is Tyler's, in person, as a by-hand box on the issue. Unticked means
-  unverified.
+  agent to describe; the judgement is Tyler's, in person. Those checks are paused and how one is recorded
+  is not decided: issue #6.
 
 ## The audit toolset
 
@@ -276,10 +167,10 @@ Agreed by Tyler on 2026-12-06. The evidence for each tool is in
 |---|---|
 | Shapes clippy has no lint for: `unsafe impl Send`/`Sync`, an empty `Err` arm, `Arc<Mutex<…>>` and `Rc<RefCell<…>>`, `allow` inside `cfg_attr`, placeholder comments | ast-grep rules in `tools/rules/`, one id each, run by a check |
 | A check quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set | a Python check |
-| An invented crate name | a Python check of direct dependencies against an approved list (item 15) |
-| An unused dependency | `cargo shear --deny-warnings`, a new pin |
+| An invented crate name | a Python check of direct dependencies against an approved list (issue #5) |
+| An unused dependency | `cargo shear --deny-warnings`, a new pin (issue #5) |
 | Stray files: `*.bak`, `*.orig`, `*_v2.rs`, empty files | a Python check |
-| A secret in a pushed commit | the scan in `pre-push`, owed from step 1 |
+| A secret in a pushed commit | built 2026-12-07: the `secret` check, run by `verify` and so by `pre-push` |
 
 **With the code it checks** — build-order step 4 and after:
 
@@ -317,7 +208,7 @@ settings, the allocation counters, and `tango-bench`.
 no run takes; a comment or a `// SAFETY:` line that is false; whether an approximation looks right.
 
 **Not in the toolset yet, and the research's main finding**: nothing stops a model from editing the checks
-themselves — `tools/`, the lint tables, `clippy.toml`, `deny.toml`, the cargo config. See item 16.
+themselves — `tools/`, the lint tables, `clippy.toml`, `deny.toml`, the cargo config. Issue #2 builds the lock.
 
 ## Instruction files
 
@@ -387,27 +278,35 @@ themselves — `tools/`, the lint tables, `clippy.toml`, `deny.toml`, the cargo 
 Tyler, 2026-12-06: GitHub issues on the O2 repository are the to-dos. ElyteLab's to-do files and the
 script that lists them do not carry over. Its sequence does: file the issue, trace and design,
 a design review before a build, the build in a worktree, the landing gate, a commit and a push only on
-Tyler's word, the pull request, Tyler's by-hand checks, Tyler's merge.
+Tyler's word, the pull request, Tyler's in-person checks once they resume, Tyler's merge.
 
 **What an issue is**
 
 - The issue number is the to-do's number. Open is to do, closed is done, and nothing in the repo lists
   issues.
 - The body has fixed slots from one template, `.github/ISSUE_TEMPLATE/to-do.md`: what and why; done when,
-  as the checks that will show it; by-hand checks, a placeholder until Tyler rules on their form; out of
-  scope. A model fills the same slots Tyler does.
+  as the checks that will show it; out of scope. A model fills the same slots Tyler does. There is no
+  by-hand slot while those checks are paused; it returns with the ruling on issue #6.
 - Order and grouping are GitHub's own relations and never text in a body: *blocked by* for order, a
   *sub-issue* for one part of a larger piece. Each build-order step below is a parent issue.
 - Labels are few, and each exists because a query needs it: `needs-dev` for an issue that waits on a
   ruling, and `harness` or `engine` for which of the repository's two halves it belongs to. A label names a
   role, never a person.
-- The ready view is a search, `gh issue list --author @me --search "-is:blocked -label:needs-dev"`. No
-  tool wraps `gh` until a step repeats often enough to earn a file.
+- The ready view is a search, `gh issue list --author @me --search "-is:blocked -label:needs-dev"`, and
+  `python tools/issue.py --ready` runs it.
+- Filing is `tools/issue.py`, and nothing else wraps `gh`. It takes a draft, four header lines and then
+  the template's slots, checks it whole and files it with its labels and relations. The template owns
+  the slots and the script reads them from it. `gh issue create --template` cannot do this: without a
+  prompt, gh 2.106.0 refuses the flag when no body is given and refuses it beside one.
+- The `file-issue` skill holds what the script cannot check: whether a thing is a to-do, and what each
+  slot says. The `issue-drafter` brief, small tier, turns a finding into a draft; the lead reads it and
+  files it.
 
 **What stays in the repo**
 
-- A design that outlives its issue — a layout, an interface, a decision and its reasons — is a dated file
-  in `docs/design/` that names the issue. A design only that issue needs lives in the issue.
+- A design that outlives its issue — a layout, an interface — is a file in `docs/design/`. The ruling
+  behind it and its reasons are an entry in `docs/decisions/` that names the issue. A design only that
+  issue needs lives in the issue.
 - Research stays in `docs/research/`.
 - A rule never stays in an issue thread. No tool loads an issue by itself, so a rule settled there is
   written into its instruction file in the same change.
@@ -439,11 +338,14 @@ Tyler's word, the pull request, Tyler's by-hand checks, Tyler's merge.
   request as a comment, so the record of the review sits beside the change.
 - A squash puts the branch's tree on main only when the branch already holds main's head. Otherwise main
   gets a tree `verify` never saw.
+- `main` takes no push. A ruleset on GitHub requires the pull request and refuses a force push or a
+  delete, with no bypass, and `pre-push` says so first.
 
 **Git checks**
 
 - `commit-subject` holds the shape today: `Issue #NN: what changed`, else `Area: what changed`. Nothing
   checks a pull request's title yet.
+- The three below are issue #8.
 - To add: on a branch named `NN-…` every commit carries that number.
 - To add: at push, every `#NN` in a pushed subject names an open issue — not a pull request, and not a
   number that does not exist. A model invents an issue number as easily as a crate name.
@@ -474,9 +376,14 @@ Tyler's word, the pull request, Tyler's by-hand checks, Tyler's merge.
 
 The engine's own work — the solver family first — starts after step 4.
 
+Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script are built,
+and the two issue checks are issue #8. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
+form, for the `council` skill, and one brief, `issue-drafter`, is written with no generated form yet.
+Filing the rest as parent issues is issue #7.
+
 ## Crates this layout assumes
 
-From the stack study; each is a proposal:
+From the stack study, and accepted by Tyler:
 
 - **Vulkan: `ash` 0.38**, the released crate. It carries Vulkan 1.3.281 headers; Vulkan 1.4 bindings exist
   only on its unreleased main branch, which has breaking renames and which the allocator crates do not
@@ -485,68 +392,18 @@ From the stack study; each is a proposal:
 - **Slang: `slangc` from the Vulkan SDK**, called at build time, with `-reflection-json` for layouts.
 - **Window: `winit` 0.30. Math: `glam` 0.34. Profiling: `tracy-client` 0.19.**
 
-## For Tyler to rule on
-
-1. **Installs.** Step 0 puts rustup, the Vulkan SDK and four small tools on this PC and runs `git init`
-   here. Nothing is installed until Tyler says so.
-2. **The crates above**, `ash` 0.38 in particular.
-3. **Python for every tool**, `verify` included.
-4. **LF line endings.**
-5. **The name for Tyler's in-person checks**: this document says "by-hand".
-6. **The ElyteLab study notes** in `docs/research/elytelab-harness/` describe a private project's
-   internals: keep them here, or keep them out of this repo.
-
-Added 2026-12-06 with the move to GitHub issues:
-
-7. **The commit subject `Issue #NN: …`.** Already in the check; one line to change if another shape is
-   wanted. It was chosen because `#NN` is what GitHub links, and because a subject that starts with `#` is
-   deleted by git when a message is written in an editor.
-8. **Pull requests.** One per issue, or branches merged locally. Recommended: one per
-   issue. Each vendor's review verdict then has a home as a review on it, and Tyler's merge on GitHub is
-   his word. GitHub's runners cannot run the GPU steps, so `verify` stays local either way.
-9. **May the lead file, edit and comment on issues without asking each time?** Each is a public post.
-   Recommended: yes inside the workflow above; closing only through a merge.
-10. **The author rule** under "An issue is public, and anyone can write one". Recommended: yes, and as a
-    line in the root `AGENTS.md`, since it guards every session that reads an issue.
-11. **Labels.** Create one for an issue that waits on a ruling, plus `harness` and `engine`, and delete
-    GitHub's nine defaults.
-12. **Filing the first issues.** Nothing is filed until Tyler says so. Recommended: after the study of AI
-    tendencies in Rust has been read, since it will change what the build order's steps contain.
-
-Added 2026-12-06 with the squash ruling:
-
-13. **Repository settings that hold the squash.** Today GitHub offers all three merge kinds here and takes
-    a squash's subject from the commit when there is only one. Proposed: squash only, the subject always
-    from the pull request's title, the body from its description, and the branch deleted on merge. One
-    `gh api` call; not made until Tyler says so.
-
-Added 2026-12-06 with the audit toolset:
-
-14. **Where a new check's rule line lives.** Settled: in the check, see the first entry at the top. As
-    first proposed: every check needs a `(checked: id)` line in prose, and the root file now takes none.
-    Recommended: the `house-review` skill, `.agents/skills/house-review/SKILL.md`,
-    which `tools/check` already reads for tags. It needs a row in `tools/check/budgets.toml`, and a row is
-    added only on Tyler's word. The rule lines now in the root file — `fmt`, `lints`, `unsafe-code`, `deps`
-    and the rest — would move there in the same change, if "principles only" covers them too.
-15. **The crate allow-list.** cargo-deny's `[bans] allow` denies every crate not listed, transitive ones
-    included, so `winit` alone would need dozens of rows. Recommended instead: a check that each *direct*
-    dependency is on an approved list, since a direct dependency is where an invented name enters.
-16. **Locking the checks.** Recommended: `verify` run from a copy of `tools/` and the config files taken
-    from `origin/main`, so a branch cannot pass by editing its own gate.
-
 ## Not checked
 
 - Whether ast-grep parses Slang, and whether `cargo shear`, `cargo careful`, `loom` and `shuttle` run on
   Windows; none was installed or run.
-- Whether `gh issue create --template` fills a body from `.github/ISSUE_TEMPLATE/to-do.md` when run without
-  a prompt, and whether Codex and the Antigravity CLI can run `gh` inside their sandboxes at all.
+- Whether Codex and the Antigravity CLI can run `gh` inside their sandboxes at all.
+- `tools/issue.py` setting a relation on a filed issue: `--blocked-by` and `--parent` were checked as far
+  as the dry run, and the one to-do filed through it, #8, has neither.
 - GitHub's search filters for sub-issues. `is:blocked` was tried and filters; a filter on having a parent
   was not confirmed.
 - Whether a review can be more than a comment. Every tool's `gh` runs as the account that opens the pull
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
 - Whether Codex and Antigravity subagents and headless runs load `AGENTS.md` (step 3's smoke test).
 - Whether the workspace `.agents/hooks.json` applies in the Antigravity CLI.
-- Whether the Vulkan SDK's `Bin` folder holds `slangc` and `spirv-val`, and which Slang release it bundles.
 - The exact shape of Slang's reflection JSON.
-- Clippy's current names and levels for the lints listed under Rust gates.
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
