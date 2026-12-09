@@ -8,6 +8,7 @@ The steps, each a gate with no exceptions:
     tools     the harness's own Python is lint-clean (ruff)
     fmt       cargo fmt --check
     clippy    cargo clippy, every target, warnings as errors
+    docs      cargo doc for the workspace, private items in and dependencies out: rustdoc's lints run here alone
     test      cargo nextest, then the doc tests nextest does not run
     deps      cargo deny check
     harness   every harness rule over the whole tree (tools/check)
@@ -47,6 +48,7 @@ STEPS: list[tuple[str, list[list[str]]]] = [
     ("tools", [[PYTHON, "-m", "ruff", "check", "tools"]]),
     ("fmt", [["cargo", "fmt", "--all", "--check"]]),
     ("clippy", [["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]]),
+    ("docs", [["cargo", "doc", "--workspace", "--no-deps", "--document-private-items", "--locked"]]),
     (
         "test",
         [

@@ -88,15 +88,17 @@ failure and nothing is piped.
 1. Tool pins: the Rust toolchain, the Vulkan SDK and its `slangc`, ast-grep, cargo tools.
 2. `cargo fmt --check`.
 3. `cargo clippy --workspace --all-targets --locked -- -D warnings`.
-4. `cargo nextest run --workspace --locked`.
-5. Shaders: compile every Slang module to SPIR-V; validate the SPIR-V.
-6. Host and shader agree: host structs are generated from Slang's reflection output, and the step fails if
+4. `cargo doc --workspace --no-deps --document-private-items --locked`. rustdoc's lints run only in a doc
+   build, and each row of `[workspace.lints.rustdoc]` is a deny, so no flag is passed.
+5. `cargo nextest run --workspace --locked`, then the doc tests, which nextest does not run.
+6. Shaders: compile every Slang module to SPIR-V; validate the SPIR-V.
+7. Host and shader agree: host structs are generated from Slang's reflection output, and the step fails if
    the generated file is stale.
-7. GPU tests on the real card with the validation layer on: any validation error fails the run.
-8. Kernel checks: each GPU kernel's result against its CPU reference, within a stated tolerance.
-9. `cargo deny check`.
-10. The harness checks (`tools/check`), whole tree.
-11. Record the verified tree.
+8. GPU tests on the real card with the validation layer on: any validation error fails the run.
+9. Kernel checks: each GPU kernel's result against its CPU reference, within a stated tolerance.
+10. `cargo deny check`.
+11. The harness checks (`tools/check`), whole tree.
+12. Record the verified tree.
 
 A slower tier, run on request and never from the push hook: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
@@ -124,10 +126,10 @@ number; `pre-push` refuses a push to `main` and a dirty tree, runs the two check
 
 These are where an engine goes wrong and no Rust check helps, so they get their own gates:
 
-- **Shader and host layout** — step 6 above.
-- **Vulkan misuse** — step 7. The layer has no "fail on error" switch, so the test harness counts
+- **Shader and host layout** — step 7 above.
+- **Vulkan misuse** — step 8. The layer has no "fail on error" switch, so the test harness counts
   error-severity messages through a debug-utils callback and asserts zero at teardown.
-- **A kernel that runs and is wrong** — step 8. Every kernel lands with a CPU reference.
+- **A kernel that runs and is wrong** — step 9. Every kernel lands with a CPU reference.
 - **Performance** — the engine's stated goal. Benchmark scenes carry a frame-time budget; a regression is a
   lead, and Tyler rules on it.
 - **How it looks** — not checkable by a script. A headless render writes PNGs from fixed scenes for an
@@ -150,7 +152,7 @@ Agreed by Tyler on 2026-12-06. The evidence for each tool is in
   context that holds the code and not the author's view of it, or when independent pieces run side by
   side. An agent reports; it never gives the verdict.
 
-**Built** — rows under the existing `lints` and `deps` rules:
+**Built** — rows under the `lints`, `doc-lints` and `deps` rules, and the three comment checks:
 
 | Base | Held by |
 |---|---|
@@ -163,6 +165,10 @@ Agreed by Tyler on 2026-12-06. The evidence for each tool is in
 | A leaked GPU resource; float equality | clippy `mem_forget`, `float_cmp_const` |
 | Console output from a library; leftovers | clippy `print_stdout`, `print_stderr`, `dbg_macro`, `todo`, `unimplemented` |
 | A public surface wider than its use | rustc `unreachable_pub`, `missing_docs` |
+| A public function silent on how it fails | clippy `missing_errors_doc`, `missing_panics_doc` |
+| A safety note where there is no `unsafe` | clippy `unnecessary_safety_comment`, `unnecessary_safety_doc` |
+| A doc link that does not resolve, a code block rustdoc cannot run, a bare URL, a lone backtick | `[workspace.lints.rustdoc]`, through the doc build |
+| A comment that marks a placeholder, narrates a change, or cites an issue, a date or a doc outside `docs/design/` | the `comment-placeholder`, `comment-narration` and `comment-citation` checks: plain text over the comments of `.rs` and `.slang` files under `crates/` |
 | A vulnerable, yanked, unmaintained or unsound crate; licence; source | `deny.toml` |
 | A release too new to trust | `.cargo/config.toml`, a seven-day publish age |
 
@@ -170,7 +176,7 @@ Agreed by Tyler on 2026-12-06. The evidence for each tool is in
 
 | Base | Held by |
 |---|---|
-| Shapes clippy has no lint for: `unsafe impl Send`/`Sync`, an empty `Err` arm, `Arc<Mutex<…>>` and `Rc<RefCell<…>>`, `allow` inside `cfg_attr`, placeholder comments | ast-grep rules in `tools/rules/`, one id each, run by a check |
+| Shapes clippy has no lint for: `unsafe impl Send`/`Sync`, an empty `Err` arm, `Arc<Mutex<…>>` and `Rc<RefCell<…>>`, `allow` inside `cfg_attr` | ast-grep rules in `tools/rules/`, one id each, run by a check |
 | A check quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set | a Python check |
 | An invented crate name | a Python check of direct dependencies against an approved list (issue #5) |
 | An unused dependency | `cargo shear --deny-warnings`, a new pin (issue #5) |
@@ -202,7 +208,8 @@ settings, the allocation counters, and `tango-bench`.
 **Agents and skills this needs**, built with the generator in step 3 and the workflow in step 5:
 
 - `house-review`, a skill: the line-level rules no gate holds, each with its reason. It loads for the
-  reviewer, not for every session.
+  session that writes engine code and for the reviewer, not for every session. Its first section is
+  written: where each kind of fact lives, what a comment may say, and what the reviewer checks in one.
 - `verifier`, small: runs `verify` and returns its output unchanged.
 - `house-reviewer`, medium: reads the diff against the rulebook in a fresh context.
 - `bug-reviewer`, large, never the author's vendor: gets the code, not the author's view.
@@ -210,7 +217,8 @@ settings, the allocation counters, and `tango-bench`.
 **By hand, Tyler's**: RenderDoc and the Radeon Developer Tools; how a scene looks and feels.
 
 **No tool covers**: physics that agrees with a reference the same model wrote; a Vulkan hazard on a path
-no run takes; a comment or a `// SAFETY:` line that is false; whether an approximation looks right.
+no run takes; a comment or a `// SAFETY:` line that is false; whether an approximation looks right. The
+comment checks read wording and never meaning, so a false comment is the reviewer's, under `house-review`.
 
 **Not in the toolset yet, and the research's main finding**: nothing stops a model from editing the checks
 themselves — `tools/`, the lint tables, `clippy.toml`, `deny.toml`, the cargo config. Issue #2 builds the lock.
@@ -416,7 +424,7 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
 
 0. **Machine.** `git init`; Rust through rustup, pinned; the Vulkan SDK; ast-grep, cargo-nextest,
    cargo-deny, ruff.
-1. **The floor.** Workspace with one crate, lints, `verify.py` through step 4 and step 10, the git hooks,
+1. **The floor.** Workspace with one crate, lints, `verify.py` through step 5 and step 11, the git hooks,
    `doctor.py`, the instruction-file checks, `tools/AGENTS.md`.
 2. **Backlog and docs.** The issue template, the labels, the filing skill, the two issue checks, and the
    first issues — the rest of this list, filed as parent issues.

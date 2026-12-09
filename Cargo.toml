@@ -52,3 +52,25 @@ print_stderr = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+# A public function says when it fails and when it panics. Its caller is usually a model that has not read
+# the body, and an undocumented failure is one it does not handle.
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+# A safety note sits only where there is `unsafe`. One on safe code claims a hazard that is not there, and
+# a reader learns to skip them.
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+
+# rustdoc's lints run only when the docs are built, which verify's `docs` step does. Each row is "deny", so
+# the build fails with no flag passed.
+[workspace.lints.rustdoc]
+# A link to an item that does not resolve names a thing that is not there: a rename the doc did not follow.
+broken_intra_doc_links = "deny"
+# A code block that is not valid Rust, or whose attribute is a misspelling of a real one, is never run as
+# a doc test, so an example nobody compiled reads as one that was.
+invalid_rust_codeblocks = "deny"
+invalid_codeblock_attributes = "deny"
+# A URL is written as a link, `<https://…>`, so the built docs carry it as one.
+bare_urls = "deny"
+# A lone backtick turns the rest of the paragraph into code, or code into prose.
+unescaped_backticks = "deny"

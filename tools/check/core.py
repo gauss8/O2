@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXTERNAL = {
     "unsafe-code": "Cargo.toml [workspace.lints.rust], through cargo clippy",
     "lints": "Cargo.toml [workspace.lints] and clippy.toml, through cargo clippy -D warnings",
+    "doc-lints": "Cargo.toml [workspace.lints.rustdoc], through cargo doc",
     "fmt": "rustfmt's defaults, through cargo fmt --check",
     "deps": "deny.toml, through cargo deny check",
     "tool-lint": "ruff.toml, through ruff check tools",
