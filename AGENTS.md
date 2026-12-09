@@ -102,13 +102,15 @@ Codex and Antigravity do not.
 
 ## Where things are
 
-- `docs/design/` — how things are, kept current. `harness.md`: the harness's layout and build order, a
-  plan until a piece exists.
+- `docs/design/` — how things are, kept current. `harness.md`: the harness, its build order, and what
+  earns a ruling an entry.
 - `docs/decisions/` — Tyler's rulings, a file per day: add, never rewrite.
-- `docs/research/` — one dated file each. A file's header says how far its claims were checked; read it
-  before relying on a line.
-  - `2026-12-06-three-vendor-orchestrator.md` — one orchestrator over the three vendors' CLIs, and how each
-    loads instruction files.
-  - `2026-12-06-rust-stack-facts.md` — versions and facts for the pinned Rust, Vulkan and Slang tools.
-  - `2026-12-06-ai-rust-tendencies.md` — AI agents' habits in Rust, and what detects each.
-  - `2026-12-06-experimental-physics-engines-gemini.md` — Gemini's survey of physics engines. Unverified.
+- `docs/research/` — one dated file each. Its header says how far its claims were checked: read that
+  first.
+  - `2026-12-06-three-vendor-orchestrator.md` — one orchestrator over three vendors' CLIs; how each loads
+    instructions.
+  - `2026-12-06-rust-stack-facts.md` — facts for the pinned stack.
+  - `2026-12-06-ai-rust-tendencies.md` — agents' habits in Rust; what detects each.
+  - `2026-12-06-experimental-physics-engines-gemini.md` — Gemini on physics engines. Unverified.
+  - `2026-12-09-agent-workflows-gemini.md` — Gemini on agent workflows. Unverified.
+  - `2026-12-09-target-card.md` — the card's reported limits; Gemini's tuning leads.

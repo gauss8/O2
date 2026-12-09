@@ -31,3 +31,4 @@ neon = "gemini-4-neon"
 
 [tier]
 small = { claude = "haiku" }
+large = { claude = "mythos", chatgpt = "astra", gemini = "carbon" }
