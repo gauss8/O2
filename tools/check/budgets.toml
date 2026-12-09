@@ -10,3 +10,4 @@ slack = 50
 "tools/AGENTS.md" = 400
 ".agents/skills/council/SKILL.md" = 400
 ".agents/skills/file-issue/SKILL.md" = 475
+".agents/skills/house-review/SKILL.md" = 610
