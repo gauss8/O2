@@ -283,8 +283,65 @@ themselves — `tools/`, the lint tables, `clippy.toml`, `deny.toml`, the cargo 
 - Each tool's hooks call one adapter, `tools/hook.py <tool> <event>`, which turns that tool's event into one
   shape and runs the checks `harness/hooks.toml` lists. A check lives in `tools/check`; the hook wiring is
   generated.
-- Every gate hit is appended to one log with the rule id, the source and the tool, so a tally can show which
-  rules fire, which never do, and how the three vendors compare. That tally is the harness research.
+- Every run of a gate and every hit is appended to one log with the tool that ran it, so a tally can show
+  which rules fire, which never do, and how the three vendors compare. That tally is the harness research;
+  "What is recorded" below has what the log holds.
+
+## What is recorded
+
+Built for the gates: issue #31. What a session does between gates — a tool call, a skill it loads, a
+subagent it starts — is issue #32, and nothing of that is built.
+
+**The records**
+
+- **A run of `verify`**, passed, failed or cut short: the tree and the head, the branch and its issue, each
+  step's result and seconds, and the step it stopped at.
+- **A run of `tools/check`**, from the command line, from `verify` or from a git hook: the rules that ran,
+  whether or not one hit. A run that `verify` started names that run as its parent.
+- **A hit**: the rule, the path and the line, and the id of the run that found it.
+- **A model run through `tools/dispatch.py`**: the vendor, the model, the prompt, the output and how it
+  ended, in the run log.
+
+**Who ran it**
+
+- Every gate record names the tool, its session id, and whether `dispatch.py` started it as a worker.
+- The tool is read from what each CLI sets in the environment of a command a session runs: `CLAUDECODE`
+  for Claude Code, `CODEX_THREAD_ID` for Codex, `ANTIGRAVITY_CONVERSATION_ID` for Antigravity. No setting
+  of ours puts a name there. Each was tried once, on Claude Code 2.1.339, Codex 0.174.0 and Antigravity
+  1.5.25; only the first of the three names is documented by its vendor.
+- A run from Tyler's own terminal carries none of them. Its record says `unnamed`, and the tally counts
+  those.
+
+**Where**
+
+- JSON lines in the git common directory, shared by every worktree: `o2-gate-YYYY-MM.jsonl` for the gates
+  and `o2-runs-YYYY-MM.jsonl` for dispatched runs. A new file each month, and nothing deletes one (Tyler,
+  2026-12-09). It is one copy, and a scratch clone keeps its own, so a gate tripped there on purpose stays
+  out of the data.
+- Never in the repository: it is public, and the run log holds prompts and outputs.
+- The sandboxes of Codex and Antigravity refuse a write into the git directory, and into the user's
+  folder. A record from inside one goes to a spool under that worktree's `local/`, and the next run that
+  can write to the git directory moves every worktree's spool into the log (Tyler, 2026-12-09).
+
+**The tally**, `python tools/gatelog.py`
+
+- Each rule's runs beside the runs it fired in and its hits.
+- Each step of `verify`: its runs, and how often a run stopped there.
+- `verify` per tool: runs, passes, and the first-pass rate. That rate counts attempts: the runs by one tool
+  on one branch up to and including a pass. A run on a tree that already passed, as the push hook's is, is
+  a repeat and is left out.
+- How many records name no tool.
+
+**Not recorded**
+
+- The model. No CLI gives it to a command; it comes with the session's own record, in issue #32, joined on
+  the session id.
+- Which lint or test failed inside a step of `verify`. The step is the unit.
+- A run whose process was killed outright. One stopped from the keyboard leaves a record that says
+  `unfinished`.
+- The run behind a hit from `tools/issue.py`, which logs its refusals as hits alone, and behind the 27
+  hits logged before 2026-12-09.
+- A spool in a worktree that was removed before a run could move it.
 
 ## Backlog and workflow
 
@@ -468,6 +525,10 @@ From the stack study, and accepted by Tyler:
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
 - Whether Codex and Antigravity subagents and headless runs load `AGENTS.md` (step 3's smoke test).
 - Whether the workspace `.agents/hooks.json` applies in the Antigravity CLI.
+- `verify` run inside Codex's or Antigravity's sandbox. Both refuse a write into the git directory, which
+  is where `verify` notes the tree it passed, so its last step is expected to fail there.
+- The push hook naming itself as the source of a run's record. The line was added after the last push; the
+  next push is its first run.
 - The exact shape of Slang's reflection JSON.
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
 - The push agent against GitHub. Each case was tried in a scratch clone with a stand-in for `gh`; its

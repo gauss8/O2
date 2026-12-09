@@ -19,9 +19,10 @@ default effort; a caller may ask for another of EFFORTS. It also says which mode
 vendor: `tier()`.
 
 The log is JSON lines beside the gate log, in the git common directory (shared by every worktree, never
-committed): one object per run with the time, kind, vendor, model, effort, CLI version, status, seconds, the
-caller's tags, the token counts the CLI reported, the prompt, the output and the error. A status is `ok`,
-`failed`, `timeout`, `missing` (the CLI is not installed) or `refused`.
+committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one. It holds one object per run
+with the time, kind, vendor, model, effort, CLI version, status, seconds, the caller's tags, the token counts
+the CLI reported, the prompt, the output and the error. A status is `ok`, `failed`, `timeout`, `missing` (the
+CLI is not installed) or `refused`.
 
 A dispatched worker cannot dispatch: `run()` refuses inside one, so a council seat cannot convene a council.
 """
@@ -47,7 +48,9 @@ import gatelog
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / "harness" / "models.toml"
-NAME = "o2-runs.jsonl"
+NAME = "o2-runs-{month}.jsonl"
+# The one file the log was before it had a file each month. It is still read, first.
+FIRST = "o2-runs.jsonl"
 CLI = {"claude": "claude", "chatgpt": "codex", "gemini": "agy"}
 # Windows caps a command line at 32,767 characters and agy takes its prompt as an argument. The cap holds
 # for every vendor, so the same prompt can always go to all three.
@@ -102,16 +105,18 @@ def tier(name: str, vendor: str) -> str:
 
 
 def log_path() -> Path:
-    """Where the run log lives: beside the gate log."""
-    return gatelog.log_path().with_name(NAME)
+    """This month's run log: beside the gate log."""
+    return gatelog.log_dir() / NAME.format(month=time.strftime("%Y-%m"))
 
 
 def entries() -> list[dict]:
     """Every recorded run, oldest first."""
-    path = log_path()
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    folder = gatelog.log_dir()
+    found = []
+    for path in [folder / FIRST, *sorted(folder.glob(NAME.format(month="*")))]:
+        if path.exists():
+            found += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return found
 
 
 def run(
