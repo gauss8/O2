@@ -14,6 +14,10 @@ The steps, each a gate with no exceptions:
     harness   every harness rule over the whole tree (tools/check)
     record    note the tree that passed, so another tool can tell whether the tree has changed since
 
+Every run, passed or failed, also leaves a record in the gate log (tools/gatelog.py): the tree, the branch,
+the tool that ran it, each step's result and seconds, and the step it stopped at. That record is for the
+tally. It decides nothing, and a run whose record cannot be written passes or fails all the same.
+
 Nothing is piped and nothing is filtered: a step's own output is what you read. The pre-push hook runs this
 script, so a push carries only a tree that passed. Exit code: 0 passed, otherwise the failing step's code.
 
@@ -34,10 +38,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gatelog  # noqa: E402
 import pins  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,43 +102,91 @@ def recorded() -> tuple[str, str, str] | None:
     return (parts[0], parts[1], parts[2]) if len(parts) == 3 else None
 
 
-def main() -> int:
-    print("== pins", flush=True)
-    problems = pins.faults()
-    if problems:
-        for problem in problems:
-            print(f"!! {problem}")
-        print("FAILED: pins")
-        return 1
-    env = pins.environment()
+def _step(steps: list[dict], name: str, action: Callable[[], int]) -> int:
+    """Print a step's heading, run it, and note its result and seconds for the run's record."""
+    print(f"== {name}", flush=True)
+    note: dict = {"name": name, "result": gatelog.UNFINISHED, "seconds": 0.0}
+    steps.append(note)
+    started = time.monotonic()
     try:
-        before = working_tree()
-    except (OSError, subprocess.CalledProcessError) as error:
-        print(f"FAILED: record: the working tree could not be hashed ({error})")
-        return 1
-    for name, commands in STEPS:
-        print(f"== {name}", flush=True)
-        for command in commands:
-            code = subprocess.run(pins.resolved(command, env), cwd=ROOT, env=env).returncode
-            if code != 0:
-                print(f"FAILED: {name} (exit {code}): {' '.join(command)}")
-                return code
-    print("== record", flush=True)
+        code = action()
+    finally:
+        note["seconds"] = round(time.monotonic() - started, 2)
+    note["result"] = "fail" if code else "pass"
+    return code
+
+
+def _pins() -> int:
+    problems = pins.faults()
+    for problem in problems:
+        print(f"!! {problem}")
+    if problems:
+        print("FAILED: pins")
+    return 1 if problems else 0
+
+
+def _commands(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
+    for command in commands:
+        code = subprocess.run(pins.resolved(command, env), cwd=ROOT, env=env).returncode
+        if code != 0:
+            print(f"FAILED: {name} (exit {code}): {' '.join(command)}")
+            return code
+    return 0
+
+
+def _record(before: str) -> int:
     try:
         if working_tree() != before:
             print("FAILED: record: the tree changed while verify ran, so neither tree was checked whole. Run it again.")
             return 1
-        try:
-            head = _git("rev-parse", "HEAD")
-        except subprocess.CalledProcessError:
-            head = "none"  # no commit yet
-        record_path().write_text(f"{before} {head} {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n", encoding="utf-8")
+        record_path().write_text(f"{before} {_head()} {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n", encoding="utf-8")
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"FAILED: record: the verified tree could not be recorded ({error})")
         return 1
     print(f"  tree {before[:12]}")
-    print("== verify passed")
     return 0
+
+
+def _head() -> str:
+    try:
+        return _git("rev-parse", "HEAD")
+    except subprocess.CalledProcessError:
+        return "none"  # no commit yet
+
+
+def _steps(run: gatelog.Run, steps: list[dict], facts: dict) -> int:
+    """Run the steps in order and return the first failing code, or 0. `steps` and `facts` fill as it goes."""
+    try:
+        facts["tree"] = before = working_tree()
+        facts["head"] = _head()
+    except (OSError, subprocess.CalledProcessError) as error:
+        steps.append({"name": "record", "result": "fail", "seconds": 0.0})
+        print(f"FAILED: record: the working tree could not be hashed ({error})")
+        return 1
+    code = _step(steps, "pins", _pins)
+    if code:
+        return code
+    env = {**pins.environment(), gatelog.PARENT: run.id}
+    for name, commands in STEPS:
+        code = _step(steps, name, lambda name=name, commands=commands: _commands(name, commands, env))
+        if code:
+            return code
+    return _step(steps, "record", lambda: _record(before))
+
+
+def main() -> int:
+    run = gatelog.Run("verify")
+    steps: list[dict] = []
+    facts = {"tree": "", "head": ""}
+    try:
+        code = _steps(run, steps, facts)
+    except BaseException:
+        run.end(gatelog.UNFINISHED, **facts, steps=steps, stopped=steps[-1]["name"] if steps else "")
+        raise
+    run.end("fail" if code else "pass", **facts, steps=steps, stopped=steps[-1]["name"] if code else "")
+    if code == 0:
+        print("== verify passed")
+    return code
 
 
 if __name__ == "__main__":

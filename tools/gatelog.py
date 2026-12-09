@@ -1,72 +1,308 @@
-"""The gate log: every hit any gate reports, appended to one file, so rules can be shown to earn their keep.
+"""The gate log: every run of a gate and every hit it reports, so rules can be shown to earn their keep.
 
 Usage, from the repo root:
-    python tools/gatelog.py            tally: each rule id, how often it fired, from where, and when last
-    python tools/gatelog.py --path     print where the log is kept
+    python tools/gatelog.py            tally: each rule's runs beside its fires, verify per step and per tool,
+                                       and how many records name no tool
+    python tools/gatelog.py --path     print where this month's log is kept
 
-The log is JSON lines in the git common directory (shared by every worktree, never committed): one object
-per hit with the time, the source (check, commit-msg, a hook), the rule id, the path and line, and the agent
-tool that was running if the O2_AGENT environment variable names one.
+The log is JSON lines in the git common directory (shared by every worktree, never committed), a new file
+each month, `o2-gate-YYYY-MM.jsonl`. Nothing deletes one. A record is one of three kinds:
 
-Gates call `record()`. It never raises: a gate's verdict must not depend on whether its hit was logged.
-A rule that has never fired is not proven useless; models may simply be following it. The tally is a lead
-for Tyler's ruling on a rule, never a verdict.
+    verify   a run of tools/verify.py: the tree and the head, each step's result and seconds, and the step
+             it stopped at
+    check    a run of tools/check: the rules that ran, whether or not one hit
+    hit      one place a rule was broken, with the id of the run that found it
+
+Each has the time, the source (the command line, a git hook, another tool) and who ran it: the tool, its
+session id, and whether it is a worker tools/dispatch.py started. A run also has the branch and the issue
+that branch is for, and `parent`, the id of the verify run that started it, if one did.
+
+The tool is read from what each vendor's CLI puts in the environment of a command it runs; `who()` lists
+the names. A run from a person's own terminal carries none of them, so its record says `unnamed`, and the
+tally counts those. No CLI gives a command its model: a record has the session id, and the model is in
+that session's own record.
+
+A tool's sandbox may refuse a write into the git directory, as Codex's and Antigravity's do. The record
+then goes to a spool in this worktree's `local/`, which git ignores, and the next run that can write to the
+git directory moves every worktree's spool into the log. A worktree removed before that loses its spool.
+
+Gates call `Run`, and `record()` for hits alone. Neither raises: a gate's verdict must not depend on
+whether it was logged. A rule that has never fired is not proven useless; models may simply be following
+it. The tally is a lead for Tyler's ruling on a rule, never a verdict.
+
+The first-pass rate counts attempts. An attempt is the runs of verify by one tool on one branch up to and
+including a pass, and it passed first time when it has no failure in it. A run on a tree that has already
+passed, as the pre-push hook's is, is a repeat and is left out.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
-import subprocess
 import sys
 import time
 from collections import Counter
 from pathlib import Path
 
+# `subprocess` is loaded where it is used: a caller that only appends a record starts no process.
+
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "o2-gate-hits.jsonl"
+# Read as `o2-gate-*.jsonl`. The file that held hits alone, before a run was recorded, matches it too.
+NAME = "o2-gate-{month}.jsonl"
+# Set by a caller that is not the command line, a git hook for one, to name itself as the source of a run.
+SOURCE = "O2_SOURCE"
+# Set by verify for its steps: the id of its run, which a check run under it records as its parent.
+PARENT = "O2_RUN"
+UNNAMED = "unnamed"
+# Each tool, a name its CLI sets in the environment of a command a session runs, and the name that holds
+# the session's id. A lead that starts another tool's CLI by hand leaves its own names in that CLI's
+# environment; the lead is Claude Code, so it is asked last.
+MARKS = (
+    ("chatgpt", "CODEX_THREAD_ID", "CODEX_SESSION_ID"),
+    ("gemini", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID"),
+    ("claude", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"),
+)
+UNFINISHED = "unfinished"
+# Where a record waits when the git directory refuses it, under a worktree's root.
+SPOOL = "local/o2-gate-spool.jsonl"
 
 
-def log_path() -> Path:
-    """Where the log lives: the git common directory, so worktrees share it."""
+@functools.cache
+def log_dir() -> Path:
+    """Where the logs live: the git common directory, so worktrees share them."""
+    # Read from the files git keeps, which starts no process: `.git` is that directory, or in a linked
+    # worktree a file naming the worktree's own, which names the common one.
+    dot = ROOT / ".git"
+    try:
+        if dot.is_dir():
+            return dot.resolve()
+        own = Path(dot.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip())
+        return (own / (own / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, IndexError):
+        pass  # not a layout this reads: ask git
+    import subprocess
+
     done = subprocess.run(
         ["git", "rev-parse", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True, check=True
     )
-    return (ROOT / done.stdout.strip() / NAME).resolve()
+    return (ROOT / done.stdout.strip()).resolve()
 
 
-def record(source: str, hits: list) -> None:
-    """Append one line per hit. `hits` are objects with rule, path, line and message. Never raises."""
+def log_path() -> Path:
+    """This month's log."""
+    return log_dir() / NAME.format(month=time.strftime("%Y-%m"))
+
+
+def entries(name: str = NAME) -> list[dict]:
+    """Every record of every month of one log, oldest file first, after the spools are moved in if they can be."""
+    try:
+        _sweep()
+    except Exception:  # noqa: BLE001 - the spools wait for a run that can write here
+        pass
+    found = []
+    for path in sorted(log_dir().glob(name.format(month="*"))):
+        found += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return found
+
+
+def who() -> dict:
+    """The tool running this process, its session id, and whether tools/dispatch.py started it.
+
+    dispatch.py names its worker in O2_AGENT, and that name wins over a mark the worker inherited.
+    """
+    env = os.environ
+    named = env.get("O2_AGENT", "")
+    worker = bool(env.get("O2_DISPATCHED"))
+    for tool, mark, session in MARKS:
+        if env.get(mark) and named in ("", tool):
+            return {"tool": tool, "session": env.get(session, ""), "worker": worker}
+    return {"tool": named or UNNAMED, "session": "", "worker": worker}
+
+
+def _stamp(kind: str, source: str, run: str) -> dict:
+    """What every record starts with."""
+    return {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "kind": kind, "run": run, "source": source, **who()}
+
+
+def _checkout() -> dict:
+    """The branch checked out and the issue it is for. tools/check/commits.py owns how a branch names one."""
+    folder = str(Path(__file__).resolve().parent / "check")
+    if folder not in sys.path:
+        sys.path.append(folder)
+    import subprocess
+
+    import commits
+
+    asked = ["git", "symbolic-ref", "-q", "--short", "HEAD"]
+    branch = subprocess.run(asked, cwd=ROOT, capture_output=True, text=True, check=False).stdout.strip()
+    return {"branch": branch, "issue": commits.issue_of(branch)}
+
+
+def _sweep(roots: list[Path] | None = None) -> None:
+    """Move the spools into the log, each line to the file of its own month.
+
+    `roots` are the worktrees whose spools are moved: every worktree's, unless the caller names them.
+    """
+    if roots is None:
+        import subprocess
+
+        listed = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"], cwd=ROOT, capture_output=True, text=True, check=True
+        )
+        roots = [Path(line.split(" ", 1)[1]) for line in listed.stdout.splitlines() if line.startswith("worktree ")]
+    folder = log_dir()
+    for spool in (root / SPOOL for root in roots):
+        if not spool.is_file():
+            continue
+        # Taken under another name first, so a record spooled meanwhile starts a new spool and is not lost.
+        taken = spool.with_name(f"{spool.stem}-{os.urandom(4).hex()}.taken")
+        spool.replace(taken)
+        try:
+            for line in taken.read_text(encoding="utf-8").splitlines():
+                entry = json.loads(line)
+                with (folder / NAME.format(month=entry["at"][:7])).open("a", encoding="utf-8") as log:
+                    log.write(line + "\n")
+        except BaseException:
+            taken.replace(spool)
+            raise
+        taken.unlink()
+
+
+def _append(records: list[dict], name: str = NAME, roots: list[Path] | None = None) -> None:
+    """Append records to this month's file of a log, or to the spool if it refuses. Never raises; a loss is said.
+
+    `roots` is `_sweep`'s.
+    """
+    try:
+        text = "".join(json.dumps(entry) + "\n" for entry in records)
+        try:
+            _sweep(roots)
+            with (log_dir() / name.format(month=time.strftime("%Y-%m"))).open("a", encoding="utf-8") as log:
+                log.write(text)
+        except Exception:  # noqa: BLE001 - whatever refused the log, the spool is tried
+            spool = ROOT / SPOOL
+            spool.parent.mkdir(exist_ok=True)
+            with spool.open("a", encoding="utf-8") as waiting:
+                waiting.write(text)
+    except Exception as error:  # noqa: BLE001 - logging must never change a gate's verdict
+        kinds = ", ".join(sorted({entry.get("kind", "?") for entry in records}))
+        print(f"gatelog: not recorded: {kinds} ({type(error).__name__}: {error})", file=sys.stderr)
+
+
+def record(source: str, hits: list, run: str = "") -> None:
+    """Append one line per hit. `hits` are objects with rule, path, line and message. Never raises.
+
+    `run` is the id of the run that found them; a tool that logs hits and no run leaves it empty.
+    """
     if not hits:
         return
     try:
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        agent = os.environ.get("O2_AGENT", "")
-        shared = {"at": stamp, "source": source, "agent": agent}
-        lines = [json.dumps({**shared, "rule": hit.rule, "path": hit.path, "line": hit.line}) for hit in hits]
-        with log_path().open("a", encoding="utf-8") as log:
-            log.write("\n".join(lines) + "\n")
-    except Exception as error:  # noqa: BLE001 - logging must never change a gate's verdict
-        print(f"gatelog: the hits were not recorded ({type(error).__name__}: {error})", file=sys.stderr)
+        shared = _stamp("hit", source, run)
+        lines = [{**shared, "rule": hit.rule, "path": hit.path, "line": hit.line} for hit in hits]
+    except Exception as error:  # noqa: BLE001 - see _append
+        print(f"gatelog: not recorded: hit ({type(error).__name__}: {error})", file=sys.stderr)
+        return
+    _append(lines)
+
+
+class Run:
+    """One run of a gate: the id its hits carry, and the record it leaves when it ends."""
+
+    def __init__(self, kind: str, source: str = "") -> None:
+        self.kind = kind
+        self.source = source or os.environ.get(SOURCE, "") or "cli"
+        self.id = os.urandom(6).hex()
+        self._started = time.monotonic()
+
+    def hits(self, hits: list) -> None:
+        """Append the hits this run found."""
+        record(self.source, hits, self.id)
+
+    def end(self, result: str, **facts: object) -> None:
+        """Write the run's record: `result` is pass, fail or UNFINISHED, `facts` what its kind adds. Never raises."""
+        try:
+            entry = {
+                **_stamp(self.kind, self.source, self.id),
+                "parent": os.environ.get(PARENT, ""),
+                **_checkout(),
+                "result": result,
+                "seconds": round(time.monotonic() - self._started, 2),
+                **facts,
+            }
+        except Exception as error:  # noqa: BLE001 - see _append
+            print(f"gatelog: not recorded: {self.kind} ({type(error).__name__}: {error})", file=sys.stderr)
+            return
+        _append([entry])
+
+
+def _rules(checks: list[dict], hits: list[dict]) -> None:
+    """Print each rule's runs beside its fires."""
+    runs: Counter[str] = Counter(rule for entry in checks for rule in entry.get("rules", []))
+    fires: Counter[str] = Counter(hit["rule"] for hit in hits)
+    fired_in = Counter(rule for rule, run in {(hit["rule"], hit.get("run", "")) for hit in hits} if run)
+    last: dict[str, str] = {}
+    for hit in hits:
+        last[hit["rule"]] = max(last.get(hit["rule"], ""), hit["at"])
+    print(f"{'rule':22} {'runs':>5} {'fired in':>8} {'hits':>5}  last hit")
+    for rule in sorted(set(runs) | set(fires), key=lambda rule: (-fires[rule], rule)):
+        ran = f"{runs[rule]:5}" if runs[rule] else "    -"
+        print(f"{rule:22} {ran} {fired_in[rule]:8} {fires[rule]:5}  {last.get(rule, '')[:10] or 'never'}")
+    loose = sum(1 for hit in hits if not hit.get("run"))
+    if loose:
+        print(f"{loose} hit(s) name no run: logged before runs were, or by a tool that logs its hits alone.")
+
+
+def _attempts(verifies: list[dict]) -> dict[str, list[int]]:
+    """Per tool, the failures in each attempt, as the docstring counts one; an attempt still open is last."""
+    passed: set[str] = set()
+    failing: Counter[tuple[str, str]] = Counter()
+    closed: dict[str, list[int]] = {}
+    for entry in verifies:
+        key = (entry["tool"], entry.get("branch", ""))
+        if entry["result"] == UNFINISHED or entry.get("tree", "") in passed:
+            continue
+        if entry["result"] == "pass":
+            passed.add(entry["tree"])
+            closed.setdefault(entry["tool"], []).append(failing.pop(key, 0))
+        else:
+            failing[key] += 1
+    for (tool, _branch), failures in sorted(failing.items()):
+        closed.setdefault(tool, []).append(failures)
+    return closed
+
+
+def _verify(verifies: list[dict]) -> None:
+    """Print verify's steps, then its runs and first-pass rate per tool."""
+    ran: Counter[str] = Counter(step["name"] for entry in verifies for step in entry.get("steps", []))
+    stopped: Counter[str] = Counter(entry["stopped"] for entry in verifies if entry.get("stopped"))
+    print(f"\n{'verify step':22} {'runs':>5} {'stopped':>8}")
+    for step in ran:
+        print(f"{step:22} {ran[step]:5} {stopped[step]:8}")
+    attempts = _attempts(verifies)
+    print(f"\n{'verify by tool':22} {'runs':>5} {'passed':>8} {'attempts':>9} {'first time':>11}")
+    for tool in sorted({entry["tool"] for entry in verifies}):
+        mine = [entry for entry in verifies if entry["tool"] == tool]
+        passes = sum(entry["result"] == "pass" for entry in mine)
+        tried = attempts.get(tool, [])
+        first = sum(failures == 0 for failures in tried)
+        rate = f"{first} ({first * 100 // len(tried)}%)" if tried else "-"
+        print(f"{tool:22} {len(mine):5} {passes:8} {len(tried):9} {rate:>11}")
 
 
 def tally() -> int:
-    path = log_path()
-    if not path.exists():
-        print("no gate has fired yet")
+    records = entries()
+    if not records:
+        print("no gate has run yet")
         return 0
-    fires: Counter[str] = Counter()
-    sources: dict[str, Counter[str]] = {}
-    last: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        entry = json.loads(line)
-        rule = entry["rule"]
-        fires[rule] += 1
-        sources.setdefault(rule, Counter())[entry["source"]] += 1
-        last[rule] = entry["at"]
-    for rule, count in fires.most_common():
-        where = ", ".join(f"{source} {number}" for source, number in sources[rule].most_common())
-        print(f"{rule:22} {count:5}  last {last[rule][:10]}  ({where})")
+    # A line with no kind is from the file that held hits alone, and names its tool under `agent`.
+    hits = [entry for entry in records if entry.get("kind", "hit") == "hit"]
+    _rules([entry for entry in records if entry.get("kind") == "check"], hits)
+    verifies = [entry for entry in records if entry.get("kind") == "verify"]
+    if verifies:
+        _verify(verifies)
+    unnamed = sum(1 for entry in records if entry.get("tool", entry.get("agent") or UNNAMED) == UNNAMED)
+    print(f"\n{unnamed} of {len(records)} records name no tool.")
     return 0
 
 

@@ -26,5 +26,7 @@ if [ -n "$(git status --porcelain)" ]; then
     echo "pre-push: the working tree has changes that are not committed; verify would check those, not the push." >&2
     exit 1
 fi
+# Each run's record in the gate log names this hook as what started it.
+export O2_SOURCE=pre-push
 python tools/check --push || exit 1
 exec python tools/verify.py
