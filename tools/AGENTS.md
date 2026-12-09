@@ -1,17 +1,18 @@
 # tools/ — when to run each
 
-One line per tool: when to run it, and what it must never do. A tool's docstring is its manual; read that
-before running it a new way. Run every tool from the repo root.
+A tool's docstring is its manual; read that before running it a new way. Run every tool from the repo root.
 
 ## Every change
 
 - `doctor.py` — before starting work: what needs doing first.
-- `verify.py` — the one check, before saying a change is done and on every push. A failing step is fixed,
-  not skipped; nothing here has an exception or an allow list.
+- `verify.py` — the one check, before saying a change is done and on every push. Nothing here has an
+  exception or an allow list.
 - `pins.py` — verify's first step. `pins.toml` holds each tool's version and install line;
   `rust-toolchain.toml` holds Rust's. A pin moves only on Tyler's word.
 - `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule id, what
   enforces it and the rule.
+- `review.py` — after verify passes, before asking for the commit: both other vendors review the change. A
+  finding is fixed, or dismissed with a reason.
 - `hooks/` — git's hooks, wired by `git config core.hooksPath tools/hooks`. `commit-msg` checks the
   subject; `pre-push` refuses a dirty tree, runs `check --push`, then verify. `reference-transaction` starts
   `land.py`. Never pass `--no-verify`: that is Tyler's.
@@ -20,10 +21,10 @@ before running it a new way. Run every tool from the repo root.
 
 ## Leads, never verdicts
 
-- `gatelog.py` — the tally of which rules have fired. Every gate appends its hits. A rule that never fires
-  is a question for Tyler, not a rule to delete.
-- `hook.py` — what each tool's hooks call, never run by hand. It records a session's tool calls, skill
-  loads and subagents.
+- `gatelog.py` — the tally of which rules have fired. A rule that never fires is a question for
+  Tyler, not a rule to delete.
+- `hook.py` — what each tool's hooks call, never run by hand. It records tool calls, skill loads and
+  subagents.
 - `dispatch.py` — runs a vendor's CLI headless and read-only, and logs the run; by hand it tallies.
 - `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
 

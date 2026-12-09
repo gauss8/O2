@@ -66,6 +66,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   doctor.py  generate.py  dispatch.py  hook.py  gatelog.py
   issue.py                 # files a to-do from a draft
   land.py                  # opens a pushed branch's pull request, merges it, clears what has landed
+  review.py                # the landing gate: runs both reviewers on a change and stamps the tree
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of a to-do; the backlog itself is GitHub's issues
 
@@ -301,8 +302,9 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   writer — a tier, and an allow list of tools. `generate.py` writes the Claude, Codex and Antigravity forms;
   a check fails if a generated file was edited or is stale.
 - **Tiers, not model names.** A brief says `small`, `medium` or `large`; `harness/models.toml` maps each to a
-  model per tool. For Claude that is haiku, sonnet and opus, with no `inherit`, so a session on a higher
-  model cannot pass it down.
+  model per tool, with no `inherit`, so a session on a higher model cannot pass it down. A tier gets its
+  row when a brief that is run needs it: `small` has Claude's alone, `large` has all three, and `medium`
+  has none yet.
 - **Report templates.** Every brief ends with a fenced template; an empty slot reads "none". Unread is
   listed as unread and never folded into a verdict.
 - **The docs get a keeper** (Tyler, 2026-12-09). The lead writes every doc itself today. The `doc-keeper`
@@ -365,6 +367,8 @@ Built: the gates by issue #31, and what a session does between them by issue #32
 - **A hit**: the rule, the path and the line, and the id of the run that found it.
 - **A model run through `tools/dispatch.py`**: the vendor, the model, the prompt, the output and how it
   ended, in the run log.
+- **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
+  and the reason for a dismissal, each under the reviewer's vendor and model; and each waiver of a reviewer.
 - **A session's start**, with its model when the tool gives one.
 - **A tool call**: its name, what it was aimed at — a path, the start of a command, a name — and how it
   ended, with the subagent that made it if one did. A file's content and a command's output are not kept.
@@ -398,7 +402,8 @@ The last four come from each tool's own hooks, through `tools/hook.py`. What eac
 **Where**
 
 - JSON lines in the git common directory, shared by every worktree: `o2-gate-YYYY-MM.jsonl` for the gates,
-  `o2-session-YYYY-MM.jsonl` for what the hooks report, and `o2-runs-YYYY-MM.jsonl` for dispatched runs. A new file each month, and nothing deletes one (Tyler,
+  `o2-session-YYYY-MM.jsonl` for what the hooks report, `o2-runs-YYYY-MM.jsonl` for dispatched runs, and
+  `o2-review-YYYY-MM.jsonl` for reviews. A new file each month, and nothing deletes one (Tyler,
   2026-12-09). It is one copy, and a scratch clone keeps its own, so a gate tripped there on purpose stays
   out of the data.
 - Never in the repository: it is public, and the run log holds prompts and outputs.
@@ -469,9 +474,10 @@ in-person checks sit once they resume is not decided.
   role, never a person.
 - The ready view is a search, `gh issue list --author @me --search "-is:blocked -label:needs-dev"`, and
   `python tools/issue.py --ready` runs it.
-- Filing is `tools/issue.py`, and nothing else files. Two other tools call `gh`: `tools/land.py`, for
-  pull requests, and the `issue-open` check, which reads whether a number is an open issue and writes
-  nothing. Both ask through `issue.py`. The script takes a draft, four header lines and then
+- Filing is `tools/issue.py`, and nothing else files. Three other tools call `gh`: `tools/land.py`, for
+  pull requests; the `issue-open` check, which reads whether a number is an open issue; and
+  `tools/review.py`, which reads an issue for its reviewers. The last two write nothing, and all three ask
+  through `issue.py`. The script takes a draft, four header lines and then
   the template's slots, checks it whole and files it with its labels and relations. The template owns
   the slots and the script reads them from it. `gh issue create --template` cannot do this: without a
   prompt, gh 2.106.0 refuses the flag when no body is given and refuses it beside one.
@@ -498,8 +504,9 @@ in-person checks sit once they resume is not decided.
 **Who touches GitHub**
 
 - The lead session files, edits and comments on issues without asking each time (Tyler, 2026-12-06). A
-  worker never calls `gh`: `dispatch.py` fetches the issue and puts its text in the brief. A worker's
-  sandbox may have no network, and fetched text then passes the author rule once, in one place.
+  worker never calls `gh`: the script that runs it fetches the issue and puts its text in the prompt, as
+  `tools/review.py` does for a reviewer. A worker's sandbox may have no network, and fetched text then
+  passes the author rule in the script, before a model sees it.
 - A commit and a push stay on Tyler's word. A push is then his word for the rest (Tyler, 2026-12-07):
   `tools/land.py` opens the branch's pull request and merges it, and no session does either by hand. It
   never pushes, never deletes a branch on GitHub, and reads no issue or pull request text.
@@ -507,28 +514,48 @@ in-person checks sit once they resume is not decided.
 
 **The landing gate** (Tyler, 2026-12-09)
 
-A plan: nothing of it is built.
+Built: the bug review and the stamp, both by `tools/review.py`, whose docstring has each step. A plan:
+`pre-push` reading the stamp (issue #17), the reports on the pull request (issue #18) and the
+`house-reviewer` (issue #19).
 
 - **When.** After `verify` has passed on the tree and before Tyler is asked for the commit. It reads the
-  working tree, so what is reviewed is what would be committed.
+  working tree, so what is reviewed is what would be committed. A tree `verify` has not passed is refused
+  before any run.
 - **Who reads.** Both vendors that did not write the change, each a `bug-reviewer` on the large tier, run
   side by side through `tools/dispatch.py`, read-only, and neither sees the other's report. A change under
   `crates/` also gets a `house-reviewer` against the `house-review` rulebook. The harness's Python has no
   rulebook and gets the bug review alone.
-- **What a reviewer is given.** The diff, and the issue's slots when Tyler's account wrote them. Never the
-  author's account of the change.
+- **Who wrote it.** The tool the script is run under, read from the environment as the gate log reads it.
+  `--author` names another vendor, for a build a worker did. A run that names no tool, as one from Tyler's
+  own terminal, gives `--author` or is refused.
+- **What a reviewer is given.** The diff from where the branch left `origin/main`, as a file under
+  `local/`, since a prompt is capped; and the issue's title and body when Tyler's account wrote them. Never
+  the author's account of the change, so never the reason for a dismissal.
 - **What it returns.** Findings in its brief's fixed block — the file, the line, the claim and how it
-  fails — and what it left unread. It reports; it does not pass or fail the change.
+  fails — and what it left unread. It reports; it does not pass or fail the change. A report the script
+  cannot parse is not a review, and neither is one without the word its diff file ends on, which is what
+  shows that the reviewer read the diff.
 - **What becomes of a finding.** The lead fixes it, or writes why it is dismissed. Tyler sees every
   dismissal in the lead's report, and his word to commit and push accepts them.
 - **After fixes.** The reviewer that raised a finding reads the diff since the tree it reviewed, once. What
-  is still open after that round goes to Tyler: there is no third round.
-- **The stamp.** The script that ran the reviewers writes it beside `verify`'s record, for the tree it
-  reviewed, once every finding is fixed or dismissed. `pre-push` refuses a push with no stamp for its tree,
-  so the push agent merges only what was reviewed.
-- **What needs none.** A push that changes only files under `docs/`.
-- **The record.** `tools/land.py` posts each report on the pull request. Each finding's outcome is logged
-  under the reviewer's vendor and model, for the scoreboard of build-order step 6.
+  is still open after that round goes to Tyler: there is no third round. A fix made after a reviewer's
+  second reading is named when the stamp is written, since nobody read it back.
+- **One change, read by both.** A fix is marked on the tree that holds it, and only a fix not yet read back
+  lets the tree differ from the one last read. A tree that changed for any other reason, or before both
+  reviewers had read it, is another change, and a restart reads it whole. A report on a tree that moved
+  while its reviewer read does not count. A restart drops no finding unanswered.
+- **A vendor that cannot answer.** No stamp: a check that could not run has not passed. A run that failed
+  is tried once more. Past that is Tyler's word alone, given as `--without`, and the stamp names the vendor
+  that was waived.
+- **The stamp.** The script writes it beside `verify`'s record once every reviewer owed has reported and
+  every finding is fixed or dismissed. It names the tree, the reviewers and each reading. Its key is the
+  hash of the tree with `docs/` left out, so an edit under `docs/` leaves it standing and any other edit
+  makes it stale. `pre-push` will refuse a push with no stamp for its tree, so the push agent merges only
+  what was reviewed.
+- **What needs none.** A push that changes only files under `docs/`: the diff leaves that folder out, as
+  the key does.
+- **The record.** `tools/land.py` will post each report on the pull request. Each finding and its outcome
+  is logged under the reviewer's vendor and model, for the scoreboard of build-order step 6.
 
 **One pull request per issue, merged by squash** (Tyler, 2026-12-06)
 
@@ -631,9 +658,11 @@ Step 5's gate is built ahead of the rest of step 3 (Tyler, 2026-12-09). Its revi
 
 Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script, and the
 two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
-form, for the `council` skill and the push agent; `models.toml` names one tier, small, for Claude alone;
-and two briefs, `issue-drafter` and `pr-writer`, are written with no generated form yet.
-Of step 5 nothing is built: its gate is issue #15, with a sub-issue for each part.
+form, for the `council` skill, the push agent and the landing gate; `models.toml` names two tiers, small
+for Claude alone and large for all three; and three briefs, `issue-drafter`, `pr-writer` and
+`bug-reviewer`, are written with no generated form yet.
+Of step 5, the `bug-reviewer` brief and `tools/review.py` are built. The rest of its gate is issue #15,
+with a sub-issue for each part.
 Filing the rest as parent issues is issue #7.
 
 ## Crates this layout assumes
@@ -669,6 +698,11 @@ From the stack study, and accepted by Tyler:
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
 - Whether GPU tests may each open a device side by side on that driver, as nextest would run them. One
   `wgpu` engine is reported to have hit driver crashes on Windows that way: issue #23.
+- `tools/review.py` with Codex or Antigravity as the lead. Both sandboxes refuse a write into the git
+  directory, which is where the open review and the stamp are kept.
+- A waiver, a restart, a tree that moves while it is read, and a reviewer that does not answer, against
+  the vendors themselves. Each was tried against a stand-in for the model runs. The first reading, the
+  second and the refusal of a third were tried with ChatGPT and Gemini as the reviewers.
 - The push agent against GitHub. Each case was tried in a scratch clone with a stand-in for `gh`; its
   first real run is the first push made after it landed.
 - The two checks at a push, on a push to GitHub. Each was tripped in a scratch clone whose origin was a

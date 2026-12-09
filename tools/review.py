@@ -1,0 +1,720 @@
+"""review: the landing gate. Both vendors that did not write a change read it, and the tree gets a stamp.
+
+Usage, from the repo root:
+    python tools/review.py                    take the review's next step for the tree as it stands
+        --author VENDOR                       who wrote the change, when it is not the tool running this
+        --issue NN                            the issue the change is for, when the branch does not name it
+        --without VENDOR                      go on without a reviewer that cannot answer: on Tyler's word only
+        --restart                             drop the review that is open and read the change afresh
+        --timeout SECONDS                     how long one reviewer may take
+    python tools/review.py --fixed N [N ...]  record that findings were fixed
+    python tools/review.py --dismiss N WHY    record that a finding is dismissed, with the lead's reason
+    python tools/review.py --status           print the review, and whether the stamp is for this tree
+
+Run it after verify has passed and before Tyler is asked for the commit. It reads the working tree, so what is
+reviewed is what would be committed. A reviewer reports and the lead acts: this script gives no verdict on
+the change, only a stamp that says each finding was closed.
+
+The next step is the first of these that applies:
+    1. No review is open. One starts: the two vendors that are not the author's each run the `bug-reviewer`
+       brief (harness/agents/) on its tier, read-only through tools/dispatch.py, side by side. Neither is
+       shown the other's report.
+    2. A reviewer has not reported. It is run again. A run that failed is tried once more by itself; a
+       vendor whose CLI is missing, that ran out of time, or whose report cannot be parsed has not reviewed.
+    3. A finding is neither fixed nor dismissed. Nothing runs: the findings print, numbered.
+    4. The tree has changed since a reviewer read it. Each reviewer that raised a finding reads the diff
+       since the tree it read, once. There is no third reading.
+    5. The stamp is written, and the dismissals print for the lead's report to Tyler.
+
+What a reviewer is given: the brief; the diff, as a file under local/review/, because a prompt is capped
+(dispatch.MAX_PROMPT) and a worker reads nothing outside the repo; the files it changes; and the issue's
+title and body when the account gh runs as wrote it. On a second reading, its own findings that were marked
+fixed. Never the author's account of the change, so never a reason for a dismissal.
+
+The diff runs from where the branch left origin/main to the working tree, with docs/ left out: a change
+under docs/ is not reviewed. The stamp is keyed the same way, by the hash of the tree without docs/, so a
+decisions entry written after the review leaves the stamp standing and any other edit makes it stale.
+
+What is refused, each with a line that says why:
+    a tree verify has not passed: no run is spent on one, and no stamp is written for one
+    an author that is not named: the tool is read from the environment as tools/gatelog.py reads it, and a
+        run from a person's own terminal carries no name, so it gives --author
+    a report that is not one fenced block at the answer's end, that has no `Unread:` line, that gives
+        neither a finding nor `Findings: none`, or whose finding lacks `path:line`, its claim or how it
+        fails: it does not count as a review
+    a report without the word the diff file ends on: nothing shows that its reviewer read the diff
+    a dismissal whose reason is under three words
+    a finding marked fixed while the tree is as its reviewer last read it, or marked again once its
+        reviewer has read the fix; and a stamp while a fix not yet read back was marked on another tree
+    a tree that changed since it was last read when no fix is waiting to be read back, or while one
+        reviewer has still to read it: both read the one change, so --restart reads it
+    a report on a tree that changed while its reviewer read: what it read is not one tree
+    a review opened on another branch, or from another place on origin/main
+    a restart while a finding is neither fixed nor dismissed: a finding is never dropped unanswered
+    a second command while one is running in this worktree
+
+Where things are kept, none of it committed:
+    the open review        `o2-review.json` in this worktree's git directory
+    the stamp              `o2-reviewed-tree` beside verify's record: the key, the whole tree, the reviewers
+                           with each reading, who was waived, and the counts
+    the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading, each finding and each
+                           outcome under the reviewer's vendor and model, and each waiver
+    each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round
+
+Exit codes: 0 the stamp is written, or is for this tree, or an outcome was recorded; 1 the review is still
+open, or something was refused; 2 usage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
+
+import commits  # noqa: E402
+import dispatch  # noqa: E402
+import gatelog  # noqa: E402
+import issue  # noqa: E402
+import verify  # noqa: E402
+
+ROOT = TOOLS.parent
+BRIEF = ROOT / "harness" / "agents" / "bug-reviewer.md"
+VENDORS = tuple(dispatch.CLI)
+MAIN = "origin/main"
+KIND = "review"
+STATE = "o2-review.json"
+STAMP = "o2-reviewed-tree"
+LOCK = "o2-review.lock"
+LOG = "o2-review-{month}.jsonl"
+DIFFS = "local/review"
+# The top-level folder a review leaves out, and so the stamp's key does too.
+UNREVIEWED = "docs"
+# A reviewer reads the whole diff and the files around it, on its vendor's large model.
+TIMEOUT = 1800
+# How often one reviewer reads one change: the whole of it, then the fixes.
+READINGS = 2
+REASON_WORDS = 3
+WAIVED = "waived on the dev's word"
+STAT_MAX = 6000
+EARLIER_MAX = 6000
+FENCE = re.compile(r"^\s*(?:```|~~~)")
+FIELD = re.compile(r"^(?:[-*]\s+)?\**(Diff end|Finding|Claim|Fails|Unread|Findings)\**\s*:\**\s*(.*)$")
+# The diff file's last line, which ends in a word drawn for that file. A report gives the word back.
+ENDING = "end of diff: {word}"
+# A slot of the brief's report block left as the brief has it.
+UNFILLED = re.compile(r"<[^<>]*>")
+PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*\d+)?")
+
+
+def git(*args: str, stdin: str | None = None) -> str:
+    """Run git in the repo and return what it printed; raise if git fails."""
+    done = subprocess.run(
+        ["git", *args], cwd=ROOT, input=stdin, capture_output=True, text=True, encoding="utf-8", check=True
+    )
+    return done.stdout
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def key_of(tree: str) -> str:
+    """The tree that `tree` names with docs/ left out: what a review covers, and what its stamp is for."""
+    rows = [row for row in git("ls-tree", "-z", tree).split("\0") if row]
+    # The folder alone: a file or a link of that name at the top level is not under docs/.
+    rows = [row for row in rows if not (row.startswith("040000 tree ") and row.split("\t", 1)[1] == UNREVIEWED)]
+    return git("mktree", "-z", stdin="".join(f"{row}\0" for row in rows)).strip()
+
+
+def kept(name: str) -> Path:
+    """A file of this script's in this worktree's git directory, beside verify's record."""
+    return (ROOT / git("rev-parse", "--git-path", name).strip()).resolve()
+
+
+def load(name: str = STATE) -> dict | None:
+    """The open review, or with STAMP the stamp; None if there is none."""
+    path = kept(name)
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def write(name: str, text: str) -> None:
+    """Put a file in place whole, so that a reader never finds half of one."""
+    path = kept(name)
+    scratch = path.with_name(f"{path.name}.new")
+    scratch.write_text(text, encoding="utf-8")
+    scratch.replace(path)
+
+
+def save(state: dict) -> None:
+    write(STATE, json.dumps(state, indent=1) + "\n")
+
+
+@contextlib.contextmanager
+def alone():
+    """Hold this worktree's review for one command: two at once would each save over the other's work.
+
+    Raises FileExistsError, with the lock's path, while another command holds it.
+    """
+    path = kept(LOCK)
+    path.open("x").close()
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def log(kind: str, state: dict, **facts: object) -> None:
+    """Append a record to the review log. Never raises: a review stands whether or not it is logged."""
+    entry = {"at": now(), "kind": kind, "review": state["id"], "author": state["author"], **facts}
+    try:
+        path = gatelog.log_dir() / LOG.format(month=time.strftime("%Y-%m"))
+        with path.open("a", encoding="utf-8") as held:
+            held.write(json.dumps(entry) + "\n")
+    except Exception as error:  # noqa: BLE001 - see the docstring
+        print(f"review: not logged: {kind} ({type(error).__name__}: {error})", file=sys.stderr)
+
+
+# --- what a reviewer is given
+
+
+def brief() -> tuple[str, str]:
+    """The bug-reviewer brief: its tier, and its body."""
+    _, front, body = BRIEF.read_text(encoding="utf-8").split("---\n", 2)
+    tier = re.search(r"^tier:\s*(\S+)", front, re.MULTILINE)
+    if tier is None:
+        raise ValueError(f"{BRIEF.name} names no tier")
+    return tier[1], body.strip()
+
+
+def issue_text(number: int | None) -> tuple[str, str]:
+    """The issue's title and body for the reviewers, and a line for the lead saying what they are given.
+
+    The text is given only when the account gh runs as wrote the issue: any other account's is a report.
+    """
+    if number is None:
+        return "", "no issue is given to the reviewers: the branch names none, and neither did --issue"
+    try:
+        held = json.loads(issue.asked("issue", "view", str(number), "--json", "author,title,body"))
+        dev = issue.asked("api", "user", "--jq", ".login").strip()
+    except (issue.GhError, ValueError) as error:
+        return "", f"issue #{number} could not be read, so the reviewers are not given it: {error}"
+    if held["author"]["login"].lower() != dev.lower():
+        return "", f"issue #{number} was not written by the dev's account, so the reviewers are not given it"
+    body = held["body"].replace("\r\n", "\n").strip()
+    return f"#{number}: {held['title']}\n\n{body}", f"the reviewers are given issue #{number}"
+
+
+def prompt_for(body: str, diff: str, lines: int, stat: str, earlier: list[dict] | None, given: str) -> str:
+    """The brief, then the change as data. `earlier` is None on a first reading.
+
+    A list of earlier findings too long for the prompt is written beside the diff, whole, and named.
+    """
+    if len(stat) > STAT_MAX:
+        stat = f"{stat[:STAT_MAX]}\n(the list is cut here: the diff names every file)"
+    reading = "the first: the diff is the whole change"
+    if earlier is not None:
+        reading = "the second: the diff is what changed since you last read"
+    text = f"{body}\n\n## The change\n\nReading: {reading}\nThe diff: `{diff}`, {lines:,} lines\n\n"
+    text += f"Files changed:\n{stat.rstrip()}\n"
+    if earlier is not None:
+        listed = "\n".join(f"- {found['path']}:{found['line']}: {found['claim']}" for found in earlier) or "none"
+        if len(listed) > EARLIER_MAX:
+            beside = f"{diff.removesuffix('.diff')}-earlier.txt"
+            (ROOT / beside).write_text(listed + "\n", encoding="utf-8")
+            listed = f"{len(earlier)} findings, listed in `{beside}`: read that file too"
+        text += f"\nYour earlier findings that this diff is meant to put right:\n{listed}\n"
+    head = "\nThe issue this change is for, written by the dev's account:\n\n"
+    room = dispatch.MAX_PROMPT - len(text) - len(head) - 200
+    if given and room > 0:
+        cut = f"\n(the issue is cut here, {len(given) - room:,} characters short)" if len(given) > room else ""
+        text += head + given[:room] + cut + "\n"
+    return text
+
+
+# --- what a reviewer returns
+
+
+def parsed(answer: str, word: str) -> tuple[list[dict], str] | str:
+    """The findings and the unread line of a report, or why it does not count as one.
+
+    `word` is what the diff file its reviewer was given ends on.
+    """
+    lines = answer.strip().splitlines()
+    fences = [index for index, line in enumerate(lines) if FENCE.match(line)]
+    if len(fences) < 2:
+        return "it has no fenced report block, or the block is cut short"
+    if fences[-1] != len(lines) - 1 or lines[-1].strip() not in ("```", "~~~"):
+        return "it goes on after its report block, and the brief ends on the block"
+    lines = lines[fences[-2] + 1 : fences[-1]]
+    found: list[dict] = []
+    held: dict = {"unread": None, "none": "", "end": ""}
+    target: dict | None = None
+    slot = ""
+    for line in (line.strip() for line in lines):
+        field = FIELD.match(line)
+        if field is None:
+            if not line:
+                slot = ""
+            elif slot and target is not None:
+                target[slot] = f"{target[slot]} {line}".strip()
+            continue
+        name, value = field[1].lower(), field[2].strip()
+        if name == "diff end":
+            held["end"], target, slot = value, None, ""
+        elif name == "finding":
+            found.append({"place": value, "claim": "", "fails": ""})
+            target, slot = found[-1], ""
+        elif name in ("claim", "fails"):
+            if not found or target is not found[-1] or found[-1][name]:
+                return f"a `{field[1]}:` line that belongs to no finding"
+            found[-1][name], slot = value, name
+        elif name == "unread":
+            held["unread"], target, slot = value, held, "unread"
+        else:
+            held["none"], target, slot = value, None, ""
+    if held["end"].strip("`'\" .").lower() != word.lower():
+        return "it does not give the word the diff file ends on, so nothing shows that it read the diff"
+    if held["unread"] is None:
+        return "it has no `Unread:` line"
+    if held["none"] and (found or held["none"].lower().rstrip(".") != "none"):
+        return "its `Findings:` line is not `Findings: none` alone"
+    if not held["none"] and not found:
+        return "it gives neither a finding nor `Findings: none`"
+    if not held["unread"] or UNFILLED.fullmatch(held["unread"]):
+        return "its `Unread:` line is empty or the brief's own text: it says `none`, or what was not read"
+    for entry in found:
+        place = PLACE.fullmatch(entry["place"].strip("`'\" "))
+        if place is None:
+            return f"`Finding: {entry['place']}` is not `path:line`"
+        if not all(entry[slot] and not UNFILLED.fullmatch(entry[slot]) for slot in ("claim", "fails")):
+            return f"the finding at {entry['place']} does not give both its claim and how it fails"
+        entry["path"], entry["line"] = place["path"].strip().replace("\\", "/"), int(place["line"])
+        del entry["place"]
+    return found, held["unread"]
+
+
+# --- the readings
+
+
+def last_key(state: dict, vendor: str) -> str:
+    """The key of the tree `vendor` last read, or nothing if it has not read."""
+    readings = state["reviewers"][vendor]["readings"]
+    return readings[-1]["key"] if readings else ""
+
+
+def unread_back(state: dict) -> list[dict]:
+    """The findings marked fixed whose reviewer has not read since they were marked."""
+    fixed = [found for found in state["findings"] if found["outcome"] == "fixed"]
+    return [found for found in fixed if len(state["reviewers"][found["vendor"]]["readings"]) == found["seen"]]
+
+
+def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
+    """Run each reviewer in `due` on the diff from the key it is owed from to `key`, side by side.
+
+    A reviewer whose run or whose report fails gets no reading, so it is still owed one.
+    """
+    _, body = brief()
+    given, said = issue_text(state["issue"])
+    print(f"   {said}")
+    folder = ROOT / DIFFS
+    folder.mkdir(parents=True, exist_ok=True)
+    prompts: dict[str, str] = {}
+    words: dict[str, str] = {}
+    for vendor, start in due.items():
+        # One file per reviewer: each ends on its own word, and neither reviewer can give the other's.
+        diff = folder / f"{state['id']}-{vendor}-{start[:8]}-{key[:8]}.diff"
+        words[vendor] = os.urandom(4).hex()
+        git("diff", "--no-ext-diff", "--no-color", f"--output={diff}", start, key)
+        with diff.open("ab") as end:
+            end.write(f"\n{ENDING.format(word=words[vendor])}\n".encode())
+        lines = diff.read_bytes().count(b"\n")
+        stat = git("diff", "--no-color", "--stat=120", start, key)
+        earlier = None
+        if state["reviewers"][vendor]["readings"]:
+            earlier = [found for found in unread_back(state) if found["vendor"] == vendor]
+        prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given)
+
+    def one(vendor: str) -> dispatch.Run:
+        reviewer = state["reviewers"][vendor]
+        tags = {"review": state["id"], "round": str(len(reviewer["readings"]) + 1), "brief": BRIEF.stem}
+        done = dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout)
+        if done.status == "failed":
+            # Once more: agy returns no answer at all when one of its tool calls is denied.
+            done = dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout)
+        return done
+
+    with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
+        runs = dict(zip(prompts, pool.map(one, prompts), strict=True))
+    # A reviewer opens the files around the diff as they stand, so a tree that moved was read by nobody.
+    moved = key_of(verify.working_tree()) != key
+    for vendor, done in runs.items():
+        reviewer = state["reviewers"][vendor]
+        turn = len(reviewer["readings"]) + 1
+        report = f"its run was {done.status}: {done.error[:300]}"
+        if done.status == "ok":
+            report = parsed(done.output, words[vendor])
+        if moved and not isinstance(report, str):
+            report = f"the tree outside {UNREVIEWED}/ changed while it read, so what it read is not one tree"
+        facts = {"vendor": vendor, "model": done.model, "round": turn, "seconds": done.seconds}
+        if isinstance(report, str):
+            status = ("moved" if moved else "unparsed") if done.status == "ok" else done.status
+            log("reading", state, **facts, status=status, findings=0)
+            print(f"!! {vendor} {done.model} has not reviewed: {report}")
+            continue
+        found, unread = report
+        reading = {"round": turn, "model": done.model, "from": due[vendor], "key": key, "at": now()}
+        reviewer["readings"].append({**reading, "seconds": done.seconds, "unread": unread})
+        state["read"] = key
+        log("reading", state, **facts, status="ok", findings=len(found), unread=unread)
+        for entry in found:
+            number = len(state["findings"]) + 1
+            raised = {"n": number, "vendor": vendor, "model": done.model, "round": turn, "key": key}
+            entry = {**raised, **entry, "outcome": "open", "reason": ""}
+            state["findings"].append(entry)
+            log("finding", state, **{name: entry[name] for name in ("n", "path", "line", "claim", "fails")}, **facts)
+        print(f"   {vendor} {done.model} read it in {done.seconds} s: {len(found)} finding(s); unread: {unread}")
+
+
+def show(state: dict) -> None:
+    """Print the review: who read, and every finding with what became of it."""
+    reviewers = state["reviewers"]
+    print(f"== review {state['id']}: {state['author']} wrote the change")
+    for vendor, reviewer in reviewers.items():
+        read_it = f"{len(reviewer['readings'])} reading(s)" if reviewer["readings"] else "has not reported"
+        print(f"   {vendor} {reviewer['model']}: {WAIVED if reviewer['waived'] else read_it}")
+    for found in state["findings"]:
+        missing = "" if (ROOT / found["path"]).is_file() else "  (no file at this path)"
+        print(f"{found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['outcome']}{missing}")
+        print(f"     Claim: {found['claim']}\n     Fails: {found['fails']}")
+        if found["reason"]:
+            print(f"     Dismissed: {found['reason']}")
+    if not state["findings"]:
+        print("   no finding")
+
+
+def branch() -> str:
+    """The branch checked out, or nothing when HEAD is detached."""
+    try:
+        return git("symbolic-ref", "-q", "--short", "HEAD").strip()
+    except subprocess.CalledProcessError:
+        return ""
+
+
+def begin(args: argparse.Namespace, base: str) -> dict | int:
+    """A new review of the tree, from the key the branch left origin/main at; or the exit code when none starts."""
+    author = args.author or gatelog.who()["tool"]
+    if author not in VENDORS:
+        print(f"review: no tool names itself here, so say who wrote the change: --author {'|'.join(VENDORS)}")
+        return 2
+    tier, _ = brief()
+    reviewers = {}
+    for vendor in VENDORS:
+        if vendor == author:
+            continue
+        try:
+            name = dispatch.tier(tier, vendor)
+        except KeyError:
+            print(f"review: harness/models.toml gives no `{tier}` row for {vendor}; a row is Tyler's word")
+            return 1
+        reviewers[vendor] = {"name": name, "model": dispatch.models()[vendor][name], "waived": "", "readings": []}
+    number = args.issue if args.issue is not None else commits.current_issue()
+    # Every worktree shares the logs, so the second alone does not tell two reviews apart.
+    review = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}"
+    return {
+        "id": review,
+        "author": author,
+        "issue": number,
+        "branch": branch(),
+        "base": base,
+        "read": "",
+        "reviewers": reviewers,
+        "findings": [],
+        "stamped": "",
+    }
+
+
+def stamp(state: dict, tree: str, key: str) -> int:
+    """Write the stamp for the tree and print what the lead reports to Tyler."""
+    reviewers, findings = state["reviewers"], state["findings"]
+    count = {outcome: sum(found["outcome"] == outcome for found in findings) for outcome in ("fixed", "dismissed")}
+    held = {
+        "key": key,
+        "tree": tree,
+        "head": git("rev-parse", "HEAD").strip(),
+        "at": now(),
+        "review": state["id"],
+        "author": state["author"],
+        "reviewers": [
+            {"vendor": vendor, "model": reviewer["readings"][-1]["model"], "readings": reviewer["readings"]}
+            for vendor, reviewer in reviewers.items()
+            if reviewer["readings"]
+        ],
+        "waived": [vendor for vendor, reviewer in reviewers.items() if reviewer["waived"]],
+        **count,
+    }
+    write(STAMP, json.dumps(held) + "\n")
+    state["stamped"] = held["at"]
+    save(state)
+    log("stamp", state, key=key, waived=held["waived"], **count)
+    read_by = " and ".join(f"{row['vendor']} {row['model']}" for row in held["reviewers"]) or "no reviewer"
+    print(f"== reviewed: tree {key[:12]}, {UNREVIEWED}/ left out, read by {read_by}")
+    print(f"   {len(findings)} finding(s): {count['fixed']} fixed, {count['dismissed']} dismissed")
+    if held["waived"]:
+        print(f"   {WAIVED}: {', '.join(held['waived'])}")
+    sections = [
+        ("dismissed, for the report to the dev:", [found for found in findings if found["outcome"] == "dismissed"]),
+        ("fixed, and not read back by the reviewer that raised it:", unread_back(state)),
+    ]
+    for title, rows in sections:
+        if rows:
+            print(f"   {title}")
+        for found in rows:
+            print(f"   {found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['claim']}")
+            if found["reason"]:
+                print(f"        why: {found['reason']}")
+    return 0
+
+
+def elsewhere(state: dict, base: str) -> bool:
+    """Whether the open review is for another branch, or for this one as it left origin/main at another place."""
+    if (state["branch"], state["base"]) == (branch(), base):
+        return False
+    print(
+        f"review: review {state['id']} is open for {state['branch'] or 'a detached HEAD'} as it left {MAIN} "
+        "then, and that is not what is checked out now: check that out, or --restart reads this change"
+    )
+    return True
+
+
+def left_main() -> str | None:
+    """The key of the tree where this branch left origin/main, or None, said, if that cannot be found."""
+    try:
+        return key_of(git("merge-base", MAIN, "HEAD").strip())
+    except subprocess.CalledProcessError:
+        print(f"review: where this branch left {MAIN} could not be found, so there is no diff to read")
+        return None
+
+
+def drop(state: dict) -> None:
+    """End an open review with no stamp, and print its dismissals: they are still the lead's to report."""
+    kept(STATE).unlink(missing_ok=True)
+    log("dropped", state)
+    print(f"review: dropped review {state['id']}")
+    for found in state["findings"]:
+        if found["outcome"] == "dismissed":
+            print(f"   it dismissed {found['n']}, {found['vendor']}, {found['path']}:{found['line']}: {found['claim']}")
+            print(f"        why: {found['reason']}")
+
+
+def step(args: argparse.Namespace) -> int:
+    """Take the review's next step for the working tree. The docstring lists the steps."""
+    record, tree = verify.recorded(), verify.working_tree()
+    if record is None or record[0] != tree:
+        print("review: verify has not passed this tree, so no reviewer is run: python tools/verify.py first")
+        return 1
+    key = key_of(tree)
+    base = left_main()
+    if base is None:
+        return 1
+    state = load()
+    # With nothing left to review an open review ends here too, and never with a finding unanswered.
+    if state and not state["stamped"] and (args.restart or base == key):
+        unclosed = [found["n"] for found in state["findings"] if found["outcome"] == "open"]
+        if unclosed:
+            numbers = ", ".join(str(number) for number in unclosed)
+            print(f"review: review {state['id']} drops no finding unanswered. Fix or dismiss each first: {numbers}")
+            return 1
+        drop(state)
+        state = None
+    if base == key:
+        print(f"review: nothing outside {UNREVIEWED}/ differs from where the branch left {MAIN}: no review is owed")
+        return 0
+    if state is None or state["stamped"]:
+        held = load(STAMP)
+        if held and held["key"] == key:
+            print(f"review: this tree has its stamp, from review {held['review']}")
+            return 0
+        started = begin(args, base)
+        if isinstance(started, int):
+            return started
+        state = started
+        print(f"== review {state['id']}: {state['author']} wrote the change")
+    elif args.author and args.author != state["author"]:
+        print(f"review: review {state['id']} is open with {state['author']} as the author: --restart to change it")
+        return 2
+    elif elsewhere(state, base):
+        return 1
+    reviewers = state["reviewers"]
+    if args.without:
+        if args.without not in reviewers:
+            print(f"review: {args.without} is not a reviewer of this change")
+            return 2
+        if not reviewers[args.without]["waived"]:
+            reviewers[args.without]["waived"] = now()
+            log("waived", state, vendor=args.without, model=reviewers[args.without]["model"])
+        print(f"   {args.without} is waived, which is the dev's word to give: the stamp will say so")
+    live = [vendor for vendor, reviewer in reviewers.items() if not reviewer["waived"]]
+
+    def still_open() -> bool:
+        """Save the review; if a reviewer or a finding still stands in the stamp's way, print it."""
+        save(state)
+        owed = [vendor for vendor in live if not reviewers[vendor]["readings"]]
+        waiting = [found for found in state["findings"] if found["outcome"] == "open"]
+        if not owed and not waiting:
+            return False
+        show(state)
+        if owed:
+            print(f"no stamp: {', '.join(owed)} has not reported. Run this again; --without is the dev's word")
+        if waiting:
+            print(f"no stamp: {len(waiting)} finding(s) neither fixed nor dismissed: --fixed N, or --dismiss N WHY")
+        return True
+
+    first = {vendor: state["base"] for vendor in live if not reviewers[vendor]["readings"]}
+    if first:
+        ahead = [vendor for vendor in live if vendor not in first and last_key(state, vendor) != key]
+        if ahead:
+            print(
+                f"no stamp: {', '.join(first)} has still to read, and the tree has changed since "
+                f"{', '.join(ahead)} read it. Both read the one change: --restart"
+            )
+            return 1
+        read(state, first, key, args.timeout)
+    if still_open():
+        return 1
+    pending = unread_back(state)
+    other = [found["n"] for found in pending if found["marked"] != key]
+    if other:
+        numbers = ", ".join(str(number) for number in other)
+        print(f"no stamp: marked fixed on another tree than this one: {numbers}. Mark each again, or dismiss it")
+        return 1
+    behind = [vendor for vendor in live if last_key(state, vendor) != key]
+    if behind:
+        # The last tree anyone read may move only for a fix, and every fix not yet read back is marked on this tree.
+        if state["read"] != key and not pending:
+            print(
+                f"no stamp: the tree outside {UNREVIEWED}/ has changed since it was read, and no fix is waiting to "
+                "be read back. It is another change: --restart reads it afresh"
+            )
+            return 1
+        raised = {found["vendor"] for found in state["findings"]}
+        second = {}
+        for vendor in behind:
+            if vendor in raised and len(reviewers[vendor]["readings"]) < READINGS:
+                second[vendor] = last_key(state, vendor)
+            elif vendor in raised:
+                print(f"   {vendor} has read this change {READINGS} times and reads no more: there is no third reading")
+        if second:
+            read(state, second, key, args.timeout)
+            if still_open():
+                return 1
+            if any(last_key(state, vendor) != key for vendor in second):
+                print("no stamp: a second reading is still owed. Run this again; --without is the dev's word")
+                return 1
+    return stamp(state, tree, key)
+
+
+def close(args: argparse.Namespace) -> int:
+    """Record what became of findings: fixed, or dismissed with the lead's reason."""
+    state = load()
+    if state is None or state["stamped"]:
+        print("review: no review is open, so there is no finding to close")
+        return 1
+    findings = {found["n"]: found for found in state["findings"]}
+    wanted = [(number, "fixed", "") for number in args.fixed]
+    for number, reason in args.dismiss:
+        if not number.isdigit():
+            print(f"review: --dismiss takes a finding's number and then the reason, not `{number}`")
+            return 2
+        if len(reason.split()) < REASON_WORDS:
+            print(f"review: finding {number} is dismissed with a reason the dev can read, not `{reason}`")
+            return 1
+        wanted.append((int(number), "dismissed", reason.strip()))
+    unknown = [number for number, _, _ in wanted if number not in findings]
+    if unknown:
+        print(f"review: review {state['id']} has no finding {', '.join(str(number) for number in unknown)}")
+        return 1
+    key = key_of(verify.working_tree())
+    base = left_main()
+    if base is None or elsewhere(state, base):
+        return 1
+    for number, outcome, _ in wanted:
+        found = findings[number]
+        if outcome != "fixed":
+            continue
+        if found["outcome"] == "fixed" and found not in unread_back(state):
+            print(f"review: finding {number} is fixed and its reviewer has read the fix: it is not marked again")
+            return 1
+        if last_key(state, found["vendor"]) == key:
+            print(
+                f"review: nothing outside {UNREVIEWED}/ has changed since {found['vendor']} last read, so finding "
+                f"{number} is not fixed: fix it, or dismiss it"
+            )
+            return 1
+    for number, outcome, reason in wanted:
+        found = findings[number]
+        found["outcome"], found["reason"] = outcome, reason
+        # The tree it was marked on, and how often its reviewer had read by then: a fix is unread until that
+        # reviewer reads again, and until then it is what lets the tree differ from the one last read.
+        found["marked"], found["seen"] = key, len(state["reviewers"][found["vendor"]]["readings"])
+        log("outcome", state, n=number, vendor=found["vendor"], model=found["model"], outcome=outcome, reason=reason)
+    save(state)
+    show(state)
+    return 0
+
+
+def status() -> int:
+    """Print the review and whether the stamp is for this tree: 0 if it is."""
+    state, held = load(), load(STAMP)
+    key = key_of(verify.working_tree())
+    if state:
+        show(state)
+    else:
+        print("no review has been run here")
+    if held and held["key"] == key:
+        print(f"the stamp is for this tree: {key[:12]}, review {held['review']}")
+        return 0
+    if held:
+        print(f"the stamp is stale: it is for tree {held['key'][:12]}, and this tree is {key[:12]}")
+    else:
+        print("this tree has no stamp")
+    return 1
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="review.py", description="Both other vendors review a change.")
+    parser.add_argument("--author", choices=VENDORS)
+    parser.add_argument("--issue", type=int, metavar="NN")
+    parser.add_argument("--without", choices=VENDORS, metavar="VENDOR")
+    parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--timeout", type=int, default=TIMEOUT, metavar="SECONDS")
+    parser.add_argument("--fixed", type=int, nargs="+", default=[], metavar="N")
+    parser.add_argument("--dismiss", nargs=2, action="append", default=[], metavar=("N", "WHY"))
+    parser.add_argument("--status", action="store_true")
+    args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        if args.status:
+            return status()
+        with alone():
+            return close(args) if args.fixed or args.dismiss else step(args)
+    except FileExistsError as error:
+        print(f"review: another review command is running in this worktree. If none is, delete {error.filename}")
+        return 1
+    except subprocess.CalledProcessError as error:
+        print(f"review: git failed: {' '.join(error.cmd)}: {(error.stderr or '').strip()}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
