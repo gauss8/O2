@@ -11,8 +11,7 @@ before running it a new way. Run every tool from the repo root.
 - `pins.py` — verify's first step. `pins.toml` holds each tool's version and install line;
   `rust-toolchain.toml` holds Rust's. A pin moves only on Tyler's word.
 - `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule id, what
-  enforces it and the rule. If a hit lands on code that is right, the check is wrong: fix the check and say
-  so in the report.
+  enforces it and the rule.
 - `hooks/` — git's hooks, wired by `git config core.hooksPath tools/hooks`. `commit-msg` checks the
   subject; `pre-push` refuses a dirty tree, runs `check --push`, then verify. `reference-transaction` starts
   `land.py`. Never pass `--no-verify`: that is Tyler's.
@@ -23,6 +22,8 @@ before running it a new way. Run every tool from the repo root.
 
 - `gatelog.py` — the tally of which rules have fired. Every gate appends its hits. A rule that never fires
   is a question for Tyler, not a rule to delete.
+- `hook.py` — what each tool's hooks call, never run by hand. It records a session's tool calls, skill
+  loads and subagents.
 - `dispatch.py` — runs a vendor's CLI headless and read-only, and logs the run; by hand it tallies.
 - `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
 

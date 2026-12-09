@@ -1,9 +1,12 @@
 """The gate log: every run of a gate and every hit it reports, so rules can be shown to earn their keep.
 
 Usage, from the repo root:
-    python tools/gatelog.py            tally: each rule's runs beside its fires, verify per step and per tool,
-                                       and how many records name no tool
-    python tools/gatelog.py --path     print where this month's log is kept
+    python tools/gatelog.py              tally: each rule's runs beside its fires, verify per step and per
+                                         tool, and how many records name no tool
+    python tools/gatelog.py --sessions   tally of the session log: per tool, its sessions by model, skill
+                                         loads by skill, subagent runs by type, and tool calls by name with
+                                         how many failed
+    python tools/gatelog.py --path       print where this month's log is kept
 
 The log is JSON lines in the git common directory (shared by every worktree, never committed), a new file
 each month, `o2-gate-YYYY-MM.jsonl`. Nothing deletes one. A record is one of three kinds:
@@ -26,6 +29,11 @@ A tool's sandbox may refuse a write into the git directory, as Codex's and Antig
 then goes to a spool in this worktree's `local/`, which git ignores, and the next run that can write to the
 git directory moves every worktree's spool into the log. A worktree removed before that loses its spool.
 
+The session log is kept beside it the same way, `o2-session-YYYY-MM.jsonl`: what a session did between
+gates, as tools/hook.py reads it from each tool's hook events. Its records are a session's start, a tool
+call's start or end, a skill load, and a subagent's start or end; hook.py's docstring has each. A tool
+call counts as failed when its end says so, or when it has a start and no end.
+
 Gates call `Run`, and `record()` for hits alone. Neither raises: a gate's verdict must not depend on
 whether it was logged. A rule that has never fired is not proven useless; models may simply be following
 it. The tally is a lead for Tyler's ruling on a rule, never a verdict.
@@ -45,11 +53,15 @@ import time
 from collections import Counter
 from pathlib import Path
 
-# `subprocess` is loaded where it is used: a caller that only appends a record starts no process.
+# tools/hook.py loads this module on every hook event, and a tool call waits for it. So what only a gate
+# or a tally needs is loaded where it is used: `subprocess` costs a hook 14 ms it would never spend.
 
 ROOT = Path(__file__).resolve().parents[1]
 # Read as `o2-gate-*.jsonl`. The file that held hits alone, before a run was recorded, matches it too.
 NAME = "o2-gate-{month}.jsonl"
+SESSIONS = "o2-session-{month}.jsonl"
+# The kinds of record the gate log holds. Every other kind is the session log's.
+GATES = ("verify", "check", "hit")
 # Set by a caller that is not the command line, a git hook for one, to name itself as the source of a run.
 SOURCE = "O2_SOURCE"
 # Set by verify for its steps: the id of its run, which a check run under it records as its parent.
@@ -71,8 +83,8 @@ SPOOL = "local/o2-gate-spool.jsonl"
 @functools.cache
 def log_dir() -> Path:
     """Where the logs live: the git common directory, so worktrees share them."""
-    # Read from the files git keeps, which starts no process: `.git` is that directory, or in a linked
-    # worktree a file naming the worktree's own, which names the common one.
+    # Read from the files git keeps, since a hook pays for every process it starts: `.git` is that
+    # directory, or in a linked worktree a file naming the worktree's own, which names the common one.
     dot = ROOT / ".git"
     try:
         if dot.is_dir():
@@ -140,7 +152,7 @@ def _checkout() -> dict:
 
 
 def _sweep(roots: list[Path] | None = None) -> None:
-    """Move the spools into the log, each line to the file of its own month.
+    """Move the spools into the logs, each line to its kind's log and the file of its own month.
 
     `roots` are the worktrees whose spools are moved: every worktree's, unless the caller names them.
     """
@@ -161,7 +173,8 @@ def _sweep(roots: list[Path] | None = None) -> None:
         try:
             for line in taken.read_text(encoding="utf-8").splitlines():
                 entry = json.loads(line)
-                with (folder / NAME.format(month=entry["at"][:7])).open("a", encoding="utf-8") as log:
+                name = NAME if entry.get("kind") in GATES else SESSIONS
+                with (folder / name.format(month=entry["at"][:7])).open("a", encoding="utf-8") as log:
                     log.write(line + "\n")
         except BaseException:
             taken.replace(spool)
@@ -172,7 +185,7 @@ def _sweep(roots: list[Path] | None = None) -> None:
 def _append(records: list[dict], name: str = NAME, roots: list[Path] | None = None) -> None:
     """Append records to this month's file of a log, or to the spool if it refuses. Never raises; a loss is said.
 
-    `roots` is `_sweep`'s.
+    `roots` is `_sweep`'s: a hook names this worktree alone, and so starts no process to find the others.
     """
     try:
         text = "".join(json.dumps(entry) + "\n" for entry in records)
@@ -204,6 +217,21 @@ def record(source: str, hits: list, run: str = "") -> None:
         print(f"gatelog: not recorded: hit ({type(error).__name__}: {error})", file=sys.stderr)
         return
     _append(lines)
+
+
+def session_records(tool: str, who: dict, made: list[dict]) -> None:
+    """Append what tools/hook.py read from one hook event: `who` is common to its records, `made` each one's own."""
+    if not made:
+        return
+    shared = {
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "t": round(time.time(), 3),
+        "source": "hook",
+        "tool": tool,
+        "worker": bool(os.environ.get("O2_DISPATCHED")),
+        **who,
+    }
+    _append([{**shared, **one} for one in made], SESSIONS, [ROOT])
 
 
 class Run:
@@ -290,6 +318,37 @@ def _verify(verifies: list[dict]) -> None:
         print(f"{tool:22} {len(mine):5} {passes:8} {len(tried):9} {rate:>11}")
 
 
+def _counts(title: str, counts: Counter[str], failed: Counter[str] | None = None) -> None:
+    """Print one tool's counts under a title, the largest first."""
+    for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        bad = f"  failed {failed[name]}" if failed is not None and failed[name] else ""
+        print(f"  {title:9} {name or '(no name)':34} {count:5}{bad}")
+
+
+def sessions() -> int:
+    records = entries(SESSIONS)
+    if not records:
+        print("no session has been recorded yet")
+        return 0
+    for tool in sorted({entry["tool"] for entry in records}):
+        mine = [entry for entry in records if entry["tool"] == tool]
+        started = [entry for entry in mine if entry["kind"] == "session" and entry.get("phase") == "start"]
+        print(f"{tool}: {len(started)} session(s)")
+        _counts("model", Counter(entry.get("model") or "not given" for entry in started))
+        _counts("skill", Counter(entry["name"] for entry in mine if entry["kind"] == "skill"))
+        spawned = [entry for entry in mine if entry["kind"] == "subagent" and entry.get("phase") == "start"]
+        _counts("subagent", Counter(entry.get("agent_type") or "not given" for entry in spawned))
+        calls = [entry for entry in mine if entry["kind"] == "tool"]
+        ended = {(entry["session"], entry["call"]): entry for entry in calls if entry["phase"] == "end"}
+        # A tool that sends a start for every call shows a call that never ended; one that sends ends alone
+        # shows its failures in the end.
+        open_ended = {(e["session"], e["call"]): e for e in calls if e["phase"] == "start"}
+        every = {**open_ended, **ended}
+        failed = Counter(e["name"] for e in every.values() if e["phase"] == "start" or e.get("result") == "failed")
+        _counts("call", Counter(entry["name"] for entry in every.values()), failed)
+    return 0
+
+
 def tally() -> int:
     records = entries()
     if not records:
@@ -310,4 +369,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--path"]:
         print(log_path())
         sys.exit(0)
-    sys.exit(tally())
+    sys.exit(sessions() if sys.argv[1:] == ["--sessions"] else tally())

@@ -24,7 +24,7 @@ What has to change, and why:
 | Per-folder `CLAUDE.md`, loaded by Claude when a file there is read | Per-folder `AGENTS.md`, a one-line `CLAUDE.md` bridge beside each, and a root index the other two tools are told to follow | Only Claude loads a subfolder's file on its own |
 | One large check script | A package of small checks behind one registry | A single file is harder to change and to test |
 | Agent tools limited by a deny list | An allow list | A deny list still loads every tool's definition into each spawn |
-| Subagent runs audited from Claude's transcripts | Every worker run goes through one dispatch script that records it | Three transcript formats, one record |
+| Subagent runs audited from Claude's transcripts | Every worker run is recorded by our own tools: `dispatch.py` records a run it starts, and the hook adapter a native subagent | Three transcript formats, one record |
 | CRLF normalised by a hook | LF everywhere, set once in `.gitattributes` | Removes a tool, a hook and a guard |
 | Compiler analyzers for type rules | `[workspace.lints]`, clippy's `disallowed-*` tables, crate boundaries | The Rust compiler and clippy already hold these |
 
@@ -282,15 +282,15 @@ themselves — `tools/`, the lint tables, `clippy.toml`, `deny.toml`, the cargo 
 - The review stamp is written by the script that ran the reviewer, so it works for all three tools.
 - Each tool's hooks call one adapter, `tools/hook.py <tool> <event>`, which turns that tool's event into one
   shape and runs the checks `harness/hooks.toml` lists. A check lives in `tools/check`; the hook wiring is
-  generated.
+  generated. Built so far: the adapter records and decides nothing, so there is no `hooks.toml` yet, and
+  the three wiring files are written by hand. Issue #2 adds the first event that decides.
 - Every run of a gate and every hit is appended to one log with the tool that ran it, so a tally can show
   which rules fire, which never do, and how the three vendors compare. That tally is the harness research;
   "What is recorded" below has what the log holds.
 
 ## What is recorded
 
-Built for the gates: issue #31. What a session does between gates — a tool call, a skill it loads, a
-subagent it starts — is issue #32, and nothing of that is built.
+Built: the gates by issue #31, and what a session does between them by issue #32.
 
 **The records**
 
@@ -301,6 +301,23 @@ subagent it starts — is issue #32, and nothing of that is built.
 - **A hit**: the rule, the path and the line, and the id of the run that found it.
 - **A model run through `tools/dispatch.py`**: the vendor, the model, the prompt, the output and how it
   ended, in the run log.
+- **A session's start**, with its model when the tool gives one.
+- **A tool call**: its name, what it was aimed at — a path, the start of a command, a name — and how it
+  ended, with the subagent that made it if one did. A file's content and a command's output are not kept.
+- **A skill load**: by the tool's own skill call, typed as a command, or by a read of its `SKILL.md`.
+- **A native subagent's start and end**, with its type. So every worker run is recorded, whichever way it
+  was started (Tyler, 2026-12-09): `dispatch.py` records the runs it starts, and the hook adapter records a
+  native subagent.
+
+The last four come from each tool's own hooks, through `tools/hook.py`. What each tool's hook gives:
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| Wiring | `.claude/settings.json` | `.codex/hooks.json` | `.agents/hooks.json` |
+| Model | at a session's start, when given; a headless start gave none | in every event | in every event |
+| A tool call | its end, failed or not, with its seconds | its start and its end; no exit status, and no end for a call that errors | its start and its end, with an error or an exit code |
+| A skill load | the `Skill` call, or the command typed | a command that reads `SKILL.md` | a read of `SKILL.md` |
+| A subagent | its start and its end | its start and its end | the call that starts it, and its own stop |
 
 **Who ran it**
 
@@ -311,17 +328,20 @@ subagent it starts — is issue #32, and nothing of that is built.
   1.5.25; only the first of the three names is documented by its vendor.
 - A run from Tyler's own terminal carries none of them. Its record says `unnamed`, and the tally counts
   those.
+- A session record names its tool from the wiring that called the adapter, and takes the session id and
+  the model from the event.
 
 **Where**
 
-- JSON lines in the git common directory, shared by every worktree: `o2-gate-YYYY-MM.jsonl` for the gates
-  and `o2-runs-YYYY-MM.jsonl` for dispatched runs. A new file each month, and nothing deletes one (Tyler,
+- JSON lines in the git common directory, shared by every worktree: `o2-gate-YYYY-MM.jsonl` for the gates,
+  `o2-session-YYYY-MM.jsonl` for what the hooks report, and `o2-runs-YYYY-MM.jsonl` for dispatched runs. A new file each month, and nothing deletes one (Tyler,
   2026-12-09). It is one copy, and a scratch clone keeps its own, so a gate tripped there on purpose stays
   out of the data.
 - Never in the repository: it is public, and the run log holds prompts and outputs.
 - The sandboxes of Codex and Antigravity refuse a write into the git directory, and into the user's
   folder. A record from inside one goes to a spool under that worktree's `local/`, and the next run that
-  can write to the git directory moves every worktree's spool into the log (Tyler, 2026-12-09).
+  can write to the git directory moves every worktree's spool into the log (Tyler, 2026-12-09). A hook
+  runs outside its tool's sandbox and writes to the log itself.
 
 **The tally**, `python tools/gatelog.py`
 
@@ -331,11 +351,31 @@ subagent it starts — is issue #32, and nothing of that is built.
   on one branch up to and including a pass. A run on a tree that already passed, as the push hook's is, is
   a repeat and is left out.
 - How many records name no tool.
+- `python tools/gatelog.py --sessions`, per tool: sessions by model, skill loads by skill, subagent runs
+  by type, and tool calls by name with how many failed. A call counts as failed when its end says so, or
+  when it started and never ended.
+
+**What a tool call waits**, measured on Tyler's PC, 25 runs each
+
+- The adapter takes about 75 ms for one event; starting Python alone is about 35 ms of that.
+- Claude Code and Codex run it as a background hook, so a call there waits for nothing. Every record
+  still arrived in the one run tried of each.
+- Antigravity has no background hook and sends two events a call: about 90 ms each through `cmd`, so about
+  180 ms a call.
+- Were Codex's hooks not in the background, each event would cost about 350 ms, of which 250 ms is the
+  PowerShell that Codex starts to run any hook.
 
 **Not recorded**
 
-- The model. No CLI gives it to a command; it comes with the session's own record, in issue #32, joined on
-  the session id.
+- The model, in a gate's record. No CLI gives it to a command; it is in the session's own record, joined
+  on the session id. A headless Claude Code session's start carried none.
+- Where no hook reports a thing, nothing stands in for it, and no vendor's transcript is read (Tyler,
+  2026-12-09): each has its own format, and its vendor calls it unstable.
+- A skill that Codex or Antigravity uses without reading its `SKILL.md`, and a skill typed as a command
+  in Codex.
+- How a command ended in Codex, when it ended at all: its hook gives no exit status.
+- A call a tool refuses before running it: no end event follows.
+- What Tyler and the lead say to each other.
 - Which lint or test failed inside a step of `verify`. The step is the unit.
 - A run whose process was killed outright. One stopped from the keyboard leaves a record that says
   `unfinished`.
@@ -524,11 +564,14 @@ From the stack study, and accepted by Tyler:
 - Whether a review can be more than a comment. Every tool's `gh` runs as the account that opens the pull
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
 - Whether Codex and Antigravity subagents and headless runs load `AGENTS.md` (step 3's smoke test).
-- Whether the workspace `.agents/hooks.json` applies in the Antigravity CLI.
+- `.codex/hooks.json` as Codex loads it. Codex runs a project's hooks only in a folder Tyler has trusted
+  and after he has reviewed each hook in its `/hooks` screen. The same hooks were tried once, passed as
+  flags for one run. A worker `dispatch.py` starts ignores the user's config, which holds that review, so
+  its hooks do not run.
+- An interactive session of any of the three with the hooks wired. Each was tried headless: `claude -p`,
+  `codex exec` and `agy -p`, where `.agents/hooks.json` does apply.
 - `verify` run inside Codex's or Antigravity's sandbox. Both refuse a write into the git directory, which
   is where `verify` notes the tree it passed, so its last step is expected to fail there.
-- The push hook naming itself as the source of a run's record. The line was added after the last push; the
-  next push is its first run.
 - The exact shape of Slang's reflection JSON.
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
 - The push agent against GitHub. Each case was tried in a scratch clone with a stand-in for `gh`; its
