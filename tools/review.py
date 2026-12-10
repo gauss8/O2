@@ -1,5 +1,7 @@
 """review: the landing gate. Both vendors that did not write a change read it, and the tree gets a stamp.
 
+A change under crates/ is also read against the house rulebook, by the vendor that wrote it.
+
 Usage, from the repo root:
     python tools/review.py                    take the review's next step for the tree as it stands
         --author VENDOR                       who wrote the change, when it is not the tool running this
@@ -17,19 +19,23 @@ the change, only a stamp that says each finding was closed.
 
 The next step is the first of these that applies:
     1. No review is open. One starts: the two vendors that are not the author's each run the `bug-reviewer`
-       brief (harness/agents/) on its tier, read-only through tools/dispatch.py, side by side. Neither is
-       shown the other's report.
+       brief (harness/agents/) on its tier, read-only through tools/dispatch.py, side by side. When the
+       change touches crates/, the author's vendor runs the `house-reviewer` brief beside them, on that
+       brief's tier: it holds the change to .agents/skills/house-review/SKILL.md, and what that asks for is
+       a context that never saw the author's view, not another vendor. No reviewer is shown another's
+       report, and each vendor has one brief in a review.
     2. A reviewer has not reported. It is run again. A run that failed is tried once more by itself; a
        vendor whose CLI is missing, that ran out of time, or whose report cannot be parsed has not reviewed.
     3. A finding is neither fixed nor dismissed. Nothing runs: the findings print, numbered.
     4. The tree has changed since a reviewer read it. Each reviewer that raised a finding reads the diff
-       since the tree it read, once. There is no third reading.
+       since the tree it read, once. There is no third reading. This holds for either brief.
     5. The stamp is written, and the dismissals print for the lead's report to Tyler.
 
 What a reviewer is given: the brief; the diff, as a file under local/review/, because a prompt is capped
 (dispatch.MAX_PROMPT) and a worker reads nothing outside the repo; the files it changes; and the issue's
 title and body when the account gh runs as wrote it. On a second reading, its own findings that were marked
-fixed. Never the author's account of the change, so never a reason for a dismissal.
+fixed. Never the author's account of the change, so never a reason for a dismissal. The `house-reviewer`'s
+diff holds what the change does under crates/ and nothing else: its rulebook is for the code there.
 
 The diff runs from where the branch left origin/main to the working tree, with docs/ left out: a change
 under docs/ is not reviewed. The stamp is keyed the same way, by the hash of the tree without docs/, so a
@@ -45,14 +51,18 @@ What is refused, each with a line that says why:
         neither a finding nor `Findings: none`, or whose finding lacks `path:line`, its claim or how it
         fails: it does not count as a review
     a report without the word the diff file ends on: nothing shows that its reviewer read the diff
+    a `house-reviewer`'s report whose `Unread:` line names the rulebook: it read against no rules
     a dismissal whose reason is under three words
-    a finding marked fixed while the tree is as its reviewer last read it, or marked again once its
+    a finding marked fixed while the tree is as its reviewer last read it, which for the `house-reviewer`
+        is the part under crates/, the only part it is given again; or marked again once its
         reviewer has read the fix; and a stamp while a fix not yet read back was marked on another tree
     a tree that changed since it was last read when no fix is waiting to be read back, or while one
-        reviewer has still to read it: both read the one change, so --restart reads it
+        reviewer has still to read it: every reviewer reads the one change, so --restart reads it
     a report on a tree that changed while its reviewer read: what it read is not one tree
     a review opened on another branch, or from another place on origin/main
     a restart while a finding is neither fixed nor dismissed: a finding is never dropped unanswered
+    a stamp for a change that touches crates/ from a review that began before it did, and so has no
+        `house-reviewer`: --restart reads it with one
     a second command while one is running in this worktree
 
 Where things are kept, none of it committed:
@@ -60,7 +70,7 @@ Where things are kept, none of it committed:
     the stamp              `o2-reviewed-tree` beside verify's record: the key, the whole tree, the reviewers
                            with each reading, who was waived, and the counts
     the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading, each finding and each
-                           outcome under the reviewer's vendor and model, and each waiver
+                           outcome under the reviewer's vendor, model and brief, and each waiver
     each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round
 
 Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, or an outcome was recorded;
@@ -90,7 +100,11 @@ import issue  # noqa: E402
 import verify  # noqa: E402
 
 ROOT = TOOLS.parent
-BRIEF = ROOT / "harness" / "agents" / "bug-reviewer.md"
+BRIEFS = ROOT / "harness" / "agents"
+# The two briefs: every change gets the first from both other vendors, and a change under HOUSED the second.
+BUG, HOUSE = "bug-reviewer", "house-reviewer"
+# The top-level folder the house rulebook is for.
+HOUSED = "crates"
 VENDORS = tuple(dispatch.CLI)
 MAIN = "origin/main"
 KIND = "review"
@@ -115,6 +129,8 @@ FENCE = re.compile(r"^\s*(?:```|~~~)")
 FIELD = re.compile(r"^(?:[-*]\s+)?\**(Diff end|Finding|Claim|Fails|Unread|Findings)\**\s*:\**\s*(.*)$")
 # The diff file's last line, which ends in a word drawn for that file. A report gives the word back.
 ENDING = "end of diff: {word}"
+# What a house-reviewer's `Unread:` line names when it did not read the rules it reports against.
+RULEBOOK = re.compile(r"SKILL\.md|(?<![\w/.-])rulebook(?!\.\w|[\w/-])", re.IGNORECASE)
 # A slot of the brief's report block left as the brief has it.
 UNFILLED = re.compile(r"<[^<>]*>")
 PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*\d+)?")
@@ -161,7 +177,8 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
     tools/doctor.py ask this too, so a push, the report and --status give one answer.
 
     A record that lacks what stamp() always writes is no stamp: its tree, its review, the time, and who
-    read the change or was waived.
+    read the change or was waived. Neither is one for this tree whose review had no `house-reviewer`, read
+    or waived, when the change from `base` touches crates/: the same tree can be reached from another base.
     """
     if key == base:
         return UNOWED, None
@@ -173,7 +190,13 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
         return UNSTAMPED, None
     if not held.get("reviewers") and not held.get("waived"):
         return UNSTAMPED, None
-    return (STAMPED if held["key"] == key else STALE), held
+    if held["key"] != key:
+        return STALE, held
+    # The author's vendor is a reviewer only as the house-reviewer, so its waiver is that brief's.
+    house = any(isinstance(row, dict) and row.get("brief") == HOUSE for row in held.get("reviewers") or [])
+    if base and housed(base, key) and not house and held.get("author") not in (held.get("waived") or []):
+        return UNSTAMPED, None
+    return STAMPED, held
 
 
 def write(name: str, text: str) -> None:
@@ -216,13 +239,24 @@ def log(kind: str, state: dict, **facts: object) -> None:
 # --- what a reviewer is given
 
 
-def brief() -> tuple[str, str]:
-    """The bug-reviewer brief: its tier, and its body."""
-    _, front, body = BRIEF.read_text(encoding="utf-8").split("---\n", 2)
+def brief(name: str) -> tuple[str, str]:
+    """The brief `name`, BUG or HOUSE: its tier, and its body."""
+    path = BRIEFS / f"{name}.md"
+    _, front, body = path.read_text(encoding="utf-8").split("---\n", 2)
     tier = re.search(r"^tier:\s*(\S+)", front, re.MULTILINE)
     if tier is None:
-        raise ValueError(f"{BRIEF.name} names no tier")
+        raise ValueError(f"{path.name} names no tier")
     return tier[1], body.strip()
+
+
+def role(reviewer: dict) -> str:
+    """The brief a reviewer of a review runs. A review saved before there were two briefs names none."""
+    return reviewer.get("brief", BUG)
+
+
+def housed(start: str, key: str) -> bool:
+    """Whether anything under crates/ differs between two trees, so the change owes a house review."""
+    return bool(git("diff", "--no-ext-diff", "--name-only", start, key, "--", f"{HOUSED}/").strip())
 
 
 def issue_text(number: int | None) -> tuple[str, str]:
@@ -243,9 +277,10 @@ def issue_text(number: int | None) -> tuple[str, str]:
     return f"#{number}: {held['title']}\n\n{body}", f"the reviewers are given issue #{number}"
 
 
-def prompt_for(body: str, diff: str, lines: int, stat: str, earlier: list[dict] | None, given: str) -> str:
+def prompt_for(body: str, diff: str, lines: int, stat: str, earlier: list[dict] | None, given: str, part: str) -> str:
     """The brief, then the change as data. `earlier` is None on a first reading.
 
+    `part` says which part of the change the diff holds, and is empty when it holds all of it.
     A list of earlier findings too long for the prompt is written beside the diff, whole, and named.
     """
     if len(stat) > STAT_MAX:
@@ -253,7 +288,7 @@ def prompt_for(body: str, diff: str, lines: int, stat: str, earlier: list[dict] 
     reading = "the first: the diff is the whole change"
     if earlier is not None:
         reading = "the second: the diff is what changed since you last read"
-    text = f"{body}\n\n## The change\n\nReading: {reading}\nThe diff: `{diff}`, {lines:,} lines\n\n"
+    text = f"{body}\n\n## The change\n\nReading: {reading}\nThe diff: `{diff}`, {lines:,} lines{part}\n\n"
     text += f"Files changed:\n{stat.rstrip()}\n"
     if earlier is not None:
         listed = "\n".join(f"- {found['path']}:{found['line']}: {found['claim']}" for found in earlier) or "none"
@@ -308,6 +343,8 @@ def parsed(answer: str, word: str) -> tuple[list[dict], str] | str:
                 return f"a `{field[1]}:` line that belongs to no finding"
             found[-1][name], slot = value, name
         elif name == "unread":
+            if held["unread"] is not None:
+                return "it has two `Unread:` lines, and the block has one"
             held["unread"], target, slot = value, held, "unread"
         else:
             held["none"], target, slot = value, None, ""
@@ -341,6 +378,17 @@ def last_key(state: dict, vendor: str) -> str:
     return readings[-1]["key"] if readings else ""
 
 
+def stale_for(state: dict, vendor: str, key: str) -> bool:
+    """Whether what `vendor` reads differs between the tree it last read and `key`.
+
+    For the house-reviewer that is the part under crates/: an edit elsewhere gives it nothing to read.
+    """
+    last = last_key(state, vendor)
+    if last == key:
+        return False
+    return role(state["reviewers"][vendor]) != HOUSE or housed(last, key)
+
+
 def unread_back(state: dict) -> list[dict]:
     """The findings marked fixed whose reviewer has not read since they were marked."""
     fixed = [found for found in state["findings"] if found["outcome"] == "fixed"]
@@ -352,7 +400,6 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
 
     A reviewer whose run or whose report fails gets no reading, so it is still owed one.
     """
-    _, body = brief()
     given, said = issue_text(state["issue"])
     print(f"   {said}")
     folder = ROOT / DIFFS
@@ -363,19 +410,24 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         # One file per reviewer: each ends on its own word, and neither reviewer can give the other's.
         diff = folder / f"{state['id']}-{vendor}-{start[:8]}-{key[:8]}.diff"
         words[vendor] = os.urandom(4).hex()
-        git("diff", "--no-ext-diff", "--no-color", f"--output={diff}", start, key)
+        _, body = brief(role(state["reviewers"][vendor]))
+        # The house rulebook is for the code under crates/, so its reader is given that part alone.
+        within = role(state["reviewers"][vendor]) == HOUSE
+        scope = ("--", f"{HOUSED}/") if within else ()
+        part = f", and it holds what the change does under {HOUSED}/ alone" if within else ""
+        git("diff", "--no-ext-diff", "--no-color", f"--output={diff}", start, key, *scope)
         with diff.open("ab") as end:
             end.write(f"\n{ENDING.format(word=words[vendor])}\n".encode())
         lines = diff.read_bytes().count(b"\n")
-        stat = git("diff", "--no-color", "--stat=120", start, key)
+        stat = git("diff", "--no-color", "--stat=120", start, key, *scope)
         earlier = None
         if state["reviewers"][vendor]["readings"]:
             earlier = [found for found in unread_back(state) if found["vendor"] == vendor]
-        prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given)
+        prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part)
 
     def one(vendor: str) -> dispatch.Run:
         reviewer = state["reviewers"][vendor]
-        tags = {"review": state["id"], "round": str(len(reviewer["readings"]) + 1), "brief": BRIEF.stem}
+        tags = {"review": state["id"], "round": str(len(reviewer["readings"]) + 1), "brief": role(reviewer)}
         done = dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout)
         if done.status == "failed":
             # Once more: agy returns no answer at all when one of its tool calls is denied.
@@ -392,13 +444,15 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         report = f"its run was {done.status}: {done.error[:300]}"
         if done.status == "ok":
             report = parsed(done.output, words[vendor])
+        if not isinstance(report, str) and role(reviewer) == HOUSE and RULEBOOK.search(report[1]):
+            report = f"it left the rulebook unread ({report[1][:200]}), and a house review is a reading against it"
         if moved and not isinstance(report, str):
             report = f"the tree outside {UNREVIEWED}/ changed while it read, so what it read is not one tree"
-        facts = {"vendor": vendor, "model": done.model, "round": turn, "seconds": done.seconds}
+        facts = {"vendor": vendor, "model": done.model, "brief": role(reviewer), "round": turn, "seconds": done.seconds}
         if isinstance(report, str):
             status = ("moved" if moved else "unparsed") if done.status == "ok" else done.status
             log("reading", state, **facts, status=status, findings=0)
-            print(f"!! {vendor} {done.model} has not reviewed: {report}")
+            print(f"!! {vendor} {done.model}, the {role(reviewer)}, has not reviewed: {report}")
             continue
         found, unread = report
         reading = {"round": turn, "model": done.model, "from": due[vendor], "key": key, "at": now()}
@@ -411,7 +465,8 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
             entry = {**raised, **entry, "outcome": "open", "reason": ""}
             state["findings"].append(entry)
             log("finding", state, **{name: entry[name] for name in ("n", "path", "line", "claim", "fails")}, **facts)
-        print(f"   {vendor} {done.model} read it in {done.seconds} s: {len(found)} finding(s); unread: {unread}")
+        read_in = f"{vendor} {done.model}, the {role(reviewer)}, read it in {done.seconds} s"
+        print(f"   {read_in}: {len(found)} finding(s); unread: {unread}")
 
 
 def show(state: dict) -> None:
@@ -420,7 +475,7 @@ def show(state: dict) -> None:
     print(f"== review {state['id']}: {state['author']} wrote the change")
     for vendor, reviewer in reviewers.items():
         read_it = f"{len(reviewer['readings'])} reading(s)" if reviewer["readings"] else "has not reported"
-        print(f"   {vendor} {reviewer['model']}: {WAIVED if reviewer['waived'] else read_it}")
+        print(f"   {vendor} {reviewer['model']}, the {role(reviewer)}: {WAIVED if reviewer['waived'] else read_it}")
     for found in state["findings"]:
         missing = "" if (ROOT / found["path"]).is_file() else "  (no file at this path)"
         print(f"{found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['outcome']}{missing}")
@@ -439,23 +494,25 @@ def branch() -> str:
         return ""
 
 
-def begin(args: argparse.Namespace, base: str) -> dict | int:
-    """A new review of the tree, from the key the branch left origin/main at; or the exit code when none starts."""
+def begin(args: argparse.Namespace, base: str, key: str) -> dict | int:
+    """A new review of the tree `key`, from the key the branch left origin/main at; or the exit code if none starts."""
     author = args.author or gatelog.who()["tool"]
     if author not in VENDORS:
         print(f"review: no tool names itself here, so say who wrote the change: --author {'|'.join(VENDORS)}")
         return 2
-    tier, _ = brief()
+    briefs = {vendor: BUG for vendor in VENDORS if vendor != author}
+    if housed(base, key):
+        briefs[author] = HOUSE
     reviewers = {}
-    for vendor in VENDORS:
-        if vendor == author:
-            continue
+    for vendor, runs in briefs.items():
+        tier, _ = brief(runs)
         try:
             name = dispatch.tier(tier, vendor)
         except KeyError:
             print(f"review: harness/models.toml gives no `{tier}` row for {vendor}; a row is Tyler's word")
             return 1
-        reviewers[vendor] = {"name": name, "model": dispatch.models()[vendor][name], "waived": "", "readings": []}
+        model = dispatch.models()[vendor][name]
+        reviewers[vendor] = {"brief": runs, "name": name, "model": model, "waived": "", "readings": []}
     number = args.issue if args.issue is not None else commits.current_issue()
     # Every worktree shares the logs, so the second alone does not tell two reviews apart.
     review = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}"
@@ -484,7 +541,12 @@ def stamp(state: dict, tree: str, key: str) -> int:
         "review": state["id"],
         "author": state["author"],
         "reviewers": [
-            {"vendor": vendor, "model": reviewer["readings"][-1]["model"], "readings": reviewer["readings"]}
+            {
+                "vendor": vendor,
+                "brief": role(reviewer),
+                "model": reviewer["readings"][-1]["model"],
+                "readings": reviewer["readings"],
+            }
             for vendor, reviewer in reviewers.items()
             if reviewer["readings"]
         ],
@@ -495,8 +557,8 @@ def stamp(state: dict, tree: str, key: str) -> int:
     state["stamped"] = held["at"]
     save(state)
     log("stamp", state, key=key, waived=held["waived"], **count)
-    read_by = " and ".join(f"{row['vendor']} {row['model']}" for row in held["reviewers"]) or "no reviewer"
-    print(f"== reviewed: tree {key[:12]}, {UNREVIEWED}/ left out, read by {read_by}")
+    read_by = ", ".join(f"{row['vendor']} {row['model']} ({row['brief']})" for row in held["reviewers"])
+    print(f"== reviewed: tree {key[:12]}, {UNREVIEWED}/ left out, read by {read_by or 'no reviewer'}")
     print(f"   {len(findings)} finding(s): {count['fixed']} fixed, {count['dismissed']} dismissed")
     if held["waived"]:
         print(f"   {WAIVED}: {', '.join(held['waived'])}")
@@ -573,7 +635,7 @@ def step(args: argparse.Namespace) -> int:
         if how == STAMPED:
             print(f"review: this tree has its stamp, from review {held['review']}")
             return 0
-        started = begin(args, base)
+        started = begin(args, base, key)
         if isinstance(started, int):
             return started
         state = started
@@ -584,6 +646,20 @@ def step(args: argparse.Namespace) -> int:
     elif elsewhere(state, base):
         return 1
     reviewers = state["reviewers"]
+    owed = housed(base, key)
+    if owed and HOUSE not in map(role, reviewers.values()):
+        print(
+            f"no stamp: the change touches {HOUSED}/, and review {state['id']} began before it did, so it has no "
+            f"{HOUSE}. A house review is owed: --restart reads the change with one"
+        )
+        return 1
+    for vendor in [vendor for vendor, reviewer in reviewers.items() if role(reviewer) == HOUSE]:
+        # One that has read stays: its findings are still the lead's to close.
+        if not owed and not reviewers[vendor]["readings"]:
+            del reviewers[vendor]
+            save(state)
+            log("unowed", state, vendor=vendor, brief=HOUSE)
+            print(f"   the change no longer touches {HOUSED}/, so {vendor} is not asked for a house review")
     if args.without:
         if args.without not in reviewers:
             print(f"review: {args.without} is not a reviewer of this change")
@@ -614,7 +690,7 @@ def step(args: argparse.Namespace) -> int:
         if ahead:
             print(
                 f"no stamp: {', '.join(first)} has still to read, and the tree has changed since "
-                f"{', '.join(ahead)} read it. Both read the one change: --restart"
+                f"{', '.join(ahead)} read it. Every reviewer reads the one change: --restart"
             )
             return 1
         read(state, first, key, args.timeout)
@@ -626,15 +702,16 @@ def step(args: argparse.Namespace) -> int:
         numbers = ", ".join(str(number) for number in other)
         print(f"no stamp: marked fixed on another tree than this one: {numbers}. Mark each again, or dismiss it")
         return 1
-    behind = [vendor for vendor in live if last_key(state, vendor) != key]
+    # The last tree anyone read may move only for a fix, and every fix not yet read back is marked on this tree.
+    # That holds for the whole tree, whether or not the move gives the reviewers still live anything to read.
+    if any(last_key(state, vendor) != key for vendor in live) and state["read"] != key and not pending:
+        print(
+            f"no stamp: the tree outside {UNREVIEWED}/ has changed since it was read, and no fix is waiting to "
+            "be read back. It is another change: --restart reads it afresh"
+        )
+        return 1
+    behind = [vendor for vendor in live if stale_for(state, vendor, key)]
     if behind:
-        # The last tree anyone read may move only for a fix, and every fix not yet read back is marked on this tree.
-        if state["read"] != key and not pending:
-            print(
-                f"no stamp: the tree outside {UNREVIEWED}/ has changed since it was read, and no fix is waiting to "
-                "be read back. It is another change: --restart reads it afresh"
-            )
-            return 1
         raised = {found["vendor"] for found in state["findings"]}
         second = {}
         for vendor in behind:
@@ -683,10 +760,11 @@ def close(args: argparse.Namespace) -> int:
         if found["outcome"] == "fixed" and found not in unread_back(state):
             print(f"review: finding {number} is fixed and its reviewer has read the fix: it is not marked again")
             return 1
-        if last_key(state, found["vendor"]) == key:
+        if not stale_for(state, found["vendor"], key):
+            house = role(state["reviewers"][found["vendor"]]) == HOUSE
             print(
-                f"review: nothing outside {UNREVIEWED}/ has changed since {found['vendor']} last read, so finding "
-                f"{number} is not fixed: fix it, or dismiss it"
+                f"review: nothing {f'under {HOUSED}/' if house else f'outside {UNREVIEWED}/'} has changed since "
+                f"{found['vendor']} last read, so finding {number} is not fixed: fix it, or dismiss it"
             )
             return 1
     for number, outcome, reason in wanted:
@@ -695,7 +773,8 @@ def close(args: argparse.Namespace) -> int:
         # The tree it was marked on, and how often its reviewer had read by then: a fix is unread until that
         # reviewer reads again, and until then it is what lets the tree differ from the one last read.
         found["marked"], found["seen"] = key, len(state["reviewers"][found["vendor"]]["readings"])
-        log("outcome", state, n=number, vendor=found["vendor"], model=found["model"], outcome=outcome, reason=reason)
+        facts = {"vendor": found["vendor"], "model": found["model"], "brief": role(state["reviewers"][found["vendor"]])}
+        log("outcome", state, n=number, **facts, outcome=outcome, reason=reason)
     save(state)
     show(state)
     return 0
@@ -725,7 +804,7 @@ def status() -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="review.py", description="Both other vendors review a change.")
+    parser = argparse.ArgumentParser(prog="review.py", description="The landing gate: the reviewers read a change.")
     parser.add_argument("--author", choices=VENDORS)
     parser.add_argument("--issue", type=int, metavar="NN")
     parser.add_argument("--without", choices=VENDORS, metavar="VENDOR")
