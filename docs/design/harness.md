@@ -520,7 +520,8 @@ in-person checks sit once they resume is not decided.
 
 Built: the bug review, the house review and the stamp, all three by `tools/review.py`, whose docstring has
 each step; the `review-stamp` check, which reads the stamp at a push; and the comments on the pull request,
-by `tools/land.py`.
+by `tools/land.py`. All but the house review have run on a change that landed; "Not checked" has what of
+the gate was not tried.
 
 - **When.** After `verify` has passed on the tree and before Tyler is asked for the commit. It reads the
   working tree, so what is reviewed is what would be committed. A tree `verify` has not passed is refused
@@ -708,8 +709,8 @@ two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in 
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
 for Claude alone and medium and large for all three; and four briefs, `issue-drafter`, `pr-writer`,
 `bug-reviewer` and `house-reviewer`, are written with no generated form yet.
-Of step 5, both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's comments
-on the pull request are built. The rest of its gate is issue #15, with a sub-issue for each part.
+Step 5's gate is built: both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's
+comments on the pull request.
 Filing the rest as parent issues is issue #7.
 
 ## Crates this layout assumes
@@ -747,32 +748,41 @@ From the stack study, and accepted by Tyler:
   `wgpu` engine is reported to have hit driver crashes on Windows that way: issue #23.
 - `tools/review.py` with Codex or Antigravity as the lead. Both sandboxes refuse a write into the git
   directory, which is where the open review and the stamp are kept.
-- A waiver, a restart, a tree that moves while it is read, and a reviewer that does not answer, against
-  the vendors themselves. Each was tried against a stand-in for the model runs. The first reading, the
-  second and the refusal of a third were tried with ChatGPT and Gemini as the reviewers.
+- Claude as a `bug-reviewer` on a change that landed, and `--author` there. Claude wrote each of the first
+  four changes the gate read, issues #16 to #19, so ChatGPT and Gemini were the reviewers every time.
+- A waiver, a restart, a tree that moves while it is read, a run that fails and a reviewer that does not
+  answer, against the vendors themselves. Each was tried against a stand-in for the model runs, and none
+  came up in those four reviews: every run answered, and both vendors read a second time in all but one,
+  where Gemini had raised nothing. The refusal of a third reading was tried with both as the reviewers.
 - The `house-reviewer` on any vendor but Claude, so ChatGPT's and Gemini's medium rows have run no brief;
   and beside the vendors' own bug reviews. It was tried in a scratch clone with Claude as the author and
   a stand-in for the two bug reviews: Claude's medium model read a planted false doc comment, and then
   its fix. A Slang file, a renamed item whose old name a comment keeps, a `// SAFETY:` line and a waiver
   of the `house-reviewer` were not tried. Each refusal that is the house review's own was tried against
   a stand-in for all three model runs. Its first run on a real change is the first one under `crates/`.
-- The push agent against GitHub. Each case was tried in a scratch clone with a stand-in for `gh`; its
-  first real run is the first push made after it landed.
-- The review's comments against GitHub, and with a review that `tools/review.py` ran. Each case was tried
-  in a scratch clone with a stand-in for `gh` and a review written by hand, its stamp by
-  `review.stamp()`: two reviewers, a waived one, each of the three faults, a report too long for one
-  comment, a push under `docs/` alone, no stamp, a stamp whose review is gone, a comment refused, a
-  pull request at another commit, an origin that cannot be fetched from, and the same push twice. One went through git's own hooks and the real `verify`. How GitHub draws the
-  comment, and its limit on a comment's length, were not seen. Its first real run is the push that lands
-  it.
-- The two checks at a push, on a push to GitHub. Each was tripped in a scratch clone whose origin was a
-  bare repository on this PC, with the issue numbers looked up on GitHub itself. `gh` not installed was
-  not tried.
-- `review-stamp`, on a push to GitHub and against a stamp that `tools/review.py` wrote. Each case was
-  tried in a scratch clone whose origin was a bare repository on this PC, with a stamp written by hand
-  standing in for the two reviewers: no stamp, a record with the tree's key and nothing else, a stamp for
-  another tree, a stamp for the tree, a tag at an unstamped commit pushed to a branch, a change under
-  `docs/` alone, one under `docs/` and outside it, and one under `docs/` alone on a branch that does not
-  hold `main`. `HEAD` moving during the hook was tried on the hook run by hand, with a stand-in for
-  `verify` that moved it; the check was run by hand with `O2_PUSHED` naming a commit other than `HEAD`,
-  and against an origin with no `main`. Its first real run is the push that lands it.
+- The push agent against GitHub, but for the plain case. On each of its first nine pushes of an issue's
+  branch, pull requests #11 to #39, it opened the pull request, merged it and cleared the branch, and it
+  left a branch with no issue number alone. Every other case was tried only in a scratch clone with a
+  stand-in for `gh`.
+- The review's comments against GitHub, but for the plain case. Pull requests #37 and #39 each carry
+  both reviewers' comments, from a review `tools/review.py` ran: findings fixed and dismissed, and on #39
+  a fix nobody read back. GitHub draws each as a heading, two lines and one preformatted block, and the
+  longest is under 6,000 characters. Every other case was tried only in a scratch clone with a stand-in
+  for `gh` and a review written by hand, its stamp by `review.stamp()`: a waived reviewer, each of the
+  three faults, a report too long for one comment, a push under `docs/` alone, no stamp, a stamp whose
+  review is gone, a comment refused, a pull request at another commit, an origin that cannot be fetched
+  from, and the same push twice. One went through git's own hooks and the real `verify`. GitHub's limit
+  on a comment's length was not seen.
+- A refusal by `issue-open` or `main-held` on a push to GitHub, where both have only passed. Each was
+  tripped in a scratch clone whose origin was a bare repository on this PC, with the issue numbers looked
+  up on GitHub itself. `gh` not installed was not tried.
+- `review-stamp` on a push to GitHub, but for two cases, each against a stamp `tools/review.py` wrote. It
+  passed the pushes of issues #17 to #19. It refused one, made to see it refuse: a commit that changed a
+  file outside `docs/`, pushed while the stamp stood for another tree, and none of it reached GitHub.
+  Each other case was tried only in a scratch clone whose origin was a bare repository on this PC, with
+  a stamp written by hand standing in for the two reviewers: no stamp, a record with the tree's key and
+  nothing else, a tag at an unstamped commit pushed to a branch, a change under `docs/` alone, one under
+  `docs/` and outside it, and one under `docs/` alone on a branch that does not hold `main`. `HEAD`
+  moving during the hook was tried on the hook run by hand, with a stand-in for `verify` that moved it;
+  the check was run by hand with `O2_PUSHED` naming a commit other than `HEAD`, and against an origin
+  with no `main`. The first real push under `docs/` alone is the one that carries this line.
