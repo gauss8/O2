@@ -41,6 +41,8 @@ import reviewed  # noqa: E402, F401
 import skills  # noqa: E402, F401
 import toolsdoc  # noqa: E402, F401
 
+import docs  # noqa: E402, F401
+
 
 def report(hits: list[core.Hit], run: gatelog.Run) -> int:
     """Print hits grouped by rule, each group ending with its rule; log them, and return the exit code."""

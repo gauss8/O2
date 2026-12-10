@@ -4,10 +4,10 @@ Researched 2026-12-06 from this repo. Question: how should one person holding th
 vendors run Claude, ChatGPT/Codex and Gemini under a single orchestrator, on subscription sign-in rather than
 API keys, on Windows 11.
 
-**How far to trust this.** 16 sources were read and 90 claims extracted; the top 40 were each checked three
-ways (vendor's own pages, still true today, contrary evidence), 36 survived and 4 were corrected. The CLI
-flags and the Antigravity terms come from one further read of the official docs, not the three-way check.
-Nothing was installed or run. Each line below is marked:
+> **Provenance.** 16 sources were read and 90 claims extracted; the top 40 were each checked three
+> ways (vendor's own pages, still true today, contrary evidence), 36 survived and 4 were corrected. The CLI
+> flags and the Antigravity terms come from one further read of the official docs, not the three-way check.
+> Nothing was installed or run. Each line below is marked:
 
 - **(verified)** — passed the three-way check.
 - **(docs)** — read once from the vendor's official documentation.

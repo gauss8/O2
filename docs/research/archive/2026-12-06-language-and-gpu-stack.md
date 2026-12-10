@@ -6,8 +6,8 @@ Researched 2026-12-06. Question: which host language, GPU API and shader languag
 physics engine use when its simulation runs in GPU compute on an AMD Radeon RX 9070 XT, on Windows 11, with
 the code written mostly by coding agents.
 
-**How far to trust this.** Two research agents each made one pass over web sources; nothing here went
-through an adversarial check. Each line is marked:
+> **Provenance.** Two research agents each made one pass over web sources; nothing here went
+> through an adversarial check. Each line is marked:
 
 - **(primary)** — a vendor's or project's own page.
 - **(secondary)** — reporting or a third-party summary.
