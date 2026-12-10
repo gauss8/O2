@@ -7,7 +7,7 @@ A tool's docstring is its manual; read that before running it a new way. Run eve
 - `doctor.py` — before starting work: what needs doing first.
 - `verify.py` — the one check, before saying a change is done and on every push. Nothing here has an
   exception or an allow list.
-- `pins.py` — verify's first step. `pins.toml` holds each tool's version and install line;
+- `pins.py` — verify's first step. `pins.toml` holds each pinned tool's version and install line;
   `rust-toolchain.toml` holds Rust's. A pin moves only on Tyler's word.
 - `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule and what
   enforces it.
@@ -23,12 +23,12 @@ A tool's docstring is its manual; read that before running it a new way. Run eve
 
 - `gatelog.py` — the tally of which rules have fired. A rule that never fires is a question for
   Tyler, not a rule to delete.
-- `hook.py` — what each tool's hooks call, never run by hand. It records tool calls, skill loads and
-  subagents.
+- `hook.py` — what each CLI's hooks call, never run by hand. It records tool calls, skill loads and
+  native subagents.
 - `dispatch.py` — runs a vendor's CLI headless and read-only, and logs the run; by hand it tallies.
 - `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
 
-## To-dos
+## Issues
 
 - `issue.py` — the `file-issue` skill's tool. No worker runs it.
 
@@ -42,4 +42,4 @@ A tool is Python on the standard library alone and is read-only unless its name 
 - A rule a script can hold is a check in `check/`: `@check("id", rule="...")`, where `rule` is the sentence
   that states it. Python refuses a check without one, and a hit prints it.
 - A rule the Rust toolchain can hold is a row in `Cargo.toml`, `clippy.toml` or `deny.toml`, its reason on
-  the row. The tool's message is the rule line.
+  the row. The toolchain's message is the rule line.

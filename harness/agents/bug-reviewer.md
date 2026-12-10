@@ -35,7 +35,7 @@ of the change, and you do not need it: the code is what you judge.
 
 ## What you never do
 
-- Change a file, reach the network, or run a command that does more than read. Read with what your tool
+- Change a file, reach the network, or run a command that does more than read. Read with what your CLI
   gives you: a file reader, or a shell command that only prints a file or searches the repository.
 - Report what you did not read. A defect you suspect in a file you could not open goes under `Unread`.
 - Report style, naming, formatting or a missing comment: other gates hold those.

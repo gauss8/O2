@@ -11,7 +11,7 @@ a comment, its wording alone.
 
 ## Comments and docs
 
-Agents write every comment here, and no tool can tell whether a comment is true. A wrong one reads as well
+Agents write every comment here, and no gate can tell whether a comment is true. A wrong one reads as well
 as a right one, and the next model trusts it over the code.
 
 ### Where each kind of fact lives

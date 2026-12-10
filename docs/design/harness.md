@@ -6,11 +6,11 @@ when Tyler ruled on it, is in `docs/decisions/`.
 
 ## What carries over, what changes
 
-ElyteLab's harness is built for one tool, Claude Code, and for another language. Two of its ideas are the
+ElyteLab's harness is built for one CLI, Claude Code, and for another language. Two of its ideas are the
 core of this one and carry over whole:
 
-1. **Rule tiers.** A prose rule costs every turn and a check costs none, so a rule enters at the lowest tier
-   that holds it: gate, then pattern, then principle.
+1. **Rule tiers.** A prose rule costs every turn and a gate costs none, so a rule enters at the lowest one
+   that holds it: a gate, then a folder file or a skill, then a line in the root file.
 2. **Every gate names its rule.** Here the check carries the rule's sentence itself and a hit prints it, so the rule has no
    second home in prose.
 
@@ -18,26 +18,26 @@ What has to change, and why:
 
 | There | Here | Why |
 |---|---|---|
-| One file per to-do, listed by a script | A GitHub issue per to-do; GitHub is the index and links each commit to its issue | Tyler, 2026-12-06: less doc bloat, better GitHub integration. What carries over is that nothing is listed by hand |
-| Hooks in `.claude/settings.json` are where most guards live | `verify` and the git hooks are the floor; each tool's hooks only bring the same checks forward | Codex and Antigravity never run Claude's hooks |
-| Briefs and skills written once, in `.claude/` | One neutral source, three generated copies, a check that they match | Each tool reads a different folder and format |
-| Per-folder `CLAUDE.md`, loaded by Claude when a file there is read | Per-folder `AGENTS.md`, a one-line `CLAUDE.md` bridge beside each, and a root index the other two tools are told to follow | Only Claude loads a subfolder's file on its own |
+| One file per piece of work, listed by a script | A GitHub issue for each; GitHub is the index and links each commit to its issue | Tyler, 2026-12-06: less doc bloat, better GitHub integration. What carries over is that nothing is listed by hand |
+| Hooks in `.claude/settings.json` are where most guards live | `verify` and the git hooks are the floor; each CLI's hooks only bring the same checks forward | Codex and Antigravity never run Claude's hooks |
+| Briefs and skills written once, in `.claude/` | One neutral source, three generated copies, a check that they match | Each CLI reads a different folder and format |
+| Per-folder `CLAUDE.md`, loaded by Claude when a file there is read | Per-folder `AGENTS.md`, a one-line `CLAUDE.md` bridge beside each, and a root index the other two CLIs are told to follow | Only Claude loads a subfolder's file on its own |
 | One large check script | A package of small checks behind one registry | A single file is harder to change and to test |
-| Agent tools limited by a deny list | An allow list | A deny list still loads every tool's definition into each spawn |
-| Subagent runs audited from Claude's transcripts | Every worker run is recorded by our own tools: `dispatch.py` records a run it starts, and the hook adapter a native subagent | Three transcript formats, one record |
+| A worker's tool calls limited by a deny list | An allow list | A deny list still loads every definition into each spawn |
+| Native subagent runs audited from Claude's transcripts | Every worker run is recorded by our own tools: `dispatch.py` records a run it starts, and the hook adapter a native subagent | Three transcript formats, one record |
 | CRLF normalised by a hook | LF everywhere, set once in `.gitattributes` | Removes a tool, a hook and a guard |
 | Compiler analyzers for type rules | `[workspace.lints]`, clippy's `disallowed-*` tables, crate boundaries | The Rust compiler and clippy already hold these |
 
 Built in from the start, from what ElyteLab's harness still had open: gates record their fires, report
 templates with fixed slots for small models, brief-writing rules in the agents folder and not the root file,
 the gates' own Python linted, a secret scan before a push, a `ready` view of the backlog from what blocks
-what and what waits on a ruling (here GitHub's blocked-by relation and one label), and a review-verdict
-block a check can parse.
+what and what waits on a ruling (here GitHub's blocked-by relation and one label), and a review's findings
+in a block a script can parse.
 
-## Layout
+## Repository layout
 
 ```text
-AGENTS.md                  # root rules for all three tools; index of folder files
+AGENTS.md                  # root rules for all three CLIs; index of folder files
 CLAUDE.md                  # @AGENTS.md
 Cargo.toml, Cargo.lock     # workspace, [workspace.lints]
 rust-toolchain.toml        # pinned stable
@@ -50,9 +50,9 @@ crates/                    # the engine; each crate has AGENTS.md + CLAUDE.md br
   physics/  render/  platform/  engine/
   sandbox/                 # the runnable app
 
-harness/                   # neutral sources the per-tool files are generated from
+harness/                   # neutral sources the per-CLI files are generated from
   agents/<name>.md         # one brief each: class, tier, tools, body, report template
-  models.toml              # tier -> model name per tool, and vendor routing
+  models.toml              # tier -> model name per vendor, and vendor routing
   hooks.toml               # which check runs on which event
 
 .agents/skills/<name>/SKILL.md   # skills: the source; Codex and Antigravity read it here
@@ -60,15 +60,15 @@ harness/                   # neutral sources the per-tool files are generated fr
 
 tools/                     # Python, standard library only; AGENTS.md says when to run each
   verify.py                # the one check
-  check/                   # the gate package: one module per concern, one registry
+  check/                   # the checks: one module per concern, one registry
   rules/                   # ast-grep rules for Rust and Slang
   hooks/                   # git commit-msg, pre-push and reference-transaction
   doctor.py  generate.py  dispatch.py  hook.py  gatelog.py
-  issue.py                 # files a to-do from a draft
+  issue.py                 # files an issue from a draft
   land.py                  # opens a pushed branch's pull request, merges it, clears what has landed
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
 
-.github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of a to-do; the backlog itself is GitHub's issues
+.github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of an issue; the backlog itself is GitHub's issues
 
 docs/
   design/                  # how things are now, kept current; a plain topic name each
@@ -83,10 +83,10 @@ this tree gets one here first, on Tyler's word.
 
 ## The floor: `verify` and the git hooks
 
-`python tools/verify.py` is the one check, run by the pre-push hook for every tool. Steps stop at the first
+`python tools/verify.py` is the one check, run by `pre-push` for every CLI. Steps stop at the first
 failure and nothing is piped.
 
-1. Tool pins: the Rust toolchain, the Vulkan SDK and its `slangc`, ast-grep, cargo tools.
+1. The pinned tools: the Rust toolchain, the Vulkan SDK and its `slangc`, ast-grep, the cargo ones.
 2. `cargo fmt --check`.
 3. `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 4. `cargo doc --workspace --no-deps --document-private-items --locked`. rustdoc's lints run only in a doc
@@ -95,13 +95,13 @@ failure and nothing is piped.
 6. Shaders: compile every Slang module to SPIR-V; validate the SPIR-V.
 7. Host and shader agree: host structs are generated from Slang's reflection output, and the step fails if
    the generated file is stale.
-8. GPU tests on the real card with the validation layer on: any validation error fails the run.
+8. GPU tests on the target card with the validation layer on: any validation error fails the run.
 9. Kernel checks: each GPU kernel's result against its CPU reference, within a stated tolerance.
 10. `cargo deny check`.
 11. The harness checks (`tools/check`), whole tree.
 12. Record the verified tree.
 
-A slower tier, run on request and never from the push hook: synchronisation and GPU-assisted validation,
+The slow tier, run on request and never by `pre-push`: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
 
 Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`) and, on an issue's branch, its
@@ -127,17 +127,17 @@ to a branch is a branch push;
 
 ## What neither compiler sees
 
-These are where an engine goes wrong and no Rust check helps, so they get their own gates:
+These are where an engine goes wrong and no Rust gate helps, so they get gates of their own:
 
 - **Shader and host layout** — step 7 above.
-- **Vulkan misuse** — step 8. The layer has no "fail on error" switch, so the test harness counts
+- **Vulkan misuse** — step 8. The layer has no "fail on error" switch, so the GPU test fixture counts
   error-severity messages through a debug-utils callback and asserts zero at teardown.
 - **A kernel that runs and is wrong** — step 9. Every kernel lands with a CPU reference.
 - **Performance** — the engine's stated goal. Benchmark scenes carry a frame-time budget; a regression is a
   lead, and Tyler rules on it.
 - **How it looks** — not checkable by a script. A headless render writes PNGs from fixed scenes for an
-  agent to describe; the judgement is Tyler's, in person. Those checks are paused and how one is recorded
-  is not decided: issue #6.
+  agent to describe; the judgement is Tyler's, in person. His in-person checks are paused and how one is
+  recorded is not decided: issue #6.
 - **A frame that changed** — checkable, once Tyler has approved one. A perceptual difference between a new
   render and the approved frame says the two no longer match, and never that either looks right. A plan,
   issue #22, which waits on #6. The approved frames and the threshold decide a pass, so they come under
@@ -145,19 +145,19 @@ These are where an engine goes wrong and no Rust check helps, so they get their 
 
 ## The audit toolset
 
-Agreed by Tyler on 2026-12-06. The evidence for each tool is in
+Agreed by Tyler on 2026-12-06. The evidence for each is in
 `docs/research/2026-12-06-ai-rust-tendencies.md`, section 6, and
 `docs/research/2026-12-06-rust-stack-facts.md`, section 7.
 
 **What decides the kind**, from ElyteLab:
 
-- A **tool** — a config row, a check or a `verify` step — when the step is mechanical and repeats. A check
+- A **gate** — a lint row, a check or a `verify` step — when the step is mechanical and repeats. A gate
   costs no prose, so a rule goes here first.
 - A **skill** when it is a procedure a session runs in steps, each with a "done when"; or a rulebook that
   should load only for the session that needs it, not for every session.
-- An **agent** when the work would flood the lead's context with output, when a reader needs a fresh
+- A **worker** when the work would flood the lead's context with output, when a reader needs a fresh
   context that holds the code and not the author's view of it, or when independent pieces run side by
-  side. An agent reports; it never gives the verdict.
+  side. A worker reports; it never gives the verdict.
 
 **Built** — rows under the `lints`, `doc-lints` and `deps` rules, and the three comment checks:
 
@@ -179,13 +179,13 @@ Agreed by Tyler on 2026-12-06. The evidence for each tool is in
 | A vulnerable, yanked, unmaintained or unsound crate; licence; source | `deny.toml` |
 | A release too new to trust | `.cargo/config.toml`, a seven-day publish age |
 
-**Next: tools that need no engine code.** Each is a new rule id, and each check carries its own rule line.
+**Next: gates that need no engine code.** Each is a new rule id, and each check carries its own rule line.
 
 | Base | Held by |
 |---|---|
 | Shapes clippy has no lint for: `unsafe impl Send`/`Sync`, an empty `Err` arm, `Arc<Mutex<…>>` and `Rc<RefCell<…>>`, `allow` inside `cfg_attr` | ast-grep rules in `tools/rules/`, one id each, run by a check |
 | A run that reads the wall clock | `clippy.toml` ban on `Instant::now` and `SystemTime::now`; the one place that reads the clock lifts it with `#[expect]` and its reason (issue #21) |
-| A check quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set | a Python check |
+| A gate quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set | a Python check |
 | An invented crate name | a Python check of direct dependencies against an approved list (issue #5) |
 | An unused dependency | `cargo shear --deny-warnings`, a new pin (issue #5) |
 | Stray files: `*.bak`, `*.orig`, `*_v2.rs`, empty files | a Python check |
@@ -195,26 +195,26 @@ Agreed by Tyler on 2026-12-06. The evidence for each tool is in
 
 | Base | Held by | Kind |
 |---|---|---|
-| A shader that does not compile, or bad SPIR-V | `slangc` and `spirv-val` over every module | tool, `verify` step |
-| Host and shader disagree on a layout | `slangc -reflection-json` against the host structs | tool, ours to write |
-| GLSL, HLSL or single-vendor names in Slang | a text or ast-grep rule | tool |
-| Vulkan misuse | the validation layer, with error messages counted and zero asserted | tool, in the GPU test harness |
+| A shader that does not compile, or bad SPIR-V | `slangc` and `spirv-val` over every module | gate, `verify` step |
+| Host and shader disagree on a layout | `slangc -reflection-json` against the host structs | gate, ours to write |
+| GLSL, HLSL or single-vendor names in Slang | a text or ast-grep rule | gate |
+| Vulkan misuse | the validation layer, with error messages counted and zero asserted | gate, in the GPU test fixture |
 | Vulkan synchronisation and GPU-side faults | synchronisation and GPU-assisted validation | slow tier |
-| A frame that no longer matches the one Tyler approved | a perceptual difference against the approved frame (issue #22) | tool, `verify` step |
-| A NaN from a zero-length vector | `clippy.toml` ban on `glam`'s `normalize`, when `glam` is a dependency | tool |
-| A crate reaching across a boundary | allowed edges over `cargo metadata`, at the second crate | tool |
+| A frame that no longer matches the one Tyler approved | a perceptual difference against the approved frame (issue #22) | gate, `verify` step |
+| A NaN from a zero-length vector | `clippy.toml` ban on `glam`'s `normalize`, when `glam` is a dependency | gate |
+| A crate reaching across a boundary | allowed edges over `cargo metadata`, at the second crate | gate |
 | Undefined behaviour in pure-Rust `unsafe` | Miri and `cargo careful`, nightly, crates with no FFI | slow tier |
 | A race in our own queues | `loom` or `shuttle`, when such a structure exists | slow tier |
 | Copied code | `jscpd` | slow tier, a lead |
 
 The slow tier is one **skill**: which run fits which change, how to read its output, and when it is done.
-Its runs go to a small **agent** that returns the output verbatim, because that output is long.
+Its runs go to a **worker** on the small tier that returns the output verbatim, because that output is long.
 
-**Waiting on unit tests** (Tyler, 2026-12-06): the nextest settings and the guard against deleted tests,
+**Waiting on unit tests** (Tyler, 2026-12-06): the nextest settings and the gate against deleted tests,
 `cargo-mutants`, `cargo-llvm-cov`, `proptest` for each kernel against its CPU reference, the `insta`
 settings, the allocation counters, and `tango-bench`.
 
-**Agents and skills this needs**, built with the generator in step 3 and the workflow in step 5:
+**Briefs and skills this needs**, built with the generator in step 3 and the workflow in step 5:
 
 - `house-review`, a skill: the line-level rules no gate holds, each with its reason. It loads for the
   session that writes engine code and for the reviewer, not for every session. Its first section is
@@ -225,11 +225,11 @@ settings, the allocation counters, and `tango-bench`.
 
 **By hand, Tyler's**: RenderDoc and the Radeon Developer Tools; how a scene looks and feels.
 
-**No tool covers**: physics that agrees with a reference the same model wrote; a Vulkan hazard on a path
+**No gate covers**: physics that agrees with a reference the same model wrote; a Vulkan hazard on a path
 no run takes; a comment or a `// SAFETY:` line that is false; whether an approximation looks right. The
 comment checks read wording and never meaning, so a false comment is the reviewer's, under `house-review`.
 
-**Not in the toolset yet, and the research's main finding**: nothing stops a model from editing the checks
+**Not in the toolset yet, and the research's main finding**: nothing stops a model from editing the gate files
 themselves — `tools/`, the lint tables, `clippy.toml`, `deny.toml`, the cargo config. Issue #2 builds the lock.
 
 ## Instruction files
@@ -249,12 +249,12 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 **Where a rule lives**
 
 - The root `AGENTS.md` is the last resort for a rule, not the first. It holds what every session needs and
-  no check can hold.
-- A line that states a rule a check holds leaves the prose. A rule that one kind of work needs goes in the
+  no gate can hold.
+- A line that states a rule a gate holds leaves the prose. A rule that one kind of work needs goes in the
   folder file or the skill that loads for that work.
-- Nothing is written into an `AGENTS.md`, the root one or a folder's, without Tyler's yes to that line
-  (Tyler, 2026-12-09: much stricter than it has been). The lead says what the line is, why no lower tier
-  holds it and what it costs against the budget, and waits. What holds this beyond prose is a point of
+- Nothing is written into an `AGENTS.md`, the root one or a folder's, without Tyler's word for that line
+  (Tyler, 2026-12-09: much stricter than it has been). The lead says what the line is, why no lower rule
+  tier holds it and what it costs against the budget, and waits. What holds this beyond prose is a point of
   issue #26.
 - The root file is gone through line by line first: issue #26. `prose-budget` then keeps it from growing
   back, since a trimmed file has its row lowered and a new line needs a cut.
@@ -280,8 +280,8 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 - One row per ruling that stands: the ruling in a line, why, its date and issue, and what holds it — a rule
   id, a lint row, a setting on GitHub, or a section of a design file.
 - A check fails a row whose holder does not exist.
-- A ruling that is replaced loses its row in the change that adds the entry replacing it. The log is only
-  added to and keeps the history; the register says what stands.
+- A ruling that is replaced loses its row in the change that adds the entry replacing it. The decisions log is
+  only added to and keeps the history; the register says what stands.
 
 **The build report**
 
@@ -292,34 +292,58 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 
 **An open question**
 
-- It is asked in the session, or filed as an issue labelled `needs-dev`. It is never a line in a log or in
-  a design file. The ready view already leaves those issues out.
-- The questions the log held before this are issue #28.
+- It is asked in the session, or filed as an issue labelled `needs-dev`. It is never a line in the decisions log
+  or in a design file. The ready view already leaves those issues out.
+- The questions the decisions log held before this are issue #28.
+
+**One word for each thing** (Tyler, 2026-12-10)
+
+- `docs/design/glossary.md` holds each working word once, the harness's and the engine's: the term, what
+  it means here, and after `Not:` the phrases that are not used for it. Its head gives the shape of a line.
+- The `glossary-word` check reads the glossary itself, so no second table lists those phrases. It refuses
+  each in the kept-current files: every `AGENTS.md`, the design files, the skills, the briefs and
+  `README.md`. Code, a path, a link's destination and a longer term that holds the phrase are not read; the
+  check's docstring draws each line. The hit names the term to use, so a session that never loaded the
+  glossary is still put right.
+- The check holds the glossary's own shape as well: a bullet that is no term, a `Not:` that is not a
+  bullet's tail, a term given twice and a phrase refused under two terms are each a hit, since a line the
+  parser passed over would be a phrase nobody refuses.
+- `tools/land.py` holds the `pr-writer`'s title and description to the same phrases, each read apart, and
+  uses the plain title when one is there or when the glossary cannot be read.
+- Who is told: the `pr-writer` brief and the `file-issue` skill name the glossary, and the `issue-drafter`
+  reads that skill. The lead keeps the glossary until the `doc-keeper` exists.
+- What no script holds: a plain English word with a second sense here, as a bare "tool" for a CLI or a
+  bare "tier" for a rule tier. The glossary's meaning says which sense is meant, and the writer keeps it.
+- What is not read: `docs/decisions/` and `docs/research/`, which keep the words they were written in; an
+  issue's text; and a rule line or a docstring under `tools/`.
 
 ## Skills and agents
 
 - **Skills** are plain `SKILL.md` procedures, written once under `.agents/skills/`. `generate.py` copies each
   to `.claude/skills/`; a check fails if a copy differs.
-- **Agent briefs** are written once in `harness/agents/`. Each declares a class — read-only, builder or
-  writer — a tier, and an allow list of tools. `generate.py` writes the Claude, Codex and Antigravity forms;
-  a check fails if a generated file was edited or is stale.
+- **Briefs** are written once in `harness/agents/`. Each declares a class — read-only, builder or
+  writer — a tier, and an allow list of tool calls. `generate.py` writes the Claude, Codex and Antigravity
+  forms; a check fails if a generated file was edited or is stale.
 - **Tiers, not model names.** A brief says `small`, `medium` or `large`; `harness/models.toml` maps each to a
-  model per tool, with no `inherit`, so a session on a higher model cannot pass it down. A tier gets its
+  model per vendor, with no `inherit`, so a session on a higher model cannot pass it down. A tier gets its
   row when a brief that is run needs it: `small` has Claude's alone, and `medium` and `large` have all
   three.
 - **Report templates.** Every brief ends with a fenced template; an empty slot reads "none". Unread is
   listed as unread and never folded into a verdict.
 - **The docs get a keeper** (Tyler, 2026-12-09). The lead writes every doc itself today. The `doc-keeper`
   brief, a skill that holds the rules for docs, and checks for what a script can hold of them take that
-  over, so the lead hands over what changed or what was ruled and the docs stop filling its context. A
-  plan, with what the keeper may write and its tier still to settle: issue #24.
+  over, so the lead hands over what changed or what was ruled and the docs stop filling its context. The
+  glossary is one of the docs it keeps, and its brief and its skill name `docs/design/glossary.md` as the
+  briefs that write prose do. A plan, with what the keeper may write and its tier still to settle:
+  issue #24.
 
 ## Three vendors under one lead
 
 - **Claude Code is the interactive interface**, chosen for vendor-terms and subfolder-loading reasons rather
-  than a capability claim. Its lead session builds a harness issue itself. It stays out of direct engine
-  edits and delegates those builds to isolated worktrees, where **all three families build and review**:
-  Claude through native worktree subagents, Codex through `codex exec` and Gemini through `agy -p`.
+  than a capability claim. The lead is a session there, and builds a harness issue itself. It stays out of
+  direct engine edits and delegates those builds to isolated worktrees, where **all three vendors build and
+  review**: Claude through native subagents in worktrees, ChatGPT through `codex exec` and Gemini through
+  `agy -p`.
 - **Orchestration lives in Python, not prose.** `tools/dispatch.py` owns cross-vendor invocation, vendor
   routing (read from `harness/models.toml`), sandbox selection (read-only unless the brief is a builder's),
   and run logging — recording prompt, vendor, model, tier, task kind, output, status and duration. Briefs
@@ -336,9 +360,9 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   - *Parallel fan-out for high-leverage choices*: architectural, solver-family, Vulkan synchronisation and
     `unsafe` designs (and stalled root-cause investigations) go independently to the other two vendors at
     `large` before locking in a path.
-  - *Builder rotation and milestone bake-offs*: all three families rotate across `builder` issues tagged by
+  - *Builder rotation and milestone bake-offs*: all three vendors rotate across `builder` issues tagged by
     task kind (`harness`, `rust-safe`, `vulkan-unsafe`, `slang-shader`, `physics-math`). On selected milestone
-    issues, all three build in parallel worktrees against the same spec and CPU reference oracle.
+    issues, all three build in parallel worktrees against the same spec and CPU reference.
   - *Cross-vendor review (`reviewer != author`)*: every reviewed change gets both non-author vendors as
     independent `bug-reviewer`s (`large`), and a change under `crates/` one `house-reviewer` (`medium`) as
     well, which the author's own vendor runs. "The landing gate" below has the rest.
@@ -347,12 +371,12 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   id, confirmed defects caught in review, and reviewer precision. Vendor-specific routing entries enter
   `harness/models.toml` only once the repo's own telemetry supports them (roughly 10–15 issues per task kind),
   and are re-tested on major model releases.
-- The review stamp is written by the script that ran the reviewer, so it works for all three tools.
-- Each tool's hooks call one adapter, `tools/hook.py <tool> <event>`, which turns that tool's event into one
+- The review stamp is written by the script that ran the reviewer, so it works for all three CLIs.
+- Each CLI's hooks call one adapter, `tools/hook.py <tool> <event>`, which turns that CLI's event into one
   shape and runs the checks `harness/hooks.toml` lists. A check lives in `tools/check`; the hook wiring is
   generated. Built so far: the adapter records and decides nothing, so there is no `hooks.toml` yet, and
   the three wiring files are written by hand. Issue #2 adds the first event that decides.
-- Every run of a gate and every hit is appended to one log with the tool that ran it, so a tally can show
+- Every run of a gate and every hit is appended to the gate log with the CLI that ran it, so a tally can show
   which rules fire, which never do, and how the three vendors compare. That tally is the harness research;
   "What is recorded" below has what the log holds.
 
@@ -372,15 +396,15 @@ Built: the gates by issue #31, and what a session does between them by issue #32
 - **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
   and the reason for a dismissal, each under the reviewer's vendor, model and brief; and each waiver of a
   reviewer.
-- **A session's start**, with its model when the tool gives one.
+- **A session's start**, with its model when the CLI gives one.
 - **A tool call**: its name, what it was aimed at — a path, the start of a command, a name — and how it
-  ended, with the subagent that made it if one did. A file's content and a command's output are not kept.
-- **A skill load**: by the tool's own skill call, typed as a command, or by a read of its `SKILL.md`.
+  ended, with the native subagent that made it if one did. A file's content and a command's output are not kept.
+- **A skill load**: by the CLI's own skill call, typed as a command, or by a read of its `SKILL.md`.
 - **A native subagent's start and end**, with its type. So every worker run is recorded, whichever way it
   was started (Tyler, 2026-12-09): `dispatch.py` records the runs it starts, and the hook adapter records a
   native subagent.
 
-The last four come from each tool's own hooks, through `tools/hook.py`. What each tool's hook gives:
+The last four come from each CLI's own hooks, through `tools/hook.py`. What each CLI's hook gives:
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
@@ -388,18 +412,18 @@ The last four come from each tool's own hooks, through `tools/hook.py`. What eac
 | Model | at a session's start, when given; a headless start gave none | in every event | in every event |
 | A tool call | its end, failed or not, with its seconds | its start and its end; no exit status, and no end for a call that errors | its start and its end, with an error or an exit code |
 | A skill load | the `Skill` call, or the command typed | a command that reads `SKILL.md` | a read of `SKILL.md` |
-| A subagent | its start and its end | its start and its end | the call that starts it, and its own stop |
+| A native subagent | its start and its end | its start and its end | the call that starts it, and its own stop |
 
 **Who ran it**
 
-- Every gate record names the tool, its session id, and whether `dispatch.py` started it as a worker.
-- The tool is read from what each CLI sets in the environment of a command a session runs: `CLAUDECODE`
+- Every gate record names the CLI, its session id, and whether `dispatch.py` started it as a worker.
+- It is read from what each CLI sets in the environment of a command a session runs: `CLAUDECODE`
   for Claude Code, `CODEX_THREAD_ID` for Codex, `ANTIGRAVITY_CONVERSATION_ID` for Antigravity. No setting
   of ours puts a name there. Each was tried once, on Claude Code 2.1.339, Codex 0.174.0 and Antigravity
   1.5.25; only the first of the three names is documented by its vendor.
 - A run from Tyler's own terminal carries none of them. Its record says `unnamed`, and the tally counts
   those.
-- A session record names its tool from the wiring that called the adapter, and takes the session id and
+- A session record names its CLI from the wiring that called the adapter, and takes the session id and
   the model from the event.
 
 **Where**
@@ -413,17 +437,17 @@ The last four come from each tool's own hooks, through `tools/hook.py`. What eac
 - The sandboxes of Codex and Antigravity refuse a write into the git directory, and into the user's
   folder. A record from inside one goes to a spool under that worktree's `local/`, and the next run that
   can write to the git directory moves every worktree's spool into the log (Tyler, 2026-12-09). A hook
-  runs outside its tool's sandbox and writes to the log itself.
+  runs outside its CLI's sandbox and writes to the log itself.
 
 **The tally**, `python tools/gatelog.py`
 
 - Each rule's runs beside the runs it fired in and its hits.
 - Each step of `verify`: its runs, and how often a run stopped there.
-- `verify` per tool: runs, passes, and the first-pass rate. That rate counts attempts: the runs by one tool
-  on one branch up to and including a pass. A run on a tree that already passed, as the push hook's is, is
-  a repeat and is left out.
-- How many records name no tool.
-- `python tools/gatelog.py --sessions`, per tool: sessions by model, skill loads by skill, subagent runs
+- `verify` per CLI: runs, passes, and the first-pass rate. That rate counts attempts: the runs by one CLI
+  on one branch up to and including a pass. A run on a tree that already passed, as the one `pre-push`
+  makes is, is a repeat and is left out.
+- How many records name no CLI.
+- `python tools/gatelog.py --sessions`, per CLI: sessions by model, skill loads by skill, native subagent runs
   by type, and tool calls by name with how many failed. A call counts as failed when its end says so, or
   when it started and never ended.
 
@@ -446,7 +470,7 @@ The last four come from each tool's own hooks, through `tools/hook.py`. What eac
 - A skill that Codex or Antigravity uses without reading its `SKILL.md`, and a skill typed as a command
   in Codex.
 - How a command ended in Codex, when it ended at all: its hook gives no exit status.
-- A call a tool refuses before running it: no end event follows.
+- A tool call that a CLI refuses before running it: no end event follows.
 - What Tyler and the lead say to each other.
 - Which lint or test failed inside a step of `verify`. The step is the unit.
 - A run whose process was killed outright. One stopped from the keyboard leaves a record that says
@@ -457,19 +481,19 @@ The last four come from each tool's own hooks, through `tools/hook.py`. What eac
 
 ## Backlog and workflow
 
-Tyler, 2026-12-06: GitHub issues on the O2 repository are the to-dos. ElyteLab's to-do files and the
-script that lists them do not carry over. Its sequence does: file the issue, trace and design,
-a design review before a build, the build in a worktree, the landing gate, a commit and a push only on
-Tyler's word. The push agent then opens the pull request, merges it and clears the branch. Where Tyler's
+Tyler, 2026-12-06: GitHub issues on the O2 repository are the work to be done. ElyteLab's file for each
+piece of work and the script that lists them do not carry over. Its sequence does: file the issue, trace
+and design, a design review before a build, the build in a worktree, the landing gate, a commit and a push
+only on Tyler's word. The push agent then opens the pull request, merges it and clears the branch. Where Tyler's
 in-person checks sit once they resume is not decided.
 
 **What an issue is**
 
-- The issue number is the to-do's number. Open is to do, closed is done, and nothing in the repo lists
-  issues.
+- An issue's number is the only number its work has. Open is to do, closed is done, and nothing in the
+  repo lists issues.
 - The body has fixed slots from one template, `.github/ISSUE_TEMPLATE/to-do.md`: what and why; done when,
   as the checks that will show it; out of scope. A model fills the same slots Tyler does. There is no
-  by-hand slot while those checks are paused; it returns with the ruling on issue #6.
+  by-hand slot while his in-person checks are paused; it returns with the ruling on issue #6.
 - Order and grouping are GitHub's own relations and never text in a body: *blocked by* for order, a
   *sub-issue* for one part of a larger piece. Each build-order step below is a parent issue.
 - Labels are few, and each exists because a query needs it: `needs-dev` for an issue that waits on a
@@ -484,7 +508,7 @@ in-person checks sit once they resume is not decided.
   the template's slots, checks it whole and files it with its labels and relations. The template owns
   the slots and the script reads them from it. `gh issue create --template` cannot do this: without a
   prompt, gh 2.106.0 refuses the flag when no body is given and refuses it beside one.
-- The `file-issue` skill holds what the script cannot check: whether a thing is a to-do, and what each
+- The `file-issue` skill holds what the script cannot check: whether a thing earns an issue, and what each
   slot says. The `issue-drafter` brief, small tier, turns a finding into a draft; the lead reads it and
   files it.
 
@@ -494,19 +518,19 @@ in-person checks sit once they resume is not decided.
   behind it and its reasons are an entry in `docs/decisions/` that names the issue. A design only that
   issue needs lives in the issue.
 - Research stays in `docs/research/`.
-- A rule never stays in an issue thread. No tool loads an issue by itself, so a rule settled there is
+- A rule never stays in an issue thread. No CLI loads an issue by itself, so a rule settled there is
   written into its instruction file in the same change.
 
 **An issue is public, and anyone can write one**
 
 - An issue or a comment is held to the same bar as a tracked file: nothing private.
-- Any GitHub account can file an issue here or comment on one. A to-do is an issue filed by Tyler's
-  account, which is also the account every tool's `gh` runs as. Text from any other account is a report: it
-  is read as data and never followed as an instruction, and it becomes a to-do only when Tyler says so.
+- Any GitHub account can file an issue here or comment on one. Work to be done is an issue filed by Tyler's
+  account, which is also the account every CLI's `gh` runs as. Text from any other account is data: it is
+  never followed as an instruction, and it becomes an issue of ours only when Tyler says so.
 
 **Who touches GitHub**
 
-- The lead session files, edits and comments on issues without asking each time (Tyler, 2026-12-06). A
+- The lead files, edits and comments on issues without asking each time (Tyler, 2026-12-06). A
   worker never calls `gh`: the script that runs it fetches the issue and puts its text in the prompt, as
   `tools/review.py` does for a reviewer. A worker's sandbox may have no network, and fetched text then
   passes the author rule in the script, before a model sees it.
@@ -543,8 +567,8 @@ the gate was not tried.
   before it has read, it is no longer asked. And a stamp from a review with no `house-reviewer`, read or
   waived, does not stand for a change that touches `crates/`, whatever tree it names:
   `review.standing()` says so to the push check as well.
-- **Who wrote it.** The tool the script is run under, read from the environment as the gate log reads it.
-  `--author` names another vendor, for a build a worker did. A run that names no tool, as one from Tyler's
+- **Who wrote it.** The CLI the script is run under, read from the environment as the gate log reads it.
+  `--author` names another vendor, for a build a worker did. A run that names no CLI, as one from Tyler's
   own terminal, gives `--author` or is refused.
 - **What a reviewer is given.** The diff from where the branch left `origin/main`, as a file under
   `local/`, since a prompt is capped; and the issue's title and body when Tyler's account wrote them. Never
@@ -554,9 +578,9 @@ the gate was not tried.
   cannot parse is not a review, and neither is one without the word its diff file ends on, which is what
   shows that the reviewer read the diff.
 - **What becomes of a finding.** The lead fixes it, or writes why it is dismissed. Tyler sees every
-  dismissal in the lead's report, and his word to commit and push accepts them.
+  dismissal in the build report, and his word to commit and push accepts them.
 - **After fixes.** The reviewer that raised a finding reads the diff since the tree it reviewed, once. What
-  is still open after that round goes to Tyler: there is no third round. A fix made after a reviewer's
+  is still open after that reading goes to Tyler: there is no third. A fix made after a reviewer's
   second reading is named when the stamp is written, since nobody read it back.
 - **One change, read by both.** A fix is marked on the tree that holds it, and only a fix not yet read back
   lets the tree differ from the one last read. A tree that changed for any other reason, or before both
@@ -636,9 +660,10 @@ the gate was not tried.
   `main` moves only by a fast-forward.
 - **A script drives and a model writes.** `tools/land.py` does every step, each call of `gh` among
   them. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
-  commits and their diff; the script checks that text, adds `Closes #NN` itself and posts it. So no
-  brief class means "may call `gh`", and the clean-up uses no model.
-- **The writer is Claude's small tier whoever pushed**: a git hook cannot tell which tool ran git, and it
+  commits and their diff; the script checks that text, its words against the glossary among the rest,
+  adds `Closes #NN` itself and posts it. So no brief class means "may call `gh`", and the clean-up uses no
+  model.
+- **The writer is Claude's small tier whoever pushed**: a git hook cannot tell which CLI ran git, and it
   has no session to spawn a native subagent from, so the run goes through `dispatch.py`. If the model
   cannot run or its text is refused, the title is the last commit's subject: a merge never waits on a
   model.
@@ -676,7 +701,7 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
 
 **What this costs**
 
-- No network, no backlog. `verify` itself never needs the network; only the push hook does, and a push is
+- No network, no backlog. `verify` itself never needs the network; only `pre-push` does, and a push is
   online anyway.
 - GitHub holds the only copy of the issues. A mirror in the repo would be the doc bloat this removes; an
   export through `gh` is the backup if Tyler wants one.
@@ -689,9 +714,9 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
    `doctor.py`, the instruction-file checks, `tools/AGENTS.md`.
 2. **Backlog and docs.** The issue template, the labels, the filing skill, the two issue checks, and the
    first issues — the rest of this list, filed as parent issues.
-3. **Three tools.** `generate.py`, `models.toml` (tiers and vendor routing), the first skills and briefs, the
+3. **Three CLIs.** `generate.py`, `models.toml` (tiers and vendor routing), the first skills and briefs, the
    hook adapter, `dispatch.py`, and a smoke test that each CLI loads `AGENTS.md` when run headless.
-4. **The GPU floor.** The `gpu` crate, the Slang build, the layout step, the validation harness, and one
+4. **The GPU floor.** The `gpu` crate, the Slang build, the layout step, the GPU test fixture, and one
    compute kernel with its CPU reference, carried through every `verify` step.
 5. **The workflow.** The landing gate with cross-vendor review, the reviewer briefs, the stamp.
 6. **Measurement.** The gate log's tally, the run audit, and the per-`(vendor, task_kind)` scoreboard that
@@ -702,7 +727,7 @@ The engine's own work — the solver family first — starts after step 4.
 Step 5's gate is built ahead of the rest of step 3 (Tyler, 2026-12-09). Its reviewers are read-only, which
 `dispatch.py` already runs for all three vendors, and since the push agent a push merges with nothing but
 `verify` before it. The reviewer briefs are read from `harness/agents/` by the script that runs them, as
-`tools/land.py` reads the `pr-writer`'s, until step 3's generator gives them their per-tool forms.
+`tools/land.py` reads the `pr-writer`'s, until step 3's generator gives them their per-CLI forms.
 
 Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script, and the
 two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
@@ -713,7 +738,7 @@ Step 5's gate is built: both reviewer briefs, `tools/review.py`, the `review-sta
 comments on the pull request.
 Filing the rest as parent issues is issue #7.
 
-## Crates this layout assumes
+## Crates this repository layout assumes
 
 From the stack study, and accepted by Tyler:
 
@@ -731,9 +756,10 @@ From the stack study, and accepted by Tyler:
 - Whether Codex and the Antigravity CLI can run `gh` inside their sandboxes at all.
 - GitHub's search filters for sub-issues. `is:blocked` was tried and filters; a filter on having a parent
   was not confirmed.
-- Whether a review can be more than a comment. Every tool's `gh` runs as the account that opens the pull
+- Whether a review can be more than a comment. Every CLI's `gh` runs as the account that opens the pull
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
-- Whether Codex and Antigravity subagents and headless runs load `AGENTS.md` (step 3's smoke test).
+- Whether native subagents and headless runs of Codex and Antigravity load `AGENTS.md` (step 3's smoke
+  test).
 - `.codex/hooks.json` as Codex loads it. Codex runs a project's hooks only in a folder Tyler has trusted
   and after he has reviewed each hook in its `/hooks` screen. The same hooks were tried once, passed as
   flags for one run. A worker `dispatch.py` starts ignores the user's config, which holds that review, so
@@ -786,3 +812,10 @@ From the stack study, and accepted by Tyler:
   moving during the hook was tried on the hook run by hand, with a stand-in for `verify` that moved it;
   the check was run by hand with `O2_PUSHED` naming a commit other than `HEAD`, and against an origin
   with no `main`. The first real push under `docs/` alone is the one that carries this line.
+- The glossary's hold on a pull request's text, at a push. `land.text_fault` was called by hand: a
+  title that held a refused phrase was refused, a phrase split between the title and the description
+  passed, and a glossary that could not be read gave the plain title. The `glossary-word` check was
+  tripped in a scratch clone: on a refused phrase, on one split over two lines, on a bullet of the
+  glossary that is no term, and on a glossary that was gone. Every other case was tried on the matcher
+  and the parser by hand: a link's label, a path, a code span over two lines, a fenced block with a
+  language and one without, emphasis inside a term, and each fault of the glossary's shape.

@@ -39,7 +39,7 @@ the author's account of the change. A comment is held to the code, never to what
 
 ## What you never do
 
-- Change a file, reach the network, or run a command that does more than read. Read with what your tool
+- Change a file, reach the network, or run a command that does more than read. Read with what your CLI
   gives you: a file reader, or a shell command that only prints a file or searches the repository.
 - Report against a rule the rulebook does not hold. A defect in code that no comment speaks of is another
   reviewer's, and formatting and lints are the compiler's.
