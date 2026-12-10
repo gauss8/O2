@@ -66,7 +66,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   doctor.py  generate.py  dispatch.py  hook.py  gatelog.py
   issue.py                 # files a to-do from a draft
   land.py                  # opens a pushed branch's pull request, merges it, clears what has landed
-  review.py                # the landing gate: runs both reviewers on a change and stamps the tree
+  review.py                # the landing gate: runs the reviewers on a change and stamps the tree
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of a to-do; the backlog itself is GitHub's issues
 
@@ -220,7 +220,7 @@ settings, the allocation counters, and `tango-bench`.
   session that writes engine code and for the reviewer, not for every session. Its first section is
   written: where each kind of fact lives, what a comment may say, and what the reviewer checks in one.
 - `verifier`, small: runs `verify` and returns its output unchanged.
-- `house-reviewer`, medium: reads the diff against the rulebook in a fresh context.
+- `house-reviewer`, medium, the author's vendor: reads the diff against the rulebook in a fresh context.
 - `bug-reviewer`, large, never the author's vendor: gets the code, not the author's view.
 
 **By hand, Tyler's**: RenderDoc and the Radeon Developer Tools; how a scene looks and feels.
@@ -305,8 +305,8 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   a check fails if a generated file was edited or is stale.
 - **Tiers, not model names.** A brief says `small`, `medium` or `large`; `harness/models.toml` maps each to a
   model per tool, with no `inherit`, so a session on a higher model cannot pass it down. A tier gets its
-  row when a brief that is run needs it: `small` has Claude's alone, `large` has all three, and `medium`
-  has none yet.
+  row when a brief that is run needs it: `small` has Claude's alone, and `medium` and `large` have all
+  three.
 - **Report templates.** Every brief ends with a fenced template; an empty slot reads "none". Unread is
   listed as unread and never folded into a verdict.
 - **The docs get a keeper** (Tyler, 2026-12-09). The lead writes every doc itself today. The `doc-keeper`
@@ -341,7 +341,7 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
     issues, all three build in parallel worktrees against the same spec and CPU reference oracle.
   - *Cross-vendor review (`reviewer != author`)*: every reviewed change gets both non-author vendors as
     independent `bug-reviewer`s (`large`), and a change under `crates/` one `house-reviewer` (`medium`) as
-    well. "The landing gate" below has the rest.
+    well, which the author's own vendor runs. "The landing gate" below has the rest.
 - **Data-gated specialisation.** No vendor stereotypes are hardcoded upfront. `dispatch.py` and `gatelog.py`
   tag runs by `(vendor, tier, task_kind)` to track first-pass `verify` rate, repair rounds, gate hits by rule
   id, confirmed defects caught in review, and reviewer precision. Vendor-specific routing entries enter
@@ -370,7 +370,8 @@ Built: the gates by issue #31, and what a session does between them by issue #32
 - **A model run through `tools/dispatch.py`**: the vendor, the model, the prompt, the output and how it
   ended, in the run log.
 - **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
-  and the reason for a dismissal, each under the reviewer's vendor and model; and each waiver of a reviewer.
+  and the reason for a dismissal, each under the reviewer's vendor, model and brief; and each waiver of a
+  reviewer.
 - **A session's start**, with its model when the tool gives one.
 - **A tool call**: its name, what it was aimed at — a path, the start of a command, a name — and how it
   ended, with the subagent that made it if one did. A file's content and a command's output are not kept.
@@ -517,9 +518,9 @@ in-person checks sit once they resume is not decided.
 
 **The landing gate** (Tyler, 2026-12-09)
 
-Built: the bug review and the stamp, both by `tools/review.py`, whose docstring has each step; the
-`review-stamp` check, which reads the stamp at a push; and the comments on the pull request, by
-`tools/land.py`. A plan: the `house-reviewer` (issue #19).
+Built: the bug review, the house review and the stamp, all three by `tools/review.py`, whose docstring has
+each step; the `review-stamp` check, which reads the stamp at a push; and the comments on the pull request,
+by `tools/land.py`.
 
 - **When.** After `verify` has passed on the tree and before Tyler is asked for the commit. It reads the
   working tree, so what is reviewed is what would be committed. A tree `verify` has not passed is refused
@@ -528,6 +529,19 @@ Built: the bug review and the stamp, both by `tools/review.py`, whose docstring 
   side by side through `tools/dispatch.py`, read-only, and neither sees the other's report. A change under
   `crates/` also gets a `house-reviewer` against the `house-review` rulebook. The harness's Python has no
   rulebook and gets the bug review alone.
+- **The house review.** One `house-reviewer` on the medium tier, run beside the two bug reviews by the
+  vendor that wrote the change (Tyler, 2026-12-09): what the rulebook's reader needs is a context that
+  never held the author's view, and a vendor then has one brief in a review. It is owed when the diff
+  touches `crates/`, and its diff file holds that part of the change alone. Its findings are in the
+  bug review's block and take the same course: fixed or dismissed, one reading back, and no stamp while
+  it has not reported. A claim in a comment that it cannot confirm from the code is a finding whose
+  claim opens `Not confirmed:`. A review that began before the change touched `crates/` has no
+  `house-reviewer`, and writes no stamp: a restart reads the change with one. A report that lists the
+  rulebook as unread is not a review. After a fix it reads again only when something under `crates/`
+  changed, and a finding of its own is marked fixed only then. If the change stops touching `crates/`
+  before it has read, it is no longer asked. And a stamp from a review with no `house-reviewer`, read or
+  waived, does not stand for a change that touches `crates/`, whatever tree it names:
+  `review.standing()` says so to the push check as well.
 - **Who wrote it.** The tool the script is run under, read from the environment as the gate log reads it.
   `--author` names another vendor, for a build a worker did. A run that names no tool, as one from Tyler's
   own terminal, gives `--author` or is refused.
@@ -572,7 +586,7 @@ Built: the bug review and the stamp, both by `tools/review.py`, whose docstring 
   nothing on GitHub checks it, and `--no-verify` passes it as it passes every hook. That flag is Tyler's.
 - **The record.** Each finding and its outcome is logged under the reviewer's vendor and model, for the
   scoreboard of build-order step 6. And the review sits beside the change: once the pull request is open
-  and before the merge, `tools/land.py` posts a comment for each reviewer, with its vendor and model, each
+  and before the merge, `tools/land.py` posts a comment for each reviewer, with its brief, vendor and model, each
   reading and what it left unread, and each finding with what became of it and why it was dismissed. A
   waived reviewer's comment says it was waived. The script reads all of it from the stamp for the pushed
   tree and the review behind that stamp, in the checkout that pushed.
@@ -691,10 +705,10 @@ Step 5's gate is built ahead of the rest of step 3 (Tyler, 2026-12-09). Its revi
 
 Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script, and the
 two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
-form, for the `council` skill, the push agent and the landing gate; `models.toml` names two tiers, small
-for Claude alone and large for all three; and three briefs, `issue-drafter`, `pr-writer` and
-`bug-reviewer`, are written with no generated form yet.
-Of step 5, the `bug-reviewer` brief, `tools/review.py`, the `review-stamp` check and the review's comments
+form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
+for Claude alone and medium and large for all three; and four briefs, `issue-drafter`, `pr-writer`,
+`bug-reviewer` and `house-reviewer`, are written with no generated form yet.
+Of step 5, both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's comments
 on the pull request are built. The rest of its gate is issue #15, with a sub-issue for each part.
 Filing the rest as parent issues is issue #7.
 
@@ -736,6 +750,12 @@ From the stack study, and accepted by Tyler:
 - A waiver, a restart, a tree that moves while it is read, and a reviewer that does not answer, against
   the vendors themselves. Each was tried against a stand-in for the model runs. The first reading, the
   second and the refusal of a third were tried with ChatGPT and Gemini as the reviewers.
+- The `house-reviewer` on any vendor but Claude, so ChatGPT's and Gemini's medium rows have run no brief;
+  and beside the vendors' own bug reviews. It was tried in a scratch clone with Claude as the author and
+  a stand-in for the two bug reviews: Claude's medium model read a planted false doc comment, and then
+  its fix. A Slang file, a renamed item whose old name a comment keeps, a `// SAFETY:` line and a waiver
+  of the `house-reviewer` were not tried. Each refusal that is the house review's own was tried against
+  a stand-in for all three model runs. Its first run on a real change is the first one under `crates/`.
 - The push agent against GitHub. Each case was tried in a scratch clone with a stand-in for `gh`; its
   first real run is the first push made after it landed.
 - The review's comments against GitHub, and with a review that `tools/review.py` ran. Each case was tried

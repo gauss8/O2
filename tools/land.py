@@ -38,9 +38,10 @@ either names an issue to close, which would close it at the merge; when a line l
 (tools/check/leaks.py); or when it holds a path into a user's folder.
 
 What is posted of a review (tools/review.py), read from the stamp for the pushed tree and the review behind
-it in this checkout: for each reviewer the vendor, the model, each reading with what it left unread, and each
-finding with where it is, its claim, how it fails, whether it was fixed or dismissed, the reason for a
-dismissal, and whether its reviewer read the fix back. A reviewer waived on the dev's word gets a comment
+it in this checkout: for each reviewer the brief it ran, the vendor, the model, each reading with what it
+left unread, and each finding with where it is, its claim, how it fails, whether it was fixed or dismissed,
+the reason for a dismissal, and whether its reviewer read the fix back. A reviewer waived on the dev's word
+gets a comment
 that says so. It is a comment and never a GitHub review or an approval. A reviewer's and the lead's words sit
 in a fenced block, so a `@name` in them notifies nobody and a `#NN` links nothing.
     A report is refused, and a comment posted in its place that gives the reviewer, the counts and that the
@@ -322,10 +323,12 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
     count = {outcome: sum(found["outcome"] == outcome for found in findings) for outcome in ("fixed", "dismissed")}
     # The model that read last, as the stamp has it; a reviewer that never read has only the one it was to use.
     model = readings[-1]["model"] if readings else reviewer["model"]
+    # Which brief it ran is the comment's first word: a house review is by the vendor that wrote the change.
+    runs = review.role(reviewer)
     head = (
-        f"### Review by {vendor} {model}\n\n"
-        f"Review `{state['id']}` of tree `{stamp['key'][:12]}`, with `{review.UNREVIEWED}/` left out; "
-        f"{state['author']} wrote the change.\n\n"
+        f"### {runs.removesuffix('-reviewer').capitalize()} review by {vendor} {model}\n\n"
+        f"Review `{state['id']}` of tree `{stamp['key'][:12]}`, with `{review.UNREVIEWED}/` left out, read as the "
+        f"`{runs}`; {state['author']} wrote the change.\n\n"
     )
     if not readings:
         return f"{head}This reviewer did not read the change: it was {review.WAIVED}.\n", None

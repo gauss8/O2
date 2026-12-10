@@ -19,6 +19,7 @@ gemini = "medium"
 [claude] # claude -p --model NAME --effort EFFORT
 opus = "claude-opus-5-5"
 mythos = "claude-mythos-5-2"
+sonnet = "claude-sonnet-5-5"
 haiku = "claude-haiku-5-5"
 
 [chatgpt] # codex exec -m NAME -c model_reasoning_effort=EFFORT
@@ -31,4 +32,5 @@ neon = "gemini-4-neon"
 
 [tier]
 small = { claude = "haiku" }
+medium = { claude = "sonnet", chatgpt = "sol", gemini = "neon" }
 large = { claude = "mythos", chatgpt = "astra", gemini = "carbon" }
