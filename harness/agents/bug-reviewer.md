@@ -45,11 +45,12 @@ of the change, and you do not need it: the code is what you judge.
 
 ## Report
 
-End with this block, and put nothing after it. `Diff end` is the word on the diff file's last line: without
-it nothing shows that you read the diff, and your report does not count. Give one `Finding`, `Claim` and
-`Fails` entry per defect, each on one line, with a blank line between entries. The path is the file's, from
-the repository root, and the line is its line in the file as it stands. With no defect to report, write the
-one line `Findings: none` in place of the entries.
+End with this block, and put nothing after it. Its fence is part of it: the report opens with a line of
+three backticks and closes with one, as it does here, and without both it does not count. `Diff end` is the
+word on the diff file's last line: without it nothing shows that you read the diff, and your report does not
+count. Give one `Finding`, `Claim` and `Fails` entry per defect, each on one line, with a blank line between
+entries. The path is the file's, from the repository root, and the line is its line in the file as it
+stands. With no defect to report, write the one line `Findings: none` in place of the entries.
 
 ```text
 Diff end: <the word on the last line of the diff file>

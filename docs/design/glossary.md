@@ -10,7 +10,7 @@ term to use. So a phrase goes after `Not:` only when it has no other use here; w
 would be caught, the meaning says in words what the term is not.
 
 A term is added when a word is first used for a thing, in the same change, and Tyler chooses between two
-words. The lead keeps this file until a brief for the docs exists.
+words. The `doc-keeper` keeps this file, from what the lead hands it.
 
 ## Who works here
 
@@ -41,6 +41,8 @@ words. The lead keeps this file until a brief for the docs exists.
 - **rulebook** — a skill that holds rules and no procedure, as `house-review` does.
 - **council** — three seats, one per vendor, that answer one question of Tyler's, answer each other and
   vote: nine model runs, convened only when he asks.
+- **doc-keeper** — the worker under `harness/agents/doc-keeper.md` that writes the docs under `docs/` from
+  what the lead hands it, by the `keep-docs` rulebook.
 
 ## Rules and what holds them
 

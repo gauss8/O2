@@ -311,7 +311,7 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 - `tools/land.py` holds the `pr-writer`'s title and description to the same phrases, each read apart, and
   uses the plain title when one is there or when the glossary cannot be read.
 - Who is told: the `pr-writer` brief and the `file-issue` skill name the glossary, and the `issue-drafter`
-  reads that skill. The lead keeps the glossary until the `doc-keeper` exists.
+  reads that skill. The `doc-keeper` keeps the glossary.
 - What no script holds: a plain English word with a second sense here, as a bare "tool" for a CLI or a
   bare "tier" for a rule tier. The glossary's meaning says which sense is meant, and the writer keeps it.
 - What is not read: `docs/decisions/` and `docs/research/`, which keep the words they were written in; an
@@ -330,12 +330,40 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   three.
 - **Report templates.** Every brief ends with a fenced template; an empty slot reads "none". Unread is
   listed as unread and never folded into a verdict.
-- **The docs get a keeper** (Tyler, 2026-12-09). The lead writes every doc itself today. The `doc-keeper`
-  brief, a skill that holds the rules for docs, and checks for what a script can hold of them take that
-  over, so the lead hands over what changed or what was ruled and the docs stop filling its context. The
-  glossary is one of the docs it keeps, and its brief and its skill name `docs/design/glossary.md` as the
-  briefs that write prose do. A plan, with what the keeper may write and its tier still to settle:
-  issue #24.
+- **The docs get a keeper** (Tyler, 2026-12-09). The `doc-keeper` brief, small tier, writes the docs under
+  `docs/` from what the lead hands it: what changed, or what was ruled. It reports what it wrote, what it
+  could not place and what is missing, and the lead reads that report back. It writes by the `keep-docs`
+  skill. What it writes is everything under `docs/`: design files, the glossary, research files and the
+  day's decisions entries (Tyler, 2026-12-10). Its brief and its skill name `docs/design/glossary.md` as
+  the briefs that write prose do.
+  - It runs as a native subagent in Claude Code, on the model `harness/models.toml` gives Claude for the small tier
+    (Tyler, 2026-12-10). The lead starts it with the brief, then the hand-over, as its prompt; a lead in
+    Codex or Antigravity writes the docs itself by the `keep-docs` rules. Until step 3's generator gives the
+    brief its per-CLI forms, nothing but the brief confines it to `docs/`, so the lead stages the build with
+    `git add -A` before each run and reads `git status` after it: nothing unstaged may lie outside `docs/`.
+    A lead in Codex or Antigravity has no form of the brief until then.
+  - It writes nothing into a root or folder `AGENTS.md`. A research file's row for the root index is
+    returned in its report for Tyler's word (Tyler, 2026-12-10).
+  - No instruction file tells a lead to hand the docs over (Tyler, 2026-12-10). What tells a session is the
+    `keep-docs` skill's description, which every session sees. The steps of issue #20 will name the hand-over.
+  - Two checks in `tools/check/docs.py`, both run by `verify`. `decisions-append`: a file under
+    `docs/decisions/` must still open with the bytes `main` holds of it. What `main` holds is read as stored;
+    the working copy is read as a commit would store it, so a CRLF counts as an LF. A changed line, a final
+    newline removed, a line break made a lone carriage return, a line inserted in the middle, and a deleted
+    file are hits. Where `main`'s last line has no ending, giving it one is no hit, and an empty file on
+    `main` may gain anything. An entry added at the end and a new day's file pass, and so does a file
+    rewritten in CRLF with a line added. `main` is read from the remote-tracking ref, with no network. A
+    checkout with no `origin/main` gets no hit. In a shallow clone, or on a branch that shares no commit
+    with `origin/main` or has no commit yet, the file is held to `origin/main` itself. Any other failure of
+    git, or a ref that names no commit, fails the checker: a check that could not run has not passed.
+    `research-provenance`: a file under `docs/research/`, `archive/` included, opens with a
+    `> **Provenance.**` block. Above the block only blank lines, one `# ` title as the first line, and plain
+    paragraphs may stand; a list, a fence, a rule, another quote, a table row, HTML, an indented line or any
+    other heading above it is a hit. The block's first paragraph must have text, a letter or a digit, on the
+    marker's line or on the lines that carry it on. It reads how a line starts and never what the block says.
+  - Not built: a check that every research file has a row in the root index, which waits on issue #26; and
+    a check that a path a design file names exists, which cannot hold while a design file names files that
+    are plans.
 
 ## Three vendors under one lead
 
@@ -732,8 +760,8 @@ Step 5's gate is built ahead of the rest of step 3 (Tyler, 2026-12-09). Its revi
 Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script, and the
 two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
-for Claude alone and medium and large for all three; and four briefs, `issue-drafter`, `pr-writer`,
-`bug-reviewer` and `house-reviewer`, are written with no generated form yet.
+for Claude alone and medium and large for all three; and five briefs, `issue-drafter`, `pr-writer`,
+`bug-reviewer`, `house-reviewer` and `doc-keeper`, are written with no generated form yet.
 Step 5's gate is built: both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's
 comments on the pull request.
 Filing the rest as parent issues is issue #7.
@@ -777,9 +805,13 @@ From the stack study, and accepted by Tyler:
 - Claude as a `bug-reviewer` on a change that landed, and `--author` there. Claude wrote each of the first
   four changes the gate read, issues #16 to #19, so ChatGPT and Gemini were the reviewers every time.
 - A waiver, a restart, a tree that moves while it is read, a run that fails and a reviewer that does not
-  answer, against the vendors themselves. Each was tried against a stand-in for the model runs, and none
-  came up in those four reviews: every run answered, and both vendors read a second time in all but one,
-  where Gemini had raised nothing. The refusal of a third reading was tried with both as the reviewers.
+  answer, against the vendors themselves. Each was tried against a stand-in for the model runs. In the first
+  four reviews none came up: every run answered, and both vendors read a second time in all but one, where
+  Gemini had raised nothing. In the review of issue #24 two did come up against the vendors: a report that
+  could not be parsed, three times from ChatGPT, each refused; and a restart, after which both vendors read
+  the change whole. Twelve findings were still open after the second readings: the lead fixed eleven of
+  them, which no reviewer read back, and dismissed one. The refusal of a third reading was tried with both
+  as the reviewers.
 - The `house-reviewer` on any vendor but Claude, so ChatGPT's and Gemini's medium rows have run no brief;
   and beside the vendors' own bug reviews. It was tried in a scratch clone with Claude as the author and
   a stand-in for the two bug reviews: Claude's medium model read a planted false doc comment, and then
@@ -819,3 +851,23 @@ From the stack study, and accepted by Tyler:
   glossary that is no term, and on a glossary that was gone. Every other case was tried on the matcher
   and the parser by hand: a link's label, a path, a code span over two lines, a fenced block with a
   language and one without, emphasis inside a term, and each fault of the glossary's shape.
+- The `decisions-append` check was tripped once each in a scratch clone: a changed line, the final newline
+  alone removed, a line break made a lone carriage return, a file deleted, a line inserted in the middle, a
+  changed line on a branch that shares no commit with `origin/main`, and a changed line on a branch with no
+  commit. An entry added at the end passed, and so did a file rewritten in CRLF with a line added. A checkout
+  with no `origin/main` got no hit, and an `origin/main` that names no commit failed the checker. The
+  comparison was also tried by hand alone: a file `main` holds with no final newline, an empty file on
+  `main`, and a CRLF stored on `main`. Not tried at a push to GitHub, nor on a shallow clone itself, for
+  which the branch that shares no commit stood in.
+- The `research-provenance` check was tripped once each in a scratch clone: a file with no block, a block
+  under a section, a block with no text followed by a second quoted paragraph, and a block inside a fence. A
+  block whose text starts on the line under the marker passed. The matcher was tried by hand alone, in 32
+  cases: each kind of line above the block, a second title, a title that is not the first line, and text
+  carried on an unquoted line. Not tried at a push to GitHub.
+- The `doc-keeper` under any CLI but Claude Code; a study filed as a research file; the first entry of a day,
+  which starts a new file; a ruling that replaces an earlier one; and a hand-over that names two words for one
+  thing. Not tried. Tried in three runs: as a native subagent of a lead in Claude Code, on Claude's small
+  model, on the hand-over of issue #24 (four rulings into the day's entry, and the design lines the build
+  changed). The first run showed two faults in the rulebook's wording of an entry; the entry that stands is
+  the second's. A third run, also on a hand-over of issue #24, brought design lines into step after a review,
+  with no ruling in it; the lead staged the build first.
