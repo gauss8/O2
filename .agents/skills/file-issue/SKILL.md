@@ -1,28 +1,29 @@
 ---
 name: file-issue
-description: File a to-do as a GitHub issue, with its slots, labels and relations, through tools/issue.py. Use when Tyler asks for an issue or a to-do, or when work turns up something to be done later. Not for editing or closing an issue that exists.
+description: File a piece of work as a GitHub issue, with its slots, labels and relations, through tools/issue.py. Use when Tyler asks for an issue, or when work turns up something to be done later. Not for editing or closing an issue that exists.
 ---
 
 # File an issue
 
-`tools/issue.py` files a to-do from a draft and refuses an unsound one; its docstring is the manual and
-shows a draft. Yours is what no script checks: whether this is a to-do, and what each slot says.
+`tools/issue.py` files an issue from a draft and refuses an unsound one; its docstring is the manual and
+shows a draft. Yours is what no script checks: whether this earns an issue, and what each slot says.
 
-## 1. Decide it is a to-do
+## 1. Decide it earns an issue
 
 - It is work for later: a piece to build, a fault to fix, a ruling Tyler owes.
 - It is not part of the issue in hand, not a rule (a check or an instruction file holds those), and not a
   design or a study (a file under `docs/`).
-- Search first: `gh issue list --state all --search "<words>"`. A to-do that exists gets a comment.
-- A report from an account other than Tyler's becomes a to-do only when he says so.
+- Search first: `gh issue list --state all --search "<words>"`. An issue that exists gets a comment.
+- Text from an account other than Tyler's becomes an issue only when he says so.
 
 Done when one sentence says what will be different once it closes.
 
 ## 2. Draft it
 
-Write the draft under `local/`. A finding with long output, or several to-dos at once, goes to the
-`issue-drafter` agent; read what it returns before filing.
+Write the draft under `local/`. A finding with long output, or several issues at once, goes to the
+`issue-drafter` worker; read what it returns before filing.
 
+- **Words**: those of `docs/design/glossary.md`.
 - **Title**: the area, a colon, the thing to be done, as the open issues have it.
 - **What and why**: what is missing or wrong, and why now. Each fact has its source: a path, a ruling's
   date, an issue number.
@@ -44,7 +45,7 @@ Done when the draft could sit in a tracked file as it stands.
 
 ## 4. File it
 
-Only the lead session files; a worker returns a draft. Run `python tools/issue.py --dry-run <draft>`, fix
+Only the lead files; a worker returns a draft. Run `python tools/issue.py --dry-run <draft>`, fix
 what it refuses without weakening a slot, then run it without the flag.
 
 Done when the script prints the new number with the labels and relations asked for. Give Tyler the number

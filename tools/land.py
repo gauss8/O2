@@ -35,7 +35,8 @@ What is left alone, each with a line in the report that says why:
 The model's text is refused, and the plain title used, when the title is not one line `Issue #NN: ...` of at
 most 100 characters with this branch's number; when the description is empty or over 4,000 characters; when
 either names an issue to close, which would close it at the merge; when a line looks like a secret
-(tools/check/leaks.py); or when it holds a path into a user's folder.
+(tools/check/leaks.py); when it holds a path into a user's folder; or when either uses a phrase that the
+glossary lists as not used for a term (tools/check/glossary.py).
 
 What is posted of a review (tools/review.py), read from the stamp for the pushed tree and the review behind
 it in this checkout: for each reviewer the brief it ran, the vendor, the model, each reading with what it
@@ -46,8 +47,8 @@ that says so. It is a comment and never a GitHub review or an approval. A review
 in a fenced block, so a `@name` in them notifies nobody and a `#NN` links nothing.
     A report is refused, and a comment posted in its place that gives the reviewer, the counts and that the
         text was withheld, when any of its text names an issue to close, looks like a secret or holds a
-        path into a user's folder: the last three checks above. A report too long for one comment is cut,
-        with a line that says how much is left out.
+        path into a user's folder: three of the checks above, and not the glossary's. A report too long for
+        one comment is cut, with a line that says how much is left out.
     Nothing is posted for a push that changes only docs/, which no review reads, measured from origin's
         main as a fetch finds it; for a tree this checkout holds no stamp for; when the review behind the
         stamp is no longer here; or on an open pull request for which GitHub holds another commit.
@@ -84,6 +85,7 @@ sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 import commits  # noqa: E402
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
+import glossary  # noqa: E402
 import issue  # noqa: E402
 import leaks  # noqa: E402
 import review  # noqa: E402
@@ -239,7 +241,15 @@ def text_fault(title: str, description: str, number: int) -> str | None:
         return "it gave no description"
     if len(description) > DESCRIPTION_MAX:
         return f"its description is {len(description):,} characters; the most is {DESCRIPTION_MAX:,}"
-    return line_fault((title, *description.splitlines()))
+    fault = line_fault((title, *description.splitlines()))
+    if fault:
+        return fault
+    # The glossary's words are held here and not in line_fault: a review's text is its reviewer's own.
+    try:
+        found = glossary.refused(title, description)
+    except (OSError, ValueError):
+        return "the glossary could not be read, so its words went unchecked"
+    return f'it says "{found[0].phrase}" where the glossary has "{found[0].term}"' if found else None
 
 
 def line_fault(lines: Iterable[str]) -> str | None:
