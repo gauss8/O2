@@ -12,8 +12,9 @@ git runs the hook when a remote-tracking ref moves, and this script acts on two 
        `Closes #NN`. The title and the description are written by the `pr-writer` brief (harness/agents/), run
        read-only through tools/dispatch.py on Claude's small tier. If the model cannot run, or its text fails
        a check below, the title is the last commit's subject and the body is the closing line alone.
-    2. The pull request is merged by squash, at exactly the commit that was pushed.
-    3. The clear below runs.
+    2. The review that stamped the pushed tree is posted on the pull request, one comment per reviewer.
+    3. The pull request is merged by squash, at exactly the commit that was pushed.
+    4. The clear below runs.
 
 `origin/main` moved: a fetch brought a merge in. The clear runs.
     Local `main` is fast-forwarded to `origin/main`. Each local branch whose pull request GitHub shows as
@@ -36,6 +37,24 @@ most 100 characters with this branch's number; when the description is empty or 
 either names an issue to close, which would close it at the merge; when a line looks like a secret
 (tools/check/leaks.py); or when it holds a path into a user's folder.
 
+What is posted of a review (tools/review.py), read from the stamp for the pushed tree and the review behind
+it in this checkout: for each reviewer the vendor, the model, each reading with what it left unread, and each
+finding with where it is, its claim, how it fails, whether it was fixed or dismissed, the reason for a
+dismissal, and whether its reviewer read the fix back. A reviewer waived on the dev's word gets a comment
+that says so. It is a comment and never a GitHub review or an approval. A reviewer's and the lead's words sit
+in a fenced block, so a `@name` in them notifies nobody and a `#NN` links nothing.
+    A report is refused, and a comment posted in its place that gives the reviewer, the counts and that the
+        text was withheld, when any of its text names an issue to close, looks like a secret or holds a
+        path into a user's folder: the last three checks above. A report too long for one comment is cut,
+        with a line that says how much is left out.
+    Nothing is posted for a push that changes only docs/, which no review reads, measured from origin's
+        main as a fetch finds it; for a tree this checkout holds no stamp for; when the review behind the
+        stamp is no longer here; or on an open pull request for which GitHub holds another commit.
+    A review is posted on a pull request once: what was posted is noted in `o2-land-posted.jsonl` beside
+        the log, so pushing again does not post it again. A posted comment is never changed.
+    A comment GitHub refuses, or anything else that stops the posting, is a `!!` line and the merge goes
+        on: the stamp is the gate, and the comment is the record.
+
 This script never pushes, never deletes a branch on GitHub, and reads no issue or pull request text: the
 model is given the commits and their diff, so nothing another account wrote reaches it.
 
@@ -53,7 +72,9 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
@@ -64,12 +85,15 @@ import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
 import leaks  # noqa: E402
+import review  # noqa: E402
 import verify  # noqa: E402
 
 ROOT = TOOLS.parent
 BRIEF = ROOT / "harness" / "agents" / "pr-writer.md"
 MAIN = "origin/main"
 LOG = "o2-land.log"
+# Which review is on which pull request, a line each: what keeps a second push from posting it twice.
+POSTED = "o2-land-posted.jsonl"
 HEADER = "== land"
 # Set for every git command run here; tools/hooks/reference-transaction leaves at once when it finds it.
 GUARD = "O2_LANDING"
@@ -81,6 +105,11 @@ HOME = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]|/home/\w|/users/\w")
 TITLE_MAX = 100
 DESCRIPTION_MAX = 4000
 WRITER_TIMEOUT = 180
+# GitHub takes a comment of 65,536 characters; a report is cut well short of it.
+COMMENT_MAX = 60_000
+# A fenced block does not wrap on GitHub, so a review's text is wrapped here.
+WIDTH = 100
+BACKTICKS = re.compile(r"`+")
 FIELDS = "number,state,headRefOid,url,isCrossRepository"
 # GitHub works out whether a new pull request can merge a moment after it is opened.
 WAITS, WAIT_SECONDS = 10, 3
@@ -209,9 +238,14 @@ def text_fault(title: str, description: str, number: int) -> str | None:
         return "it gave no description"
     if len(description) > DESCRIPTION_MAX:
         return f"its description is {len(description):,} characters; the most is {DESCRIPTION_MAX:,}"
-    for line in (title, *description.splitlines()):
+    return line_fault((title, *description.splitlines()))
+
+
+def line_fault(lines: Iterable[str]) -> str | None:
+    """Why text is not fit for a public page, or None: what a pull request's text and a review's are both held to."""
+    for line in lines:
         if CLOSING.search(line):
-            return "it names an issue to close, which the merge would then close"
+            return "it names an issue to close"
         kind = leaks.kind(line)
         if kind:
             return f"a line looks like {kind}"
@@ -250,6 +284,154 @@ def plain_title(branch: str, number: int, sha: str) -> str:
     if subject.startswith(f"Issue #{number}: ") and len(subject) <= TITLE_MAX:
         return subject
     return f"Issue #{number}: {branch.partition('-')[2].replace('-', ' ')}"
+
+
+# --- the review, as comments
+
+
+def review_of(sha: str) -> tuple[dict, dict] | str:
+    """The stamp for the tree of `sha` and the review behind it, or why there is no review to post."""
+    left = ask("merge-base", MAIN, sha)
+    how, stamp = review.standing(review.key_of(sha), review.key_of(left) if left else "")
+    if how == review.UNOWED:
+        return f"the push changes only files under {review.UNREVIEWED}/, which no review reads"
+    if how != review.STAMPED:
+        return f"this checkout holds no review stamp for the tree of {sha[:7]}"
+    state = review.load()
+    if not state or state["id"] != stamp["review"]:
+        return f"review {stamp['review']} stamped the tree, and its findings are no longer in this checkout"
+    return stamp, state
+
+
+def flat(text: object) -> str:
+    """The text on one line."""
+    return " ".join(str(text).split())
+
+
+def filled(first: str, text: str, indent: str) -> str:
+    """`first` and then the text, wrapped under `indent`. No word is split, so a line stays as searchable as it was."""
+    whole = {"break_long_words": False, "break_on_hyphens": False}
+    return textwrap.fill(flat(text), WIDTH, initial_indent=first, subsequent_indent=indent, **whole)
+
+
+def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]:
+    """The comment for one reviewer of a stamped review, and why its text is withheld when it is."""
+    reviewer = state["reviewers"][vendor]
+    readings = reviewer["readings"]
+    findings = [found for found in state["findings"] if found["vendor"] == vendor]
+    count = {outcome: sum(found["outcome"] == outcome for found in findings) for outcome in ("fixed", "dismissed")}
+    # The model that read last, as the stamp has it; a reviewer that never read has only the one it was to use.
+    model = readings[-1]["model"] if readings else reviewer["model"]
+    head = (
+        f"### Review by {vendor} {model}\n\n"
+        f"Review `{state['id']}` of tree `{stamp['key'][:12]}`, with `{review.UNREVIEWED}/` left out; "
+        f"{state['author']} wrote the change.\n\n"
+    )
+    if not readings:
+        return f"{head}This reviewer did not read the change: it was {review.WAIVED}.\n", None
+    head += f"{len(readings)} reading(s) and {len(findings)} finding(s)"
+    head += f": {count['fixed']} fixed, {count['dismissed']} dismissed." if findings else "."
+    if reviewer["waived"]:
+        head += f" After that it was {review.WAIVED}."
+    head += "\n\n"
+    said = [reading["unread"] for reading in readings]
+    for found in findings:
+        said += [f"{found['path']}:{found['line']}", found["claim"], found["fails"], found["reason"]]
+
+    def withheld(fault: str) -> tuple[str, str]:
+        return f"{head}The text of this report is withheld from this page: {fault}.\n", fault
+
+    fault = line_fault(flat(text) for text in said)
+    if fault:
+        return withheld(fault)
+    unread_back = review.unread_back(state)
+    lines = []
+    for reading in readings:
+        first = f"Reading {reading['round']}, by {reading['model']}, {reading['at']}, {reading['seconds']} s. Unread: "
+        lines.append(filled(first, reading["unread"], "    "))
+    for found in findings:
+        outcome = f"raised in reading {found['round']}; {found['outcome']}"
+        if found in unread_back:
+            outcome += ", and its reviewer has not read the fix"
+        lines += ["", filled(f"{found['n']:3}  ", f"{found['path']}:{found['line']}  {outcome}", "     ")]
+        lines.append(filled("     Claim: ", found["claim"], "     "))
+        lines.append(filled("     Fails: ", found["fails"], "     "))
+        if found["reason"]:
+            lines.append(filled("     Dismissed: ", found["reason"], "     "))
+    if not findings:
+        lines += ["", "Findings: none"]
+    text = "\n".join(lines)
+    # The fence is longer than any run of backticks inside it, so no text of a model's can close it.
+    fence = "`" * max(3, 1 + max(map(len, BACKTICKS.findall(text)), default=0))
+    # 200 is for the fence's tag, the lines between the parts and the line that says a report is cut.
+    room = COMMENT_MAX - len(head) - 2 * len(fence) - 200
+    if room < 0:
+        return withheld("it does not fit in one comment")
+    if len(text) > room:
+        kept = text[:room].rpartition("\n")[0]
+        short = len(text) - len(kept)
+        text = f"{kept}\n\n(the report is cut here, {short:,} characters short: the review log holds the whole of it)"
+    return f"{head}{fence}text\n{text}\n{fence}\n", None
+
+
+def posted() -> set[tuple[int, str, str]]:
+    """The pull request, review and vendor of each comment this clone has posted."""
+    path = log_path().with_name(POSTED)
+    if not path.is_file():
+        return set()
+    found = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+            found.add((row["pr"], row["review"], row["vendor"]))
+        except (ValueError, KeyError, TypeError):
+            continue  # a line cut short by a crash: at worst its comment is posted a second time
+    return found
+
+
+def post_review(number: int, sha: str, report: Report) -> None:
+    """Post the review of the pushed tree on pull request `number`: a comment per reviewer, each once.
+
+    Never raises: the stamp is the gate and the comment is the record, so the merge does not wait on one.
+    """
+    try:
+        # Whether a review is owed is measured from origin's main as it is now, as the check at the push
+        # measures it: an older main could show a push under docs/ alone as one that a stamp here covers.
+        said = refusal("fetch", "-q", "--no-write-fetch-head", "origin", "main")
+        if said:
+            report.failed(f"#{number} gets no review comment: {MAIN} could not be fetched to measure from: {said}")
+            return
+        found = review_of(sha)
+        if isinstance(found, str):
+            report.left(f"#{number} gets no review comment: {found}")
+            return
+        stamp, state = found
+        already = posted()
+        there = [vendor for vendor in state["reviewers"] if (number, state["id"], vendor) in already]
+        if there:
+            report.left(f"#{number} already has the review by {' and '.join(there)}, so it was not posted again")
+        for vendor in state["reviewers"]:
+            if vendor in there:
+                continue
+            body, fault = comment_for(vendor, stamp, state)
+            done = issue.gh("pr", "comment", str(number), "--body-file", "-", body=body)
+            if done.returncode != 0:
+                said = done.stderr.strip() or f"exit {done.returncode}"
+                report.failed(f"#{number}: the review by {vendor} was not posted, and the merge goes on: gh: {said}")
+                continue
+            if fault:
+                report.left(f"posted the review by {vendor} on #{number} without its text: {fault}")
+            else:
+                report.did(f"posted the review by {vendor} on #{number}")
+            note = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "pr": number, "review": state["id"], "vendor": vendor}
+            try:
+                with log_path().with_name(POSTED).open("a", encoding="utf-8") as held:
+                    held.write(json.dumps(note) + "\n")
+            except OSError as error:
+                report.failed(f"that it is posted could not be noted, so another push posts it again: {error}")
+    except Exception as error:  # noqa: BLE001 - see the docstring
+        why = f"{type(error).__name__}: {error}"
+        report.failed(f"#{number}: the review was not posted in full, and the merge goes on ({why})")
 
 
 # --- a push went through
@@ -340,13 +522,20 @@ def pushed(branch: str, sha: str, report: Report) -> bool:
     current = next((pr for pr in found if pr["state"] == "OPEN"), None)
     if current is not None:
         report.left(f"{branch}: #{current['number']} is already open, so no second one was opened\n   {current['url']}")
-        return merge(current["number"], branch, sha, report)
-    fault = issue.not_open(number)  # `Closes #NN` is written only for an open issue
-    if fault:
-        report.left(f"{branch}: {fault}, so no pull request was opened")
-        return False
-    opened = open_pull_request(branch, number, sha, report)
-    return opened is not None and merge(opened, branch, sha, report)
+        opened = current["number"]
+    else:
+        fault = issue.not_open(number)  # `Closes #NN` is written only for an open issue
+        if fault:
+            report.left(f"{branch}: {fault}, so no pull request was opened")
+            return False
+        opened = open_pull_request(branch, number, sha, report)
+        if opened is None:
+            return False
+    # GitHub holding another commit for an open pull request means a later push: merge() says so, and the
+    # review of this commit is not put beside that one.
+    if current is None or current["headRefOid"] == sha:
+        post_review(opened, sha, report)
+    return merge(opened, branch, sha, report)
 
 
 # --- clearing what has landed

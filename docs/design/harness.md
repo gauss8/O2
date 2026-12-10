@@ -510,15 +510,16 @@ in-person checks sit once they resume is not decided.
   `tools/review.py` does for a reviewer. A worker's sandbox may have no network, and fetched text then
   passes the author rule in the script, before a model sees it.
 - A commit and a push stay on Tyler's word. A push is then his word for the rest (Tyler, 2026-12-07):
-  `tools/land.py` opens the branch's pull request and merges it, and no session does either by hand. It
-  never pushes, never deletes a branch on GitHub, and reads no issue or pull request text.
+  `tools/land.py` opens the branch's pull request, posts the review on it and merges it, and no session
+  does any of the three by hand. It never pushes, never deletes a branch on GitHub, and reads no issue or
+  pull request text.
 - Nobody closes an issue by hand to tidy; closing as not planned is Tyler's.
 
 **The landing gate** (Tyler, 2026-12-09)
 
-Built: the bug review and the stamp, both by `tools/review.py`, whose docstring has each step; and the
-`review-stamp` check, which reads the stamp at a push. A plan: the reports on the pull request (issue #18)
-and the `house-reviewer` (issue #19).
+Built: the bug review and the stamp, both by `tools/review.py`, whose docstring has each step; the
+`review-stamp` check, which reads the stamp at a push; and the comments on the pull request, by
+`tools/land.py`. A plan: the `house-reviewer` (issue #19).
 
 - **When.** After `verify` has passed on the tree and before Tyler is asked for the commit. It reads the
   working tree, so what is reviewed is what would be committed. A tree `verify` has not passed is refused
@@ -569,8 +570,23 @@ and the `house-reviewer` (issue #19).
   the key does, so the tree's key is the key of `main`'s.
 - **What it does not hold.** The stamp is a file in the git directory, local as `verify`'s record is:
   nothing on GitHub checks it, and `--no-verify` passes it as it passes every hook. That flag is Tyler's.
-- **The record.** `tools/land.py` will post each report on the pull request. Each finding and its outcome
-  is logged under the reviewer's vendor and model, for the scoreboard of build-order step 6.
+- **The record.** Each finding and its outcome is logged under the reviewer's vendor and model, for the
+  scoreboard of build-order step 6. And the review sits beside the change: once the pull request is open
+  and before the merge, `tools/land.py` posts a comment for each reviewer, with its vendor and model, each
+  reading and what it left unread, and each finding with what became of it and why it was dismissed. A
+  waived reviewer's comment says it was waived. The script reads all of it from the stamp for the pushed
+  tree and the review behind that stamp, in the checkout that pushed.
+- **What a comment may hold.** A report is a model's text on a public page, so it is held to the three
+  faults the `pr-writer`'s text is: a word that closes an issue, the shape of a secret, a path into a
+  user's folder. A report with one is not posted; the comment in its place gives the reviewer and the
+  counts and says the text was withheld (Tyler, 2026-12-09). A reviewer's words and the lead's reasons go
+  inside a fenced block, where an `@name` notifies nobody and an issue number links nothing.
+- **A comment is the record, never the gate.** A comment GitHub refuses is a `!!` line of the push
+  agent's report and the merge goes on (Tyler, 2026-12-09): the stamp is what held the push. A review is
+  posted on a pull request once, however often its branch is pushed, from a note of what was posted kept
+  beside the push agent's log; a posted comment is never changed. Nothing is posted for a push under
+  `docs/` alone, when the checkout holds no stamp for the pushed tree or no longer holds the review, or
+  on an open pull request for which GitHub holds a later commit than the one pushed.
 
 **One pull request per issue, merged by squash** (Tyler, 2026-12-06)
 
@@ -593,7 +609,8 @@ and the `house-reviewer` (issue #19).
   every ref change, and a remote-tracking ref changes only once the remote has taken the push. For any
   other ref the hook leaves at its first line; that costs about 0.17 s a commit on Tyler's PC.
 - **A push that went through**, `origin/NN-short-name` now at the local branch's tip, gets a pull request
-  if the branch has none open, and that pull request is merged by squash at exactly the pushed commit.
+  if the branch has none open, then the review's comments, as "The landing gate" above has them, and that
+  pull request is merged by squash at exactly the pushed commit.
 - **It merges only what `verify` passed.** The commit must be the one `verify` last recorded in this
   checkout, and the branch must hold `origin/main`'s head. Otherwise the pull request stays open and the
   report says why.
@@ -677,8 +694,8 @@ two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in 
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names two tiers, small
 for Claude alone and large for all three; and three briefs, `issue-drafter`, `pr-writer` and
 `bug-reviewer`, are written with no generated form yet.
-Of step 5, the `bug-reviewer` brief, `tools/review.py` and the `review-stamp` check are built. The rest of
-its gate is issue #15, with a sub-issue for each part.
+Of step 5, the `bug-reviewer` brief, `tools/review.py`, the `review-stamp` check and the review's comments
+on the pull request are built. The rest of its gate is issue #15, with a sub-issue for each part.
 Filing the rest as parent issues is issue #7.
 
 ## Crates this layout assumes
@@ -721,6 +738,13 @@ From the stack study, and accepted by Tyler:
   second and the refusal of a third were tried with ChatGPT and Gemini as the reviewers.
 - The push agent against GitHub. Each case was tried in a scratch clone with a stand-in for `gh`; its
   first real run is the first push made after it landed.
+- The review's comments against GitHub, and with a review that `tools/review.py` ran. Each case was tried
+  in a scratch clone with a stand-in for `gh` and a review written by hand, its stamp by
+  `review.stamp()`: two reviewers, a waived one, each of the three faults, a report too long for one
+  comment, a push under `docs/` alone, no stamp, a stamp whose review is gone, a comment refused, a
+  pull request at another commit, an origin that cannot be fetched from, and the same push twice. One went through git's own hooks and the real `verify`. How GitHub draws the
+  comment, and its limit on a comment's length, were not seen. Its first real run is the push that lands
+  it.
 - The two checks at a push, on a push to GitHub. Each was tripped in a scratch clone whose origin was a
   bare repository on this PC, with the issue numbers looked up on GitHub itself. `gh` not installed was
   not tried.
