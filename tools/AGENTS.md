@@ -9,13 +9,13 @@ A tool's docstring is its manual; read that before running it a new way. Run eve
   exception or an allow list.
 - `pins.py` — verify's first step. `pins.toml` holds each tool's version and install line;
   `rust-toolchain.toml` holds Rust's. A pin moves only on Tyler's word.
-- `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule id, what
-  enforces it and the rule.
+- `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule and what
+  enforces it.
 - `review.py` — after verify passes, before asking for the commit: both other vendors review the change. A
   finding is fixed, or dismissed with a reason.
-- `hooks/` — git's hooks, wired by `git config core.hooksPath tools/hooks`. `commit-msg` checks the
-  subject; `pre-push` refuses a dirty tree, runs `check --push`, then verify. `reference-transaction` starts
-  `land.py`. Never pass `--no-verify`: that is Tyler's.
+- `hooks/` — wired by `git config core.hooksPath tools/hooks`. `commit-msg` checks the subject;
+  `pre-push` refuses a dirty tree, runs `check --push`, which wants the review stamp, then verify.
+  `reference-transaction` starts `land.py`. Never pass `--no-verify`: that is Tyler's.
 - `land.py` — after a push: opens the branch's pull request, merges it, clears what landed. By hand only
   `--clear` and `--last`.
 

@@ -105,9 +105,11 @@ A slower tier, run on request and never from the push hook: synchronisation and 
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
 
 Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`) and, on an issue's branch, its
-number; `pre-push` refuses a push to `main` and a dirty tree, runs the two checks that need the network
-(`tools/check --push`, under "Git checks" below), checks the review stamp, then runs `verify`, whose
-`secret` check reads every commit the push can send;
+number; `pre-push` refuses a push to `main` and a dirty tree, runs the checks `verify` cannot
+(`tools/check --push`: the two under "Git checks" below, which need the network, and `review-stamp`, under
+"The landing gate"), then runs `verify`, whose `secret` check reads every commit the push can send, and
+refuses the push if `HEAD` moved while it was checked. A push to a tag passes unchecked, and a tag pushed
+to a branch is a branch push;
 `reference-transaction` starts `tools/land.py` once a push has gone through or a fetch has moved
 `origin/main`, as "The push agent" below has it.
 
@@ -514,9 +516,9 @@ in-person checks sit once they resume is not decided.
 
 **The landing gate** (Tyler, 2026-12-09)
 
-Built: the bug review and the stamp, both by `tools/review.py`, whose docstring has each step. A plan:
-`pre-push` reading the stamp (issue #17), the reports on the pull request (issue #18) and the
-`house-reviewer` (issue #19).
+Built: the bug review and the stamp, both by `tools/review.py`, whose docstring has each step; and the
+`review-stamp` check, which reads the stamp at a push. A plan: the reports on the pull request (issue #18)
+and the `house-reviewer` (issue #19).
 
 - **When.** After `verify` has passed on the tree and before Tyler is asked for the commit. It reads the
   working tree, so what is reviewed is what would be committed. A tree `verify` has not passed is refused
@@ -550,10 +552,23 @@ Built: the bug review and the stamp, both by `tools/review.py`, whose docstring 
 - **The stamp.** The script writes it beside `verify`'s record once every reviewer owed has reported and
   every finding is fixed or dismissed. It names the tree, the reviewers and each reading. Its key is the
   hash of the tree with `docs/` left out, so an edit under `docs/` leaves it standing and any other edit
-  makes it stale. `pre-push` will refuse a push with no stamp for its tree, so the push agent merges only
-  what was reviewed.
+  makes it stale.
+- **What holds a push to it.** The `review-stamp` check in `tools/check/reviewed.py`, which `pre-push`
+  runs through `python tools/check --push`: a push whose tree has no stamp, or a stamp for another tree,
+  is refused, so the push agent merges only what was reviewed. It runs at a push alone, as the two git
+  checks there do, though it needs no network: the review comes after `verify`, so `verify` always runs
+  on a tree with no stamp yet. It reads the commit git gave the hook, which the hook names in
+  `O2_PUSHED`, and not whatever is checked out when it runs. It measures the change from the commit
+  origin's `main` is at, which on a branch that holds it is where `tools/review.py` measures from. A
+  branch that does not hold it gets no hit from this check: `main-held` refuses that push in the same
+  run. With no `main` at origin the whole tree is the change. Whether a stamp stands for a tree
+  is decided in one place, `review.standing()`, which the check, `tools/doctor.py` and
+  `review.py --status` all ask. A record without its review, its time and a reviewer or a waiver is no
+  stamp.
 - **What needs none.** A push that changes only files under `docs/`: the diff leaves that folder out, as
-  the key does.
+  the key does, so the tree's key is the key of `main`'s.
+- **What it does not hold.** The stamp is a file in the git directory, local as `verify`'s record is:
+  nothing on GitHub checks it, and `--no-verify` passes it as it passes every hook. That flag is Tyler's.
 - **The record.** `tools/land.py` will post each report on the pull request. Each finding and its outcome
   is logged under the reviewer's vendor and model, for the scoreboard of build-order step 6.
 
@@ -619,7 +634,8 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
   holds for every branch, whatever its name.
 - The two at a push need the network, which `verify` never does. They are marked `at_push` in the
   registry, `pre-push` runs them through `python tools/check --push` before `verify`, and a plain run
-  of `tools/check` leaves them out.
+  of `tools/check` leaves them out. `review-stamp` carries the same mark for another reason: "The
+  landing gate" above has it.
 - They ask origin where `main` is with `git ls-remote`. The remote-tracking ref is as old as the last
   fetch, and a fetch from inside the hook would move it and start the push agent in the middle of a
   push. Nothing is fetched and no ref moves.
@@ -661,8 +677,8 @@ two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in 
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names two tiers, small
 for Claude alone and large for all three; and three briefs, `issue-drafter`, `pr-writer` and
 `bug-reviewer`, are written with no generated form yet.
-Of step 5, the `bug-reviewer` brief and `tools/review.py` are built. The rest of its gate is issue #15,
-with a sub-issue for each part.
+Of step 5, the `bug-reviewer` brief, `tools/review.py` and the `review-stamp` check are built. The rest of
+its gate is issue #15, with a sub-issue for each part.
 Filing the rest as parent issues is issue #7.
 
 ## Crates this layout assumes
@@ -708,3 +724,11 @@ From the stack study, and accepted by Tyler:
 - The two checks at a push, on a push to GitHub. Each was tripped in a scratch clone whose origin was a
   bare repository on this PC, with the issue numbers looked up on GitHub itself. `gh` not installed was
   not tried.
+- `review-stamp`, on a push to GitHub and against a stamp that `tools/review.py` wrote. Each case was
+  tried in a scratch clone whose origin was a bare repository on this PC, with a stamp written by hand
+  standing in for the two reviewers: no stamp, a record with the tree's key and nothing else, a stamp for
+  another tree, a stamp for the tree, a tag at an unstamped commit pushed to a branch, a change under
+  `docs/` alone, one under `docs/` and outside it, and one under `docs/` alone on a branch that does not
+  hold `main`. `HEAD` moving during the hook was tried on the hook run by hand, with a stand-in for
+  `verify` that moved it; the check was run by hand with `O2_PUSHED` naming a commit other than `HEAD`,
+  and against an origin with no `main`. Its first real run is the push that lands it.
