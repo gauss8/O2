@@ -1,10 +1,12 @@
 #!/bin/sh
-# pre-push: a branch push carries only a tree verify has passed, and main is never the branch pushed.
-# GitHub's ruleset on main is what holds that; this says so before the network does.
-# verify checks the working tree, so the push must be of HEAD and the tree must be clean; a tag push or a
-# branch delete carries no new tree and passes.
-# Before verify come the checks that need the network, which verify never does (tools/check --push): the
-# branch holds origin's main, and every issue number in a subject is an open issue.
+# pre-push: a branch push carries only a tree that verify has passed and that has its review stamp, and main
+# is never the branch pushed. GitHub's ruleset on main is what holds the last; this says so before the
+# network does.
+# verify checks the working tree, so the push must be of HEAD and the tree must be clean; a push to a tag or
+# a branch delete carries no new tree and passes. A tag pushed to a branch is a branch push.
+# Before verify come the checks verify cannot run (tools/check --push). Two need the network: the branch
+# holds origin's main, and every issue number in a subject is an open issue. One needs the review, which
+# comes after verify: the tree carries its stamp from tools/review.py, unless the push changes only docs/.
 zero=0000000000000000000000000000000000000000
 head=$(git rev-parse HEAD)
 branch=0
@@ -13,7 +15,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         echo "pre-push: main is never pushed to or deleted; it changes only when a pull request is merged." >&2
         exit 1
     fi
-    case "$local_ref" in refs/tags/*) continue ;; esac
+    case "$remote_ref" in refs/tags/*) continue ;; esac
     [ "$local_sha" = "$zero" ] && continue
     if [ "$local_sha" != "$head" ]; then
         echo "pre-push: $local_ref is not the commit checked out; verify can only check what is checked out." >&2
@@ -28,5 +30,12 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 # Each run's record in the gate log names this hook as what started it.
 export O2_SOURCE=pre-push
+# The stamp check reads this commit, whatever is checked out by the time it runs.
+export O2_PUSHED="$head"
 python tools/check --push || exit 1
-exec python tools/verify.py
+python tools/verify.py || exit $?
+# Both read what is checked out, and git pushes the commit it chose before this hook ran.
+if [ "$(git rev-parse HEAD)" != "$head" ]; then
+    echo "pre-push: HEAD moved while the push was checked, so what was checked is not what git would push." >&2
+    exit 1
+fi

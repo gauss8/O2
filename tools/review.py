@@ -9,7 +9,7 @@ Usage, from the repo root:
         --timeout SECONDS                     how long one reviewer may take
     python tools/review.py --fixed N [N ...]  record that findings were fixed
     python tools/review.py --dismiss N WHY    record that a finding is dismissed, with the lead's reason
-    python tools/review.py --status           print the review, and whether the stamp is for this tree
+    python tools/review.py --status           print the review, and how the stamp stands for this tree
 
 Run it after verify has passed and before Tyler is asked for the commit. It reads the working tree, so what is
 reviewed is what would be committed. A reviewer reports and the lead acts: this script gives no verdict on
@@ -34,6 +34,8 @@ fixed. Never the author's account of the change, so never a reason for a dismiss
 The diff runs from where the branch left origin/main to the working tree, with docs/ left out: a change
 under docs/ is not reviewed. The stamp is keyed the same way, by the hash of the tree without docs/, so a
 decisions entry written after the review leaves the stamp standing and any other edit makes it stale.
+A push is refused without it: the pre-push hook runs the `review-stamp` check (tools/check/reviewed.py),
+which reads the stamp through standing() here.
 
 What is refused, each with a line that says why:
     a tree verify has not passed: no run is spent on one, and no stamp is written for one
@@ -61,8 +63,8 @@ Where things are kept, none of it committed:
                            outcome under the reviewer's vendor and model, and each waiver
     each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round
 
-Exit codes: 0 the stamp is written, or is for this tree, or an outcome was recorded; 1 the review is still
-open, or something was refused; 2 usage.
+Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, or an outcome was recorded;
+1 the review is still open, or something was refused; 2 usage.
 """
 
 from __future__ import annotations
@@ -99,6 +101,8 @@ LOG = "o2-review-{month}.jsonl"
 DIFFS = "local/review"
 # The top-level folder a review leaves out, and so the stamp's key does too.
 UNREVIEWED = "docs"
+# What standing() answers.
+UNOWED, STAMPED, STALE, UNSTAMPED = "unowed", "stamped", "stale", "unstamped"
 # A reviewer reads the whole diff and the files around it, on its vendor's large model.
 TIMEOUT = 1800
 # How often one reviewer reads one change: the whole of it, then the fixes.
@@ -145,6 +149,31 @@ def load(name: str = STATE) -> dict | None:
     """The open review, or with STAMP the stamp; None if there is none."""
     path = kept(name)
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def standing(key: str, base: str) -> tuple[str, dict | None]:
+    """How the stamp stands for the tree whose key is `key`, and the stamp when there is one to read.
+
+    `base` is the key of the tree the change is measured from: where the branch left main. The answer is
+    UNOWED when the two keys are one, so nothing outside docs/ changed; STAMPED when the stamp is for
+    `key`; STALE when it is for another tree; UNSTAMPED when no stamp is here. `base` is empty when the
+    change can be measured from nowhere, and a review is then owed. tools/check/reviewed.py and
+    tools/doctor.py ask this too, so a push, the report and --status give one answer.
+
+    A record that lacks what stamp() always writes is no stamp: its tree, its review, the time, and who
+    read the change or was waived.
+    """
+    if key == base:
+        return UNOWED, None
+    try:
+        held = load(STAMP)
+    except ValueError:
+        held = None  # not JSON, so nothing here wrote it
+    if not isinstance(held, dict) or not all(held.get(name) for name in ("key", "at", "review")):
+        return UNSTAMPED, None
+    if not held.get("reviewers") and not held.get("waived"):
+        return UNSTAMPED, None
+    return (STAMPED if held["key"] == key else STALE), held
 
 
 def write(name: str, text: str) -> None:
@@ -540,8 +569,8 @@ def step(args: argparse.Namespace) -> int:
         print(f"review: nothing outside {UNREVIEWED}/ differs from where the branch left {MAIN}: no review is owed")
         return 0
     if state is None or state["stamped"]:
-        held = load(STAMP)
-        if held and held["key"] == key:
+        how, held = standing(key, base)
+        if how == STAMPED:
             print(f"review: this tree has its stamp, from review {held['review']}")
             return 0
         started = begin(args, base)
@@ -673,18 +702,23 @@ def close(args: argparse.Namespace) -> int:
 
 
 def status() -> int:
-    """Print the review and whether the stamp is for this tree: 0 if it is."""
-    state, held = load(), load(STAMP)
+    """Print the review and how the stamp stands for this tree: 0 if a push would not want for a review."""
+    state = load()
     key = key_of(verify.working_tree())
     if state:
         show(state)
     else:
         print("no review has been run here")
-    if held and held["key"] == key:
+    # With nowhere to measure the change from, left_main() has said so, and the stamp is still told.
+    how, held = standing(key, left_main() or "")
+    if how == UNOWED:
+        print(f"nothing outside {UNREVIEWED}/ differs from where the branch left {MAIN}: no review is owed")
+        return 0
+    if how == STAMPED:
         print(f"the stamp is for this tree: {key[:12]}, review {held['review']}")
         return 0
-    if held:
-        print(f"the stamp is stale: it is for tree {held['key'][:12]}, and this tree is {key[:12]}")
+    if how == STALE:
+        print(f"the stamp is stale: it is for tree {str(held['key'])[:12]}, and this tree is {key[:12]}")
     else:
         print("this tree has no stamp")
     return 1

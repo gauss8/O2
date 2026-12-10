@@ -16,9 +16,11 @@ What it looks at:
     branches   local branches and worktrees that origin/main already holds, or whose upstream is gone
     tools      every pinned tool (tools/pins.py); with the network, that gh is signed in; each vendor's CLI
     verify     whether the tree as it stands is the one verify last passed
+    review     whether the tree as it stands is the one the review last stamped, or needs no review
 
 doctor reports and removes nothing: a branch or worktree it calls clutter is Tyler's to delete. Apart from
-the fetch it changes nothing. It is a report, not a gate: verify decides whether a tree is fit to push.
+the fetch it changes nothing. It is a report, not a gate: verify and the review stamp decide whether a tree
+is fit to push.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import dispatch  # noqa: E402
 import pins  # noqa: E402
+import review  # noqa: E402
 import verify  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +56,11 @@ def git(*args: str, cwd: Path = ROOT) -> str | None:
 
 def plural(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def minute(stamp: str) -> str:
+    """A recorded time to the minute, as a line prints it."""
+    return str(stamp)[:16].replace("T", " ")
 
 
 def holds(ancestor: str, descendant: str) -> bool:
@@ -216,9 +224,36 @@ def verified() -> Iterable[Line]:
     if record is None:
         yield LEAD, "verify has not passed in this checkout: run `python tools/verify.py`"
     elif record[0] == tree:
-        yield FACT, f"this tree passed verify at {record[2][:16].replace('T', ' ')}"
+        yield FACT, f"this tree passed verify at {minute(record[2])}"
     else:
-        yield LEAD, f"the tree has changed since verify last passed, at {record[2][:16].replace('T', ' ')}"
+        yield LEAD, f"the tree has changed since verify last passed, at {minute(record[2])}"
+
+
+def reviewed() -> Iterable[Line]:
+    fork = git("merge-base", MAIN, "HEAD")
+    try:
+        # With no fork to measure from, the stamp is still told: a tree that has its stamp needs no more.
+        how, held = review.standing(review.key_of(verify.working_tree()), review.key_of(fork) if fork else "")
+    except (OSError, subprocess.CalledProcessError) as error:
+        yield LEAD, f"could not tell whether this tree has its review stamp ({error})"
+        return
+    outside = f"outside {review.UNREVIEWED}/"
+    if fork is None and how != review.STAMPED:
+        has = "has no review stamp" if how == review.UNSTAMPED else "has a stamp for another tree"
+        yield LEAD, (
+            f"could not tell whether this tree needs a review: where HEAD left {MAIN} is not known here. It {has}"
+        )
+    elif how == review.UNOWED:
+        yield FACT, f"nothing {outside} differs from where this branch left {MAIN}: a push needs no review"
+    elif how == review.STAMPED:
+        yield FACT, f"this tree has its review stamp, written at {minute(held['at'])}"
+    elif how == review.STALE:
+        yield LEAD, (
+            f"the tree has changed {outside} since it was stamped, at {minute(held['at'])}: a push needs "
+            "`python tools/review.py`"
+        )
+    else:
+        yield LEAD, "this tree has no review stamp, and a push needs one: `python tools/review.py`, after verify"
 
 
 def main(argv: list[str]) -> int:
@@ -236,6 +271,7 @@ def main(argv: list[str]) -> int:
         ("branches", branches()),
         ("tools", tools(network)),
         ("verify", verified()),
+        ("review", reviewed()),
     ]
     marks = {ACT: 0, LEAD: 0, FACT: 0}
     for name, lines in sections:

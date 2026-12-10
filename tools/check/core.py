@@ -6,8 +6,9 @@ A check is a function registered under the rule id it enforces. It returns Hits 
 A rule is stated once, where it is enforced: `@check(id, rule=...)` takes the sentence that states the rule,
 and Python refuses a check written without one. A hit prints that sentence, so no prose file repeats it.
 
-A check that needs the network is registered with `at_push=True`. verify never needs the network, so it
-never runs one: the pre-push hook does, through `python tools/check --push`.
+A check that verify cannot run is registered with `at_push=True`: one that needs the network, which verify
+never does, or one that reads the review stamp, which is written after verify has passed. The pre-push hook
+runs them, through `python tools/check --push`.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ AT_PUSH: set[str] = set()
 def check(rule_id: str, *, rule: str, at_push: bool = False) -> Callable[[Check], Check]:
     """Register a function as the enforcer of a rule id. `rule` is the sentence that states the rule.
 
-    `at_push` marks a check that needs the network: it runs at a push and not in verify.
+    `at_push` marks a check that verify cannot run, as the module's docstring has it: it runs at a push alone.
     """
     if rule_id in OWNERS or rule_id in EXTERNAL:
         raise ValueError(f"rule id {rule_id!r} already has an enforcer")
