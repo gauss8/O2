@@ -180,6 +180,8 @@ Agreed by Tyler on 2026-12-06. The evidence for each is in
 | A release too new to trust | `.cargo/config.toml`, a seven-day publish age |
 
 **Next: gates that need no engine code.** Each is a new rule id, and each check carries its own rule line.
+The gates still to build are under parent issue #43, which stays open until they are in place (Tyler,
+2026-12-12).
 
 | Base | Held by |
 |---|---|
@@ -523,12 +525,18 @@ in-person checks sit once they resume is not decided.
   as the checks that will show it; out of scope. A model fills the same slots Tyler does. There is no
   by-hand slot while his in-person checks are paused; it returns with the ruling on issue #6.
 - Order and grouping are GitHub's own relations and never text in a body: *blocked by* for order, a
-  *sub-issue* for one part of a larger piece. Each build-order step below is a parent issue.
+  *sub-issue* for one part of a larger piece. Each unfinished build-order step below is a parent issue;
+  step 0 has none. A piece of a step that is not yet an issue is a *Done when* box in its step's parent,
+  and is filed as a sub-issue of that parent when the step is designed (Tyler, 2026-12-12).
 - Labels are few, and each exists because a query needs it: `needs-dev` for an issue that waits on a
-  ruling, and `harness` or `engine` for which of the repository's two halves it belongs to. A label names a
-  role, never a person.
+  ruling, and `harness` or `engine` for which of the repository's two halves it belongs to. A step's parent
+  is `harness`; each piece of step 4 that writes under `crates/` is `engine` when it is filed, so that a
+  builder worker builds it (Tyler, 2026-12-12). A label names a role, never a person.
 - The ready view is a search, `gh issue list --author @me --search "-is:blocked -label:needs-dev"`, and
-  `python tools/issue.py --ready` runs it.
+  `python tools/issue.py --ready` runs it. The search uses no sub-issue filter, so a parent issue that
+  nothing blocks is listed beside the work that can start. GitHub's `has:parent-issue`, `no:parent-issue`,
+  `has:sub-issue` and `no:sub-issue` filters were tried on gh 2.106.0, and each filters on the relation
+  its name gives.
 - Filing is `tools/issue.py`, and nothing else files. Three other tools call `gh`: `tools/land.py`, for
   pull requests; the `issue-open` check, which reads whether a number is an open issue; and
   `tools/review.py`, which reads an issue for its reviewers. The last two write nothing, and all three ask
@@ -536,6 +544,8 @@ in-person checks sit once they resume is not decided.
   the template's slots, checks it whole and files it with its labels and relations. The template owns
   the slots and the script reads them from it. `gh issue create --template` cannot do this: without a
   prompt, gh 2.106.0 refuses the flag when no body is given and refuses it beside one.
+- A relation on an issue that already exists is set by the lead with `gh issue edit` (`--add-sub-issue`,
+  `--add-blocked-by`). `tools/issue.py` sets relations only on the issue it files.
 - The `file-issue` skill holds what the script cannot check: whether a thing earns an issue, and what each
   slot says. The `issue-drafter` brief, small tier, turns a finding into a draft; the lead reads it and
   files it.
@@ -739,16 +749,20 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
 0. **Machine.** `git init`; Rust through rustup, pinned; the Vulkan SDK; ast-grep, cargo-nextest,
    cargo-deny, ruff.
 1. **The floor.** Workspace with one crate, lints, `verify.py` through step 5 and step 11, the git hooks,
-   `doctor.py`, the instruction-file checks, `tools/AGENTS.md`.
+   `doctor.py`, the instruction-file checks, `tools/AGENTS.md`. Parent issue #43.
 2. **Backlog and docs.** The issue template, the labels, the filing skill, the two issue checks, and the
-   first issues — the rest of this list, filed as parent issues.
+   first issues — the rest of this list, filed as parent issues. Parent issue #44.
 3. **Three CLIs.** `generate.py`, `models.toml` (tiers and vendor routing), the first skills and briefs, the
    hook adapter, `dispatch.py`, and a smoke test that each CLI loads `AGENTS.md` when run headless.
+   Parent issue #45.
 4. **The GPU floor.** The `gpu` crate, the Slang build, the layout step, the GPU test fixture, and one
    compute kernel with its CPU reference, carried through every `verify` step.
+   Parent issue #46, blocked by #45.
 5. **The workflow.** The landing gate with cross-vendor review, the reviewer briefs, the stamp.
+   Parent issue #47.
 6. **Measurement.** The gate log's tally, the run audit, and the per-`(vendor, task_kind)` scoreboard that
    gates vendor specialisation.
+   Parent issue #48, blocked by #45, with no sub-issue yet.
 
 The engine's own work — the solver family first — starts after step 4.
 
@@ -757,14 +771,23 @@ Step 5's gate is built ahead of the rest of step 3 (Tyler, 2026-12-09). Its revi
 `verify` before it. The reviewer briefs are read from `harness/agents/` by the script that runs them, as
 `tools/land.py` reads the `pr-writer`'s, until step 3's generator gives them their per-CLI forms.
 
-Steps 0 and 1 are built. Of step 2, the template, the labels, the filing skill and its script, and the
-two issue checks are built. Of step 3, `dispatch.py` and `models.toml` exist in their smallest
+Step 0 is built. Step 1 is built as its list above names it, except the gates under "Next" in "The audit
+toolset", which are what is left of it; its parent issue, #43, stays open until they are in place (Tyler,
+2026-12-12). Of step 2, the template, the labels, the filing skill and its script, and the two issue
+checks are built. Step 2 stays open under #44 until the work of "Rules and rulings" is done (the pass over
+the root file, the register and the open questions), with the design principles' research (#3) and how an
+in-person check is recorded (#6) (Tyler, 2026-12-12).
+Of step 3, `dispatch.py` and `models.toml` exist in their smallest
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
 for Claude alone and medium and large for all three; and five briefs, `issue-drafter`, `pr-writer`,
 `bug-reviewer`, `house-reviewer` and `doc-keeper`, are written with no generated form yet.
 Step 5's gate is built: both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's
-comments on the pull request.
-Filing the rest as parent issues is issue #7.
+comments on the pull request, built under #15 as "The landing gate" above has them. Step 5 is not finished
+until #20 and #38 close; both are sub-issues of #47 (Tyler, 2026-12-12).
+
+Each unfinished step's parent issue is numbered in the list above. The order between steps is GitHub's
+blocked-by relation: #45 blocks #46 and #48, and no other step blocks another. #23 is blocked by #45. #22 is
+blocked by #46 and #6, and has no parent; #1 has no parent.
 
 ## Crates this repository layout assumes
 
@@ -782,8 +805,6 @@ From the stack study, and accepted by Tyler:
 - Whether ast-grep parses Slang, and whether `cargo shear`, `cargo careful`, `loom` and `shuttle` run on
   Windows; none was installed or run.
 - Whether Codex and the Antigravity CLI can run `gh` inside their sandboxes at all.
-- GitHub's search filters for sub-issues. `is:blocked` was tried and filters; a filter on having a parent
-  was not confirmed.
 - Whether a review can be more than a comment. Every CLI's `gh` runs as the account that opens the pull
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
 - Whether native subagents and headless runs of Codex and Antigravity load `AGENTS.md` (step 3's smoke
