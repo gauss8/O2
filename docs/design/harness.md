@@ -347,7 +347,8 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   - It writes nothing into a root or folder `AGENTS.md`. A research file's row for the root index is
     returned in its report for Tyler's word (Tyler, 2026-12-10).
   - No instruction file tells a lead to hand the docs over (Tyler, 2026-12-10). What tells a session is the
-    `keep-docs` skill's description, which every session sees. The steps of issue #20 will name the hand-over.
+    `keep-docs` skill's description, which every session sees. Step 7 of the `work-issue` skill names the
+    hand-over.
   - Two checks in `tools/check/docs.py`, both run by `verify`. `decisions-append`: a file under
     `docs/decisions/` must still open with the bytes `main` holds of it. What `main` holds is read as stored;
     the working copy is read as a commit would store it, so a CRLF counts as an LF. A changed line, a final
@@ -514,7 +515,8 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 Tyler, 2026-12-06: GitHub issues on the O2 repository are the work to be done. ElyteLab's file for each
 piece of work and the script that lists them do not carry over. Its sequence does: file the issue, trace
 and design, a design review before a build, the build in a worktree, the landing gate, a commit and a push
-only on Tyler's word. The push agent then opens the pull request, merges it and clears the branch. Where Tyler's
+only on Tyler's word. The push agent then opens the pull request, merges it and clears the branch. The
+`work-issue` skill holds the lead's steps for one issue, each with the tool that holds it. Where Tyler's
 in-person checks sit once they resume is not decided.
 
 **What an issue is**
@@ -782,8 +784,9 @@ form, for the `council` skill, the push agent and the landing gate; `models.toml
 for Claude alone and medium and large for all three; and five briefs, `issue-drafter`, `pr-writer`,
 `bug-reviewer`, `house-reviewer` and `doc-keeper`, are written with no generated form yet.
 Step 5's gate is built: both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's
-comments on the pull request, built under #15 as "The landing gate" above has them. Step 5 is not finished
-until #20 and #38 close; both are sub-issues of #47 (Tyler, 2026-12-12).
+comments on the pull request, built under #15 as "The landing gate" above has them. The lead's steps are
+built as the `work-issue` skill, under #20. Step 5 is not finished until #38 closes; #20 and #38 are
+sub-issues of #47 (Tyler, 2026-12-12).
 
 Each unfinished step's parent issue is numbered in the list above. The order between steps is GitHub's
 blocked-by relation: #45 blocks #46 and #48, and no other step blocks another. #23 is blocked by #45. #22 is
@@ -892,3 +895,6 @@ From the stack study, and accepted by Tyler:
   changed). The first run showed two faults in the rulebook's wording of an entry; the entry that stands is
   the second's. A third run, also on a hand-over of issue #24, brought design lines into step after a review,
   with no ruling in it; the lead staged the build first.
+- The `work-issue` skill, the lead's steps for one issue. It was followed once, by a Claude Code lead, on
+  issue #20 itself, on a branch that already existed. Not tried: a lead in Codex or Antigravity following
+  it; step 3's new branch; step 4's `engine` path; and step 6 on a change that owes no review.
