@@ -5,6 +5,8 @@ description: The lead's steps for one issue, from doctor to the push. Use when T
 
 # Work one issue
 
+Before asking Tyler, run `python tools/notify.py question NN "what is asked"`.
+
 ## 0. In Claude Code, start fresh
 
 The session Tyler names an issue to, the main agent, builds none of it. It starts a native subagent with
@@ -46,8 +48,7 @@ Done when `git status -sb` shows that branch.
   exists: ask Tyler.
 - A new gate is tripped once, in a scratch clone.
 - A line for an `AGENTS.md` is put to Tyler with its cost against the budget, and waits.
-- Keep a list: what was tripped, what was not tried, and each choice of yours he did not rule
-  on.
+- Keep a list: what was tripped, what was not tried, and each choice he did not rule on.
 
 Done when each box that a file can show is met.
 
@@ -55,14 +56,13 @@ Done when each box that a file can show is met.
 
 Run `python tools/verify.py`, and fix what fails.
 
-Done when it passes on the tree as it stands.
+Done when it passes.
 
 ## 6. Review
 
 Run `python tools/review.py`, and again after each thing it asks for.
 
-- A finding is fixed and marked `--fixed N`, or dismissed with `--dismiss N "why"`. After a fix, step 5
-  comes first.
+- A finding is fixed and marked `--fixed N`, or dismissed with `--dismiss N "why"`.
 - What is still open after a second reading goes to Tyler, as does a vendor that cannot answer:
   `--without` is his alone.
 
@@ -81,8 +81,8 @@ goes back to step 5.
 
 ## 8. Report the build
 
-Write the build report under `local/`, to the public bar, then run `gh issue comment NN --body-file FILE`.
-Its slots:
+Write the build report under `local/`, to the public bar, then run `gh issue comment NN --body-file FILE`
+and `python tools/notify.py built NN`. Its slots:
 
 - **What was built**: each path and what it does, then each box and what shows it, or why not.
 - **Tripped once**, and **Not tried**.

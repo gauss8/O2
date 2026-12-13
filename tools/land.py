@@ -14,7 +14,9 @@ git runs the hook when a remote-tracking ref moves, and this script acts on two 
        a check below, the title is the last commit's subject and the body is the closing line alone.
     2. The review that stamped the pushed tree is posted on the pull request, one comment per reviewer.
     3. The pull request is merged by squash, at exactly the commit that was pushed.
-    4. The clear below runs.
+    4. A pop-up tells the dev how the landing ended, through tools/notify.py: that the issue has landed,
+       with the pull request's number, or that it did not, with the report's line that says why.
+    5. The clear below runs.
 
 `origin/main` moved: a fetch brought a merge in. The clear runs.
     Local `main` is fast-forwarded to `origin/main`. Each local branch whose pull request GitHub shows as
@@ -57,6 +59,12 @@ in a fenced block, so a `@name` in them notifies nobody and a `#NN` links nothin
     A comment GitHub refuses, or anything else that stops the posting, is a `!!` line and the merge goes
         on: the stamp is the gate, and the comment is the record.
 
+The pop-up is raised once for each pushed branch that is an issue's, when its landing has ended and before
+the clear: merged, left alone, failed, or stopped by a crash of this script. A commit GitHub already merged
+into `main` has landed, and the pop-up says so. A branch that is no issue's gets none, and neither does a commit a fetch
+brought or a run of --clear. It is news of the landing and no part of it: a pop-up that cannot be raised is
+a `--` line that says why, and the landing ends as it would have.
+
 This script never pushes, never deletes a branch on GitHub, and reads no issue or pull request text: the
 model is given the commits and their diff, so nothing another account wrote reaches it.
 
@@ -88,6 +96,7 @@ import gatelog  # noqa: E402
 import glossary  # noqa: E402
 import issue  # noqa: E402
 import leaks  # noqa: E402
+import notify  # noqa: E402
 import review  # noqa: E402
 import verify  # noqa: E402
 
@@ -113,7 +122,7 @@ COMMENT_MAX = 60_000
 # A fenced block does not wrap on GitHub, so a review's text is wrapped here.
 WIDTH = 100
 BACKTICKS = re.compile(r"`+")
-FIELDS = "number,state,headRefOid,url,isCrossRepository"
+FIELDS = "number,state,headRefOid,url,isCrossRepository,baseRefName"
 # GitHub works out whether a new pull request can merge a moment after it is opened.
 WAITS, WAIT_SECONDS = 10, 3
 
@@ -123,6 +132,9 @@ class Report:
 
     def __init__(self) -> None:
         self.lines: list[str] = []
+        # The pull request that merged each branch's pushed commit into main, in this run or before it: what
+        # tells a landed push from one that did not.
+        self.merged: dict[str, int] = {}
 
     def _add(self, mark: str, text: str) -> None:
         if not self.lines:
@@ -512,6 +524,7 @@ def merge(number: int, branch: str, sha: str, report: Report) -> bool:
         report.failed(f"#{number} was not merged: gh said: {done.stderr.strip() or f'exit {done.returncode}'}")
         return False
     report.did(f"merged #{number} by squash, at {sha[:7]}")
+    report.merged[branch] = number
     said = refusal("fetch", "-q", "--no-write-fetch-head", "origin", "main")
     if said:
         report.failed(f"{MAIN} could not be fetched after the merge, so nothing was cleared: {said}")
@@ -531,6 +544,8 @@ def pushed(branch: str, sha: str, report: Report) -> bool:
     for pr in found:
         if pr["state"] == "MERGED" and pr["headRefOid"] == sha:
             report.left(f"{branch}: #{pr['number']} already merged {sha[:7]}, so no pull request was opened")
+            if pr["baseRefName"] == "main":
+                report.merged[branch] = pr["number"]
             return False
     current = next((pr for pr in found if pr["state"] == "OPEN"), None)
     if current is not None:
@@ -549,6 +564,32 @@ def pushed(branch: str, sha: str, report: Report) -> bool:
     if current is None or current["headRefOid"] == sha:
         post_review(opened, sha, report)
     return merge(opened, branch, sha, report)
+
+
+def tell(branch: str, report: Report, start: int, stopped: str = "") -> None:
+    """Raise the dev's pop-up for a branch whose landing has ended; its lines of the report begin at `start`.
+
+    `stopped` is why, when the landing ended in a crash that the report does not hold yet.
+    Never raises: the landing has ended, and what a pop-up could not say is in the report.
+    """
+    how = "landed" if branch in report.merged else "did not land"
+    try:
+        number = commits.issue_of(branch)
+        said = report.lines[start:]
+        if number is None or not (said or stopped):
+            return  # no landing was begun: the branch is no issue's, or a fetch brought the commit
+        if branch in report.merged:
+            why = notify.popup("landed", number, f"It is pull request #{report.merged[branch]}.")
+        else:
+            # The last line that is not a thing done says why: each way out without a merge adds one.
+            line = next((line[3:] for line in reversed(said) if not line.startswith("  ")), "")
+            why = notify.popup("failed", number, stopped or line or "`python tools/land.py --last` shows the report.")
+    except Exception as error:  # noqa: BLE001 - see the docstring
+        why = f"{type(error).__name__}: {error}"
+    if why:
+        report.left(f"{branch}: no pop-up told the dev that it {how}: {why}")
+    else:
+        report.did(f"{branch}: a pop-up told the dev that it {how}")
 
 
 # --- clearing what has landed
@@ -647,10 +688,16 @@ def hooked(pairs: list[str], report: Report) -> None:
         if name == "main":
             main_moved = True
         elif name != "HEAD" and sha.strip("0"):
+            start = len(report.lines)
             try:
                 merged = pushed(name, sha, report) or merged
             except issue.GhError as error:
                 report.failed(f"{name}: GitHub could not be reached, so nothing was opened or merged: {error}")
+            except Exception as error:
+                # main reports the crash and the run stops there; the dev is told first that this landing did.
+                tell(name, report, start, f"land.py stopped ({type(error).__name__}: {error})")
+                raise
+            tell(name, report, start)
     if main_moved or merged:
         clear(report)
 
