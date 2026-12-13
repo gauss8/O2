@@ -14,7 +14,9 @@ The three CLIs, each unmodified and signed in with its own plan:
     gemini    agy -p        the prompt as an argument, which is what caps a prompt's length; plan mode,
                             because agy's docs say a run with no mode named picks auto, which
                             approves edits
-A worker may read the repo and changes nothing. READS says what each CLI reads with under those flags, for a
+A worker may read the repo and changes nothing. It is signed out of gh as well: GH_CONFIG_DIR names an empty
+folder for it, and no token variable of gh's reaches it, so a worker that has a shell still cannot write to
+GitHub as the dev. READS says what each CLI reads with under those flags, for a
 prompt to tell its worker. harness/models.toml names the models and each vendor's
 default effort; a caller may ask for another of EFFORTS. It also says which model a brief's tier means for a
 vendor: `tier()`.
@@ -23,7 +25,7 @@ The log is JSON lines beside the gate log, in the git common directory (shared b
 committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one. It holds one object per run
 with the time, kind, vendor, model, effort, CLI version, status, seconds, the caller's tags, the token counts
 the CLI reported, the prompt, the output and the error. A status is `ok`, `failed`, `timeout`, `missing` (the
-CLI is not installed) or `refused`.
+CLI is not installed), `refused` or `stopped` (the caller's `stop` said to end the run, and its CLI was killed).
 
 A dispatched worker cannot dispatch: `run()` refuses inside one, so a council seat cannot convene a council.
 """
@@ -42,6 +44,7 @@ import threading
 import time
 import tomllib
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,10 +78,14 @@ READS = {
     ),
 }
 TIMEOUT = 900
+# How often, in seconds, a run asks its caller's `stop` whether to end.
+POLL = 1.0
 # The reasoning efforts all three CLIs take.
 EFFORTS = ("low", "medium", "high")
 # Set in a worker's environment; `run()` refuses when it finds it.
 INSIDE = "O2_DISPATCHED"
+# What `_wait()` answers for a run its caller ended, where an exit code would stand.
+STOPPED = "stopped"
 # What a Claude Code session (2.1.337) exports into its shell. A worker started from one must not inherit
 # the lead's session, effort or messaging channel. Tyler's own CLAUDE_* settings are not listed and stay.
 LEAD_SESSION = (
@@ -96,6 +103,8 @@ LEAD_SESSION = (
     "CLAUDE_EFFORT",
     "CLAUDE_PID",
 )
+# Where gh takes a token from before it reads its config folder. None reaches a worker.
+GH_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 _WRITING = threading.Lock()
 
 
@@ -147,19 +156,22 @@ def run(
     effort: str = "",
     tags: dict[str, str] | None = None,
     timeout: int = TIMEOUT,
+    stop: Callable[[], bool] | None = None,
 ) -> Run:
     """Run `vendor`'s model `name`, a row of harness/models.toml, on the prompt; record the run and return it.
 
     `effort` is one of EFFORTS, or empty for the vendor's default. `kind` names the caller's task and `tags`
-    are the caller's own labels; both go into the record unread.
-    Never raises for a run that went wrong: the status says how it ended.
+    are the caller's own labels; both go into the record unread. `stop` is asked before the CLI is started
+    and every POLL seconds while it runs, and the run ends `stopped` once it answers true.
+    Never raises for a run that went wrong: the status says how it ended. What does pass through is an
+    interrupt from the keyboard, and the CLI is killed before it does.
     """
     table = models()
     model = table[vendor][name]
     effort = effort or table["effort"][vendor]
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="o2-dispatch-", ignore_cleanup_errors=True) as folder:
-        status, output, error, usage = _attempt(vendor, model, effort, prompt, Path(folder), timeout)
+        status, output, error, usage = _attempt(vendor, model, effort, prompt, Path(folder), timeout, stop)
     done = Run(vendor, model, effort, status, output.strip() if status == "ok" else "", error, _since(started))
     _record(done, kind, tags or {}, prompt, usage)
     return done
@@ -170,7 +182,7 @@ def _since(started: float) -> float:
 
 
 def _attempt(
-    vendor: str, model: str, effort: str, prompt: str, folder: Path, timeout: int
+    vendor: str, model: str, effort: str, prompt: str, folder: Path, timeout: int, stop: Callable[[], bool] | None
 ) -> tuple[str, str, str, dict]:
     """Start the CLI and wait for it. Returns the status, the output, the error and the token counts."""
     if os.environ.get(INSIDE):
@@ -180,10 +192,16 @@ def _attempt(
         return "missing", "", f"{CLI[vendor]} is not on PATH", {}
     if len(prompt) > MAX_PROMPT:
         return "failed", "", f"the prompt is {len(prompt):,} characters; the cap is {MAX_PROMPT:,}", {}
+    if stop is not None and stop():
+        return "stopped", "", "its caller ended the run before its CLI was started", {}
     answer = folder / "answer.txt"
     arguments, piped = _command(vendor, model, effort, prompt, answer)
-    env = {key: value for key, value in os.environ.items() if key not in LEAD_SESSION}
-    env |= {INSIDE: "1", "O2_AGENT": vendor}
+    env = {key: value for key, value in os.environ.items() if key not in (*LEAD_SESSION, *GH_TOKENS)}
+    # An empty folder, and not the variable dropped: with none set, gh reads the user's own folder, and whatever
+    # account is signed in there.
+    signed_out = folder / "gh"
+    signed_out.mkdir()
+    env |= {INSIDE: "1", "O2_AGENT": vendor, "GH_CONFIG_DIR": str(signed_out)}
     # Files, not pipes: a killed CLI's children can hold a pipe open and hang the read.
     (folder / "in.txt").write_text(piped, encoding="utf-8")
     with (
@@ -193,10 +211,14 @@ def _attempt(
     ):
         process = subprocess.Popen([program, *arguments], cwd=ROOT, env=env, stdin=source, stdout=out, stderr=err)
         try:
-            code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+            code = _wait(process, timeout, stop)
+        except BaseException:
             _stop(process)
-            return "timeout", "", f"no answer in {timeout} s", {}
+            raise
+    if code is None:
+        return "timeout", "", f"no answer in {timeout} s", {}
+    if code == STOPPED:
+        return "stopped", "", "its caller ended the run", {}
     stdout = (folder / "out.txt").read_text(encoding="utf-8", errors="replace")
     stderr = (folder / "err.txt").read_text(encoding="utf-8", errors="replace")
     try:
@@ -207,6 +229,23 @@ def _attempt(
     if code != 0 or fault or not output.strip():
         return "failed", "", f"exit {code}; {fault or 'no answer'}; {stderr.strip()[-600:]}", counts
     return "ok", output, "", counts
+
+
+def _wait(process: subprocess.Popen, timeout: int, stop: Callable[[], bool] | None) -> int | str | None:
+    """The CLI's exit code. None once it ran out of time and STOPPED once `stop` ended it, the CLI killed in both."""
+    ends = time.monotonic() + timeout
+    while True:
+        left = ends - time.monotonic()
+        if left <= 0:
+            _stop(process)
+            return None
+        if stop is not None and stop():
+            _stop(process)
+            return STOPPED
+        try:
+            return process.wait(timeout=left if stop is None else min(left, POLL))
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _command(vendor: str, model: str, effort: str, prompt: str, answer: Path) -> tuple[list[str], str]:
@@ -249,7 +288,7 @@ READERS = {"claude": _read_claude, "chatgpt": _read_codex, "gemini": _read_agy}
 
 
 def _stop(process: subprocess.Popen) -> None:
-    """Kill a CLI that ran out of time, and on Windows the children it started."""
+    """Kill a CLI that ran out of time or was told to end, and on Windows the children it started."""
     if sys.platform == "win32":
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
     process.kill()

@@ -43,6 +43,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   vote: nine model runs, convened only when he asks.
 - **doc-keeper** — the worker under `harness/agents/doc-keeper.md` that writes the docs under `docs/` from
   what the lead hands it, by the `keep-docs` rulebook.
+- **tracer** — the worker under `harness/agents/tracer.md`: read-only, on the large tier, run by the idle queue.
+- **assignment** — the one thing a `tracer` does in a run: `callers`, `boundary` or `decision`.
 
 ## Rules and what holds them
 
@@ -111,6 +113,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **backlog** — the open issues. Nothing in the repository lists them.
 - **ready view** — the open issues that are neither blocked nor waiting on a ruling:
   `python tools/issue.py --ready`.
+- **idle queue** — `tools/idleq.py`, which runs read-only workers on a batch of issues the dev named, inside a
+  time limit and a run limit.
+- **batch** — the rows of one plan, as the idle queue runs and keeps them.
+- **plan** — the text file under `local/` that names a batch: its two limits and a row for each issue.
 - **build order** — the numbered steps the harness is built in, in `docs/design/harness.md`.
 - **change** — what a branch holds that `origin/main` does not: the unit that is verified, reviewed and
   landed.

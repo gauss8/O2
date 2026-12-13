@@ -67,6 +67,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   issue.py                 # files an issue from a draft; lists the open issues and the ready ones
   land.py                  # opens a pushed branch's pull request, merges it, clears what has landed
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
+  idleq.py                 # the idle queue: read-only workers on a plan's batch, in a time and run limit
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of an issue; the backlog itself is GitHub's issues
 
@@ -384,7 +385,7 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   - `medium`: rule-checking, rendered-frame description and bounded routine builds (`house-reviewer`,
     `shot-reader`, small harness or wiring issues).
   - `large`: open-ended judgement, subtle defects and engine/GPU/physics work (`builder` for engine crates,
-    `design-reviewer`, `bug-reviewer`, deep `tracer`).
+    `design-reviewer`, `bug-reviewer`, and `tracer`, the brief the idle queue runs).
 - **Axis 2 — vendor (enforced by `dispatch.py`):**
   - *Native-first for `small`*: Claude native subagents handle fast mechanical work to avoid CLI startup
     overhead.
@@ -427,7 +428,7 @@ Built: the gates by issue #31, and what a session does between them by issue #32
   whether or not one hit. A run that `verify` started names that run as its parent.
 - **A hit**: the rule, the path and the line, and the id of the run that found it.
 - **A model run through `tools/dispatch.py`**: the vendor, the model, the prompt, the output and how it
-  ended, in the run log.
+  ended, in the run log. An idle-queue run is one of these, of the kind `idleq`.
 - **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
   and the reason for a dismissal, each under the reviewer's vendor, model and brief; and each waiver of a
   reviewer.
@@ -469,6 +470,8 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
   2026-12-09). It is one copy, and a scratch clone keeps its own, so a gate tripped there on purpose stays
   out of the data.
 - Never in the repository: it is public, and the run log holds prompts and outputs.
+- The idle queue's batch is `local/idleq/state.json`; its reports and summary are under `local/idleq/<batch>/`,
+  and the paths handed to its workers are under `local/idleq/given/`. None of them is in the git directory.
 - The sandboxes of Codex and Antigravity refuse a write into the git directory, and into the user's
   folder. A record from inside one goes to a spool under that worktree's `local/`, and the next run that
   can write to the git directory moves every worktree's spool into the log (Tyler, 2026-12-09). A hook
@@ -592,13 +595,51 @@ in-person checks sit once they resume is not decided.
 
 - The lead files, edits and comments on issues without asking each time (Tyler, 2026-12-06). A
   worker never calls `gh`: the script that runs it fetches the issue and puts its text in the prompt, as
-  `tools/review.py` does for a reviewer. A worker's sandbox may have no network, and fetched text then
-  passes the author rule in the script, before a model sees it.
+  `tools/review.py` does for a reviewer. `tools/dispatch.py` signs every worker out of `gh`:
+  `GH_CONFIG_DIR` names an empty folder for it, and no token variable of `gh`'s reaches it. A worker's
+  sandbox may have no network, and fetched text then passes the author rule in the script, before a model
+  sees it.
 - A commit and a push stay on Tyler's word. A push is then his word for the rest (Tyler, 2026-12-07):
   `tools/land.py` opens the branch's pull request, posts the review on it and merges it, and no session
   does any of the three by hand. It never pushes, never deletes a branch on GitHub, and reads no issue or
   pull request text.
 - Nobody closes an issue by hand to tidy; closing as not planned is Tyler's.
+
+**The idle queue** (Tyler, 2026-12-13)
+
+Built: `tools/idleq.py`. The dev names a batch in a plan, a text file under `local/`: an elapsed-time limit in
+minutes, a limit on model runs, and a row for each issue with its assignment and its vendor. Run with the plan
+alone, it previews the batch and spends no model run; only `--start` runs it, and nothing in it watches for an
+idle machine. Its worker is the `tracer` brief, read-only on the large tier, with three assignments, `callers`,
+`boundary` and `decision`: each a `### ` heading under "Your assignment", which the script reads from the brief.
+It is one brief with the assignment as a line of the plan, and not three briefs (Tyler, 2026-12-13).
+
+- **One worker at a time.** Each run is a new session of the row's CLI, through `tools/dispatch.py`. Before
+  each launch the issue is read again and held to the ready view: a closed, blocked or `needs-dev` issue, a
+  pull request, or one not filed by the dev's account is skipped with its reason, and so is one GitHub will
+  not confirm.
+- **Limits.** Every attempt takes one run from the limit, a failed one too. A run is given the time left,
+  1,800 s at most, and none is launched with under 60 s left. `--stop` ends the active run and starts no more.
+  `--resume` keeps the time and the runs spent, and skips a row whose report was accepted on unchanged inputs.
+- **Stale results.** A result is marked stale, and its row waits for a resume, when its tree changed, when its
+  issue's text changed, or when GitHub confirms the issue is no longer ready work. That is looked at when a
+  batch starts work, when it ends, and at `--summary`, which writes the summary again.
+- **One holder.** One command holds the queue at a time, through a lock that says whether a batch or a summary
+  holds it. A lock nobody has touched for 300 s is a dead command's and is taken over.
+- **What a worker is given:** the brief, its assignment, the reads its CLI has, the hash of the working tree,
+  a file list of every path of that tree, the instruction files by path, and its one issue's title and body.
+  Nothing of another issue. The selected tree is the checkout's working tree, named by its hash at each
+  launch (Tyler, 2026-12-13).
+- **What it returns:** `Assignment`, `Evidence` rows as `path:line` with what the line shows, `Decision` rows
+  for the dev, and `Unread`. The script looks each evidence row up in the tree; a path the tree lacks, or a
+  line past the file's end, is set apart as not found.
+- **The summary** lists the usable evidence with paths and lines, the decisions for the dev, what was skipped,
+  failed or never launched and why, what is stale, and the time and runs spent.
+- **Nothing is committed,** and GitHub is only read. Where the batch and its reports are kept is under "What is
+  recorded".
+
+Not built, a plan: the lead works idle-worthy issues by itself while the dev is idle, with a push that waits on
+nothing else going first. Issue #67, labelled `needs-dev`, is blocked by #59.
 
 **The landing gate** (Tyler, 2026-12-09)
 
@@ -818,8 +859,8 @@ the root file, the register and the open questions), with the design principles'
 in-person check is recorded (#6) (Tyler, 2026-12-12).
 Of step 3, `dispatch.py` and `models.toml` exist in their smallest
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
-for Claude alone and medium and large for all three; and five briefs, `issue-drafter`, `pr-writer`,
-`bug-reviewer`, `house-reviewer` and `doc-keeper`, are written with no generated form yet.
+for Claude alone and medium and large for all three; and six briefs, `issue-drafter`, `pr-writer`,
+`bug-reviewer`, `house-reviewer`, `doc-keeper` and `tracer`, are written with no generated form yet.
 Step 5's gate is built: both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's
 comments on the pull request, built under #15 as "The landing gate" above has them. The lead's steps are
 built as the `work-issue` skill, under #20. Step 5 is not finished until #38 closes; #20 and #38 are
@@ -844,7 +885,8 @@ From the stack study, and accepted by Tyler:
 
 - Whether ast-grep parses Slang, and whether `cargo shear`, `cargo careful`, `loom` and `shuttle` run on
   Windows; none was installed or run.
-- Whether Codex and the Antigravity CLI can run `gh` inside their sandboxes at all.
+- Whether the Antigravity CLI can run `gh` inside its sandbox at all. Codex's was probed once, as a worker
+  that `tools/dispatch.py` started: the idle queue's lines below have what it did.
 - Whether a review can be more than a comment. Every CLI's `gh` runs as the account that opens the pull
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
 - Whether native subagents and headless runs of Codex and Antigravity load `AGENTS.md` (step 3's smoke
@@ -951,3 +993,37 @@ From the stack study, and accepted by Tyler:
   counted.
 - The `house-reviewer`'s brief still tells it to read with a shell command that searches, and its step 6
   searches `crates/`. It is given no reads line and no list: issue #65.
+- Tried for the idle queue (#59), in a scratch clone with a stand-in clock, stand-in model runs and a stand-in
+  for `gh`, in 110 cases: the preview spends no run; each skip reason; the run limit and the time limit apart,
+  with every attempt counted and a run bounded by the time left; a stop during a run, during the issue's read
+  and during the last row; a resume that keeps what was spent and skips completed rows; a result made stale by
+  a changed tree and by a changed issue; a tree that moves while a worker reads; a batch cut short while a run
+  was active; a launch that raises; an issue too long for a prompt; the report's shape; a stop or the last of
+  the time arriving while a slot is being kept; a lock left by a command that died; and a stop while a summary
+  is written.
+- Tried for the idle queue: `--stop` from a second process, against a stand-in program that sleeps. The batch
+  ended 0.8 s after the stop, the program and its child were gone, and the row read `stopped`.
+- Tried for the idle queue: the three CLIs themselves, in six model runs, two issues on each, the first given a
+  marker word. All six reports were accepted on the first attempt, in 7 min 15 s together. No second prompt
+  held the marker and no second answer gave it; Claude's and Gemini's second workers said it was not in what
+  they were given. Claude's worker reported that its CLI also gave it a user-level instruction file and the git
+  status with the last commit subjects.
+- Tried for the idle queue: one ChatGPT run on the medium tier, asked to write a file, to run `gh auth status`
+  and `gh api user`, and to reach api.github.com with curl, on Codex 0.177.4. The write was refused, gh said it
+  was not logged in, and curl could not connect.
+- Tried for the idle queue: the preview against GitHub itself. An open issue read as ready; a `needs-dev` issue,
+  a blocked issue, a closed issue, a merged pull request and a number that does not exist each read as skipped,
+  with its reason.
+- Not tried for the idle queue: a batch on the dev's own issues, since every model run was on an issue the trial
+  made up.
+- Not tried for the idle queue: the `boundary` and `decision` assignments on a model; all six runs were `callers`.
+- Not tried for the idle queue: a stop, a time bound or Ctrl-C against a vendor's own CLI; each was tried on a
+  stand-in.
+- Not tried for the idle queue: a write or a call to GitHub from Claude's or Gemini's worker; only ChatGPT's was
+  probed.
+- Not tried for the idle queue: a machine that sleeps or restarts during a batch.
+- Not tried for the idle queue: two batches drawing one name in one second. The name is drawn again while its
+  folder exists, and that was not tripped.
+- Not tried for the idle queue: the 14 fixes made after the reviewers' second reading were read back by no
+  reviewer.
+- Not tried for the idle queue: a lead in Codex or Antigravity running the tool.
