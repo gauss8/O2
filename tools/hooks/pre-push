@@ -8,17 +8,29 @@
 # holds origin's main, every issue number in a subject is an open issue, and the branch's issue carries a
 # build report that leaves no question open for the dev. One needs the review, which comes after verify:
 # the tree carries its stamp from tools/review.py, unless the push changes only docs/.
+# A refused push raises Tyler's pop-up (tools/notify.py), from the trap below: it runs as the hook ends, and
+# the hook ends with the code it would have, whatever notify does. The pop-up is for the issue of the local
+# branch being pushed, or of the one checked out as the hook starts when the push names none, as a delete
+# and a push of HEAD do not, and `why` is its line.
+on=$(git symbolic-ref -q --short HEAD)
+why="it did not say why"
+trap 'code=$?
+    [ "$code" = 0 ] || python tools/notify.py failed "$on" "pre-push refused the push: $why." >&2
+    exit "$code"' EXIT
 zero=0000000000000000000000000000000000000000
 head=$(git rev-parse HEAD)
 branch=0
 while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$local_ref" in refs/heads/*) on=${local_ref#refs/heads/} ;; esac
     if [ "$remote_ref" = refs/heads/main ]; then
+        why="main is never pushed to or deleted"
         echo "pre-push: main is never pushed to or deleted; it changes only when a pull request is merged." >&2
         exit 1
     fi
     case "$remote_ref" in refs/tags/*) continue ;; esac
     [ "$local_sha" = "$zero" ] && continue
     if [ "$local_sha" != "$head" ]; then
+        why="$local_ref is not the commit checked out"
         echo "pre-push: $local_ref is not the commit checked out; verify can only check what is checked out." >&2
         exit 1
     fi
@@ -26,6 +38,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 done
 [ "$branch" = 0 ] && exit 0
 if [ -n "$(git status --porcelain)" ]; then
+    why="the working tree has changes that are not committed"
     echo "pre-push: the working tree has changes that are not committed; verify would check those, not the push." >&2
     exit 1
 fi
@@ -33,10 +46,13 @@ fi
 export O2_SOURCE=pre-push
 # The stamp check reads this commit, whatever is checked out by the time it runs.
 export O2_PUSHED="$head"
+why="tools/check --push refused it, and the terminal has its lines"
 python tools/check --push || exit 1
+why="verify failed, and the terminal has its lines"
 python tools/verify.py || exit $?
 # Both read what is checked out, and git pushes the commit it chose before this hook ran.
 if [ "$(git rev-parse HEAD)" != "$head" ]; then
+    why="HEAD moved while the push was checked"
     echo "pre-push: HEAD moved while the push was checked, so what was checked is not what git would push." >&2
     exit 1
 fi

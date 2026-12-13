@@ -153,6 +153,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **scratch clone** — a throwaway clone where a gate is tripped or a tool is tried, so that nothing
   reaches this repository's records.
 - **stand-in** — a fake put in place of `gh` or of a model run, for a trial.
+- **pop-up** — a Windows notification that `tools/notify.py` raises for Tyler at one of four moments: an issue
+  built, a push landed, a push or a landing failed, or a question waiting for him. It is headed "O2".
 
 ## The engine
 

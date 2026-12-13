@@ -68,6 +68,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   land.py                  # opens a pushed branch's pull request, merges it, clears what has landed
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
   idleq.py                 # the idle queue: read-only workers on a plan's batch, in a time and run limit
+  notify.py                # a Windows pop-up for Tyler: built, landed, failed or question
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of an issue; the backlog itself is GitHub's issues
 
@@ -109,8 +110,9 @@ Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`) and
 number; `pre-push` refuses a push to `main` and a dirty tree, runs the checks `verify` cannot
 (`tools/check --push`: the two under "Git checks" below and `open-question` under "The build report", which
 need the network; and `review-stamp`, under "The landing gate"), then runs `verify`, whose `secret` check
-reads every commit the push can send, and refuses the push if `HEAD` moved while it was checked. A push to a
-tag passes unchecked, and a tag pushed
+reads every commit the push can send, and refuses the push if `HEAD` moved while it was checked. When the hook
+refuses a push, it raises a pop-up for Tyler (`failed`, with the reason) and exits with the code it would have. A
+push to a tag passes unchecked, and a tag pushed
 to a branch is a branch push;
 `reference-transaction` starts `tools/land.py` once a push has gone through or a fetch has moved
 `origin/main`, as "The push agent" below has it.
@@ -599,6 +601,8 @@ in-person checks sit once they resume is not decided.
   and runs on the main conversation's model with no effort given, runs at the effort level picked in the session,
   unless `CLAUDE_CODE_EFFORT_LEVEL` or `CLAUDE_CODE_SUBAGENT_EFFORT` is set. The Agent tool's own text says that a
   native subagent given no model inherits the session's.
+- The lead raises a pop-up for Tyler through `tools/notify.py` before it asks him a question (`question`), and once
+  its build report is posted (`built`, at step 8 of the skill). See "Pop-ups for Tyler" under "The push agent".
 - The main agent commits, not the lead. Tyler's word for a commit is given in his message to the main agent, and
   Claude Code tells a native subagent that no message from another agent is the user's approval.
 - The lead is a native subagent and not a worker. It runs under no brief. It has the tool calls the main agent has,
@@ -886,6 +890,34 @@ the gate was not tried.
 - **It reports** in the output of the push or the fetch that started it, and to a log. A failure never
   fails the push: push again, or run `python tools/land.py --clear`. The script's docstring lists what
   it leaves alone.
+- **It raises a pop-up** when a pushed issue branch's landing has ended, before the clean-up, through
+  `tools/notify.py` ("Pop-ups for Tyler" below): `landed`, with the pull request's number, when the pull request
+  was merged by this run or was already merged into `main` at the pushed commit; else `failed`, with the report's
+  last line that says why. A branch that is no issue's, a commit a fetch brought and a run of `--clear` raise none.
+  A pop-up that cannot be raised is a `--` line of the report, and the landing ends as it would have.
+
+**Pop-ups for Tyler** (Tyler, 2026-12-13)
+
+- `tools/notify.py MOMENT NN [WORDS ...]` raises a Windows pop-up for Tyler. MOMENT is `built`, `landed`,
+  `failed` or `question`; NN is the issue's number or its branch's name, `NN-short-name`. WORDS is one more line,
+  cut at 200 characters. Each pop-up has a head such as "O2 #98 is built", a line saying what is wanted, then the
+  words.
+- **The route**: Windows PowerShell 5.1, which Windows ships, runs once with a fixed script that calls Windows'
+  own notification API. Nothing is installed. The text reaches the script through the environment and is never
+  parsed. PowerShell 7 cannot do it. A pop-up takes about 1.3 seconds.
+- **What it writes**: one value, `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\O2.Harness`, with
+  `DisplayName` = `O2`, on the first run and whenever that value is missing or changed. It needs no elevation. The
+  value names the app to Windows, so the pop-ups are headed "O2". It is removed with
+  `reg delete "HKCU\Software\Classes\AppUserModelId\O2.Harness" /f`. When it cannot be written, no pop-up is raised
+  and the tool's line says why; a pop-up is never raised under another app's name.
+- **It never stops what called it.** When no pop-up can be raised, the tool prints one line that says why and exits
+  0: not Windows, Windows PowerShell missing, the value not writable, pop-ups turned off for O2, the script failing
+  or not answering in 30 seconds, or a branch that is no issue's. Exit 2 is usage only.
+- **Limits**: Windows decides whether a pop-up is seen. With Do Not Disturb on, no banner shows and the pop-up waits
+  in the notification centre; the tool cannot tell. It is raised in the desktop session of whoever runs it, so a
+  session on another machine raises none on his screen.
+- **Who raises them**: `tools/land.py` when a landing ends ("The push agent" above), `tools/hooks/pre-push` when it
+  refuses a push (`failed`), and the lead, by the `work-issue` skill (`question`, and `built` after step 8).
 
 **Git checks**
 
@@ -1152,3 +1184,14 @@ From the stack study, and accepted by Tyler:
 - Seen in that build: Claude Code's Skill tool gave the lead the `work-issue` skill from the main worktree, whose
   `main` was five commits behind `origin/main`, so the text it loaded was an older one. The lead read the skill in
   its own worktree instead. Issue #85 holds the fast-forward of the main worktree's `main`.
+- The pop-ups of `tools/notify.py` (2026-12-13, issue #98). Tried in a scratch clone with a stand-in for `gh`, and a
+  stand-in for the pop-up in all but two runs: a landing that merged, one not merged, GitHub out of reach, a crash of
+  the script, a commit already merged into `main`, one already merged elsewhere, a pop-up that could not be raised, a
+  pop-up call that threw, a branch that is no issue's, and a commit a fetch brought. A landing's report is the same as
+  before but for the pop-up's line. `pre-push` as `main` had it and as changed, side by side on 16 pushes, with
+  stand-ins for the checks, `verify` and the pop-up: the exit code and the printed lines matched in every one. In
+  person, Tyler ran the four moments from his own terminal and saw all four as banners, headed "O2"; no script can see
+  a pop-up. Not tried: a real landing on GitHub raising its pop-up, and a real refused push through git; a lead in
+  Codex or Antigravity running the tool, whose sandbox may not reach the desktop session; a system that is not
+  Windows, but for a trial that told the script it was on one; what a click on a pop-up does; a pop-up raised while Do
+  Not Disturb is on.
