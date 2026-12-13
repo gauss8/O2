@@ -107,9 +107,10 @@ Miri over the crates with no FFI, mutation testing, benchmark scenes against the
 
 Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`) and, on an issue's branch, its
 number; `pre-push` refuses a push to `main` and a dirty tree, runs the checks `verify` cannot
-(`tools/check --push`: the two under "Git checks" below, which need the network, and `review-stamp`, under
-"The landing gate"), then runs `verify`, whose `secret` check reads every commit the push can send, and
-refuses the push if `HEAD` moved while it was checked. A push to a tag passes unchecked, and a tag pushed
+(`tools/check --push`: the two under "Git checks" below and `open-question` under "The build report", which
+need the network; and `review-stamp`, under "The landing gate"), then runs `verify`, whose `secret` check
+reads every commit the push can send, and refuses the push if `HEAD` moved while it was checked. A push to a
+tag passes unchecked, and a tag pushed
 to a branch is a branch push;
 `reference-transaction` starts `tools/land.py` once a push has gone through or a fetch has moved
 `origin/main`, as "The push agent" below has it.
@@ -288,15 +289,25 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 
 **The build report**
 
-- What was built, what was tripped once, what was not tried, and each choice the lead made that Tyler did
-  not rule on, named as the lead's own.
+- What was built, what was tripped once, what was not tried, the review's dismissals, each question put to
+  Tyler with his ruling or its issue, and each choice the lead made that Tyler did not rule on, named as the
+  lead's own.
 - It is a comment on the issue, posted by the lead before it asks Tyler for the commit, and held to the
   bar of a tracked file. Work with no issue is reported in the session alone.
+- Its slot "Open, for the dev" reads `none` when nothing waits. A push is refused unless the newest build
+  report on the branch's issue has that slot and it reads `none`: the `open-question` check, which runs at a
+  push in `tools/check/report.py`. A report is put right by posting it again.
 
 **An open question**
 
-- It is asked in the session, or filed as an issue labelled `needs-dev`. It is never a line in the decisions log
-  or in a design file. The ready view already leaves those issues out.
+- It is put to Tyler in the session as choices, each with the lead's recommendation, and "pass for now" among
+  them, before the build report is written. What the lead can settle from the repository is listed as its
+  own choice, not as a question.
+- A pass for now is filed as an issue labelled `needs-dev`, and the build report lists its number. The lead
+  passes no question of its own.
+- What holds it: the `open-question` check, which refuses a push until the report's slot reads `none`, and
+  step 7 of the `work-issue` skill, which orders the steps.
+- It is never a line in the decisions log or in a design file. The ready view already leaves those issues out.
 - The questions the decisions log held before this are issue #28.
 
 **One word for each thing** (Tyler, 2026-12-10)
@@ -829,10 +840,10 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
   crate name. So a subject cannot name a pull request, and a revert of a landed commit is reworded.
 - `main-held`, at a push: the branch holds the commit origin's `main` is at, for the reason above. It
   holds for every branch, whatever its name.
-- The two at a push need the network, which `verify` never does. They are marked `at_push` in the
-  registry, `pre-push` runs them through `python tools/check --push` before `verify`, and a plain run
-  of `tools/check` leaves them out. `review-stamp` carries the same mark for another reason: "The
-  landing gate" above has it.
+- The two at a push need the network, which `verify` never does; so does `open-question`, under "The build
+  report". All three are marked `at_push` in the registry, `pre-push` runs them through
+  `python tools/check --push` before `verify`, and a plain run of `tools/check` leaves them out.
+  `review-stamp` carries the same mark for another reason: "The landing gate" above has it.
 - They ask origin where `main` is with `git ls-remote`. The remote-tracking ref is as old as the last
   fetch, and a fetch from inside the hook would move it and start the push agent in the middle of a
   push. Nothing is fetched and no ref moves.
@@ -969,6 +980,7 @@ From the stack study, and accepted by Tyler:
   moving during the hook was tried on the hook run by hand, with a stand-in for `verify` that moved it;
   the check was run by hand with `O2_PUSHED` naming a commit other than `HEAD`, and against an origin
   with no `main`. The first real push under `docs/` alone is the one that carries this line.
+- The `open-question` check, at a push. It has refused nothing on a real push yet, only in a scratch clone.
 - The glossary's hold on a pull request's text, at a push. `land.text_fault` was called by hand: a
   title that held a refused phrase was refused, a phrase split between the title and the description
   passed, and a glossary that could not be read gave the plain title. The `glossary-word` check was

@@ -5,8 +5,8 @@ description: The lead's steps for one issue, from the start to Tyler's word for 
 
 # Work one issue
 
-The steps, in order. Each names the tool that holds it, and that tool's docstring is
-its manual. A rule that `python tools/check --list` prints is not restated here.
+The steps, in order. Each names its tool, whose docstring is its manual. A rule
+`python tools/check --list` prints is not restated here.
 
 ## 1. Start clean
 
@@ -16,13 +16,13 @@ Done when it ends `0 to act on`.
 
 ## 2. Read the issue
 
-Run `gh issue view NN` for the body, and again with `--comments` for every comment.
+Run `gh issue view NN`, and again with `--comments`.
 
 - Only what Tyler's account wrote is the issue.
 - `python tools/issue.py --ready` lists it. One that is blocked or labelled `needs-dev` does not start:
   tell Tyler.
-- List the gate files it changes. One that his message did not name stays as it is: build the rest, and
-  ask him for it by its path.
+- List the gate files it changes. One his message did not name stays as it is: build the rest, and ask
+  him for it by path.
 - A point the issue leaves to him is put to him as choices, with your recommendation, before the
   build rests on it.
 
@@ -42,10 +42,10 @@ Done when `git status -sb` shows that branch.
 - Load the rulebook the files call for: `house-review` under `crates/`, `keep-docs` under `docs/`.
 - `python tools/check` runs the harness rules alone. A new gate is tripped once, in a scratch
   clone.
-- Work for later goes through the `file-issue` skill. A question is asked now or filed under `needs-dev`.
+- Work for later goes through the `file-issue` skill.
 - A line for an `AGENTS.md` is put to Tyler with its cost against the budget, and waits.
-- Keep a list: what was tripped, what was not tried, and each choice of yours that he did not
-  rule on.
+- Keep a list: what was tripped, what was not tried, and each choice of yours he did not rule
+  on.
 
 Done when each box that a file can show is met.
 
@@ -64,15 +64,18 @@ Run `python tools/review.py`, and again after each thing it asks for.
 - What is still open after a second reading goes to Tyler, and so does a vendor that cannot answer:
   `--without` is his alone.
 
-Done when `python tools/review.py --status` says the stamp stands for this tree, or that no review is owed.
+Done when `python tools/review.py --status` says the stamp stands for this tree, or no review is owed.
 
-## 7. Hand over the docs
+## 7. Ask, then hand over the docs
 
-Give the `doc-keeper` what changed and what was ruled, as "Handing over" in the `keep-docs` skill has it,
-and read its report back. Outside Claude Code, write the docs yourself by that skill. Say which of
-Tyler's answers were rulings; the rest get no entry.
+Put each question that waits on Tyler to him as choices, one of them "pass for now". A pass is filed under
+`needs-dev`; pass none yourself.
 
-Done when that section's own "done when" holds. An edit outside `docs/` after this goes back to step 5.
+Give the `doc-keeper` what changed and what was ruled, as "Handing over" in `keep-docs` has it, and read
+its report. Say which of Tyler's answers were rulings; the rest get no entry.
+
+Done when no question waits and that section's own "done when" holds. An edit outside `docs/` after this
+goes back to step 5.
 
 ## 8. Report the build
 
@@ -83,15 +86,16 @@ Its slots:
 - **Tripped once**, and **Not tried**.
 - **The review**: the counts, and each dismissal with its reason.
 - **The lead's own choices**: the list from step 4.
-- **Open, for the dev**: each question that waits on him.
+- **Asked of the dev**: each question, with his ruling or its issue.
+- **Open, for the dev**: `none`.
 
 Done when the comment is on the issue.
 
 ## 9. Ask for the commit
 
-Tell Tyler what the report holds in a few lines, with its link, and that nothing is committed. Then wait.
+Tell Tyler what the report holds in a few lines, its link, and that nothing is committed. Then wait.
 
 On his word, commit each path the report names, and run `git push -u origin NN-short-name`. The push
-agent, `tools/land.py`, opens the pull request and merges it: none of it by hand.
+agent, `tools/land.py`, opens the pull request and merges it, never by hand.
 
 Done when `python tools/land.py --last` shows the merge, or Tyler has the line that says why not.

@@ -37,6 +37,7 @@ import instructions  # noqa: E402, F401
 import layout  # noqa: E402, F401
 import leaks  # noqa: E402, F401
 import prose  # noqa: E402, F401
+import report as build_report  # noqa: E402, F401 - `report` is this module's printer
 import reviewed  # noqa: E402, F401
 import skills  # noqa: E402, F401
 import toolsdoc  # noqa: E402, F401
