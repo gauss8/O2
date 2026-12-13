@@ -30,10 +30,10 @@ Done when you can say what will show each "Done when" box, and which gate files 
 
 ## 3. Branch
 
-Run `git switch -c NN-short-name --no-track origin/main`. When the branch exists, run
-`git switch NN-short-name` and step 1 again.
+Run `git worktree add local/wt/NN -b NN-short-name --no-track origin/main`, and work only there. When the
+branch exists, go to its worktree, or add one. Then step 1 again.
 
-Done when `git status -sb` shows that branch, a new one with nothing changed.
+Done when `git status -sb` shows that branch.
 
 ## 4. Build
 
@@ -92,6 +92,6 @@ Done when the comment is on the issue.
 Tell Tyler what the report holds in a few lines, with its link, and that nothing is committed. Then wait.
 
 On his word, commit each path the report names, and run `git push -u origin NN-short-name`. The push
-agent, `tools/land.py`, opens the pull request, merges it and clears the branch: none of it by hand.
+agent, `tools/land.py`, opens the pull request and merges it: none of it by hand.
 
 Done when `python tools/land.py --last` shows the merge, or Tyler has the line that says why not.
