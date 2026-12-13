@@ -30,9 +30,10 @@ then goes to a spool in this worktree's `local/`, which git ignores, and the nex
 git directory moves every worktree's spool into the log. A worktree removed before that loses its spool.
 
 The session log is kept beside it the same way, `o2-session-YYYY-MM.jsonl`: what a session did between
-gates, as tools/hook.py reads it from each tool's hook events. Its records are a session's start, a tool
-call's start or end, a skill load, and a subagent's start or end; hook.py's docstring has each. A tool
-call counts as failed when its end says so, or when it has a start and no end.
+gates, as tools/hook.py reads it from each tool's hook events. Its records are a session's start or end, a
+tool call's start or end, a skill load, and a subagent's start or end; hook.py's docstring has each, and
+the worktrees a record names. A tool call counts as failed when its end says so, or when it has a start and
+no end.
 A worker's records carry `dispatch_id` when tools/dispatch.py supplied one: the id of its model run in the
 run log, which holds even when two workers run at once. A gate's `run` and a CLI's `session` still identify
 their own records.
@@ -85,19 +86,36 @@ UNFINISHED = "unfinished"
 SPOOL = "local/o2-gate-spool.jsonl"
 
 
-@functools.cache
-def log_dir() -> Path:
-    """Where the logs live: the git common directory, so worktrees share them."""
+def common_dir(root: Path) -> Path | None:
+    """The git common directory of the worktree whose root is `root`, or None when its files do not say.
+
+    Two worktrees are of one repository when theirs is the same.
+    """
     # Read from the files git keeps, since a hook pays for every process it starts: `.git` is that
     # directory, or in a linked worktree a file naming the worktree's own, which names the common one.
-    dot = ROOT / ".git"
+    dot = root / ".git"
     try:
         if dot.is_dir():
             return dot.resolve()
-        own = Path(dot.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip())
-        return (own / (own / "commondir").read_text(encoding="utf-8").strip()).resolve()
+        own = root / dot.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip()
+        try:
+            shared = (own / "commondir").read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            # A git directory kept apart from its checkout, a submodule's for one, names no other: it is
+            # the common one itself.
+            return own.resolve() if own.is_dir() else None
+        return (own / shared).resolve()
     except (OSError, IndexError):
-        pass  # not a layout this reads: ask git
+        return None
+
+
+@functools.cache
+def log_dir() -> Path:
+    """Where the logs live: the git common directory, so worktrees share them."""
+    found = common_dir(ROOT)
+    if found is not None:
+        return found
+    # Not a layout `common_dir` reads: ask git.
     import subprocess
 
     done = subprocess.run(

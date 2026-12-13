@@ -24,6 +24,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **CLI** — the program that runs a vendor's models here: Claude Code for Claude, Codex for ChatGPT and
   Antigravity, `agy`, for Gemini. Not: coding tool.
 - **session** — one conversation in a CLI.
+- **live session** — a session that has reported to the hooks in the last ten minutes and has not ended, as
+  `tools/doctor.py` works it out.
 - **agent** — any model at work in the repository: the lead, a worker or the main agent.
 - **the lead** — the agent that builds one issue by the `work-issue` skill, and hands other work to
   workers. In Claude Code it is a native subagent that the main agent starts for the issue; in Codex and
@@ -131,6 +133,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   each name the tree they passed.
 - **worktree** — a git worktree of this repository: the main one, where the clone was made, or one under
   `local/wt/NN`, in which a lead builds issue NN.
+- **worktree field** — `worktree` or `target_worktree`: the two fields of a session log record that name a
+  worktree. `worktree` names the one that holds the session's working folder; `target_worktree` names the one
+  that holds the path a tool call is aimed at, when there is one.
 - **landing gate** — the review a change gets once `verify` has passed and before Tyler is asked for the
   commit.
 - **review** — every reading of one change, with the findings and what became of each.

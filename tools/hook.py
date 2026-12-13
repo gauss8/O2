@@ -9,7 +9,8 @@ The wiring is each tool's own file and holds nothing but this call: .claude/sett
 A record goes to the session log, which tools/gatelog.py owns and tallies: `python tools/gatelog.py
 --sessions`. One event makes these records:
 
-    session    a session started, with its model when the tool gives one
+    session    a session started or ended, with its model when the tool gives one. Claude Code and Codex
+               report an end; Antigravity has no hook for one
     tool       a tool call started or ended: its name, its target, how it ended, its seconds when the tool
                gives them, and the subagent that made it, if one did
     skill      a skill was loaded: by the tool's own skill call, typed as a command, or by reading its
@@ -22,6 +23,13 @@ kept. `target_cut` marks a target shortened here. `requested` holds numeric read
 response contributes its length in characters (`chars`). These measure what reached the hook, not tokens
 or what the model saw. Missing measurements are unknown. What each tool cannot report is listed in
 docs/design/harness.md, "What is recorded".
+
+Every record carries `worktree`: the root of the worktree of this repository that the session runs in,
+which is the one that holds its working folder as the tool's event gives it. It is "" when that folder
+lies in no worktree of this repository. A tool call aimed at a path also carries `target_worktree`, the
+worktree that holds the path, when one of this repository does: a lead works in its issue's worktree by
+path while its session's working folder stays where the session started. A shell command names no path,
+so nothing records which worktree it changed.
 
 This script decides nothing yet: it allows every call and records. It never stops a call. If an event
 cannot be read or recorded it prints why on stderr, gives the tool the answer that lets the call go on,
@@ -60,22 +68,40 @@ def _path(given: str) -> tuple[str, bool]:
         return given[:CUT], len(given) > CUT
 
 
-def _target(name: str, given: object) -> tuple[str, str, bool]:
-    """What a call was aimed at, and the text a skill's path would be found in."""
+def _worktree(place: str, base: str = "") -> str:
+    """The root of the worktree of this repository that holds a place, or "" when none does.
+
+    A place is a path, taken from the folder `base` when it is relative. Its worktree is the nearest folder
+    at or above it that has a `.git`.
+    """
+    if not place:
+        return ""
+    try:
+        here = (Path(base) / place).resolve()
+        for folder in (here, *here.parents):
+            if (folder / ".git").exists():
+                return folder.as_posix() if gatelog.common_dir(folder) == gatelog.log_dir() else ""
+    except Exception:  # noqa: BLE001 - a record is kept whether or not its worktree can be found
+        pass
+    return ""
+
+
+def _target(name: str, given: object) -> tuple[str, str, bool, str]:
+    """What a call was aimed at, the text a skill's path would be found in, and the path it names, as given."""
     if not isinstance(given, dict):
-        return "", "", False
+        return "", "", False, ""
     if name == "apply_patch":
         files = PATCHED.findall(str(given.get("command", "")))
         target, cut = _path(files[0].strip()) if files else ("", False)
-        return target, "", cut
+        return target, "", cut, files[0].strip() if files else ""
     for key in PATHS:
         if isinstance(given.get(key), str):
             target, cut = _path(given[key])
-            return target, given[key], cut
+            return target, given[key], cut, given[key]
     for key in NAMES:
         if isinstance(given.get(key), str):
-            return given[key][:CUT], given[key], len(given[key]) > CUT
-    return "", "", False
+            return given[key][:CUT], given[key], len(given[key]) > CUT, ""
+    return "", "", False, ""
 
 
 def _counts(data: dict, keys: tuple[str, ...]) -> dict:
@@ -101,10 +127,13 @@ def _returned(response: object) -> dict:
 
 def _call(
     phase: str, name: str, given: object, call: str, result: str = "", seconds: float | None = None,
-    *, response: object = None,
+    *, response: object = None, cwd: object = "",
 ) -> list:
-    """A tool call's record, and beside its end a skill's record when the call loaded one."""
-    target, text, cut = _target(name, given)
+    """A tool call's record, and beside its end a skill's record when the call loaded one.
+
+    `cwd` is the session's working folder, which a relative target is taken from to find its worktree.
+    """
+    target, text, cut, path = _target(name, given)
     event = {"kind": "tool", "phase": phase, "call": call, "name": name, "target": target, "target_cut": cut}
     made = [event]
     if isinstance(given, dict) and name in ("Read", "read_file", "Grep"):
@@ -121,6 +150,8 @@ def _call(
             made.append({"kind": "skill", "name": target, "how": "tool"})
         elif read and result != "failed":
             made.append({"kind": "skill", "name": read[1], "how": "read"})
+    if aimed := _worktree(path, cwd if isinstance(cwd, str) else ""):
+        event["target_worktree"] = aimed
     return made
 
 
@@ -129,6 +160,8 @@ def _claude(event: str, data: dict) -> tuple[dict, list]:
     who |= {"agent": data.get("agent_id", ""), "agent_type": data.get("agent_type", "")}
     if event == "SessionStart":
         return who | {"agent_type": ""}, [{"kind": "session", "phase": "start", "why": data.get("source", "")}]
+    if event == "SessionEnd":
+        return who | {"agent_type": ""}, [{"kind": "session", "phase": "end", "why": data.get("reason", "")}]
     if event == "PostModelSwitch":
         return who | {"model": data.get("to_model", "")}, [{"kind": "session", "phase": "model", "why": "switch"}]
     if event in ("PostToolUse", "PostToolUseFailure"):
@@ -137,7 +170,7 @@ def _claude(event: str, data: dict) -> tuple[dict, list]:
         call = data.get("tool_use_id", "")
         return who, _call(
             "end", data.get("tool_name", ""), data.get("tool_input"), call, result, seconds,
-            response=data.get("tool_response"),
+            response=data.get("tool_response"), cwd=data.get("cwd"),
         )
     if event in ("SubagentStart", "SubagentStop"):
         return who, [{"kind": "subagent", "phase": "start" if event == "SubagentStart" else "end"}]
@@ -151,12 +184,15 @@ def _chatgpt(event: str, data: dict) -> tuple[dict, list]:
     who |= {"agent": data.get("agent_id", ""), "agent_type": data.get("agent_type", "")}
     if event == "SessionStart":
         return who, [{"kind": "session", "phase": "start", "why": data.get("source", "")}]
+    if event == "SessionEnd":
+        # Codex sends an end for the main thread alone, never for a subagent.
+        return who, [{"kind": "session", "phase": "end", "why": data.get("reason", "")}]
     if event in ("PreToolUse", "PostToolUse"):
         # Codex gives an end no exit status, and no end at all to a call that errors.
         phase, result = ("start", "") if event == "PreToolUse" else ("end", "ended")
         return who, _call(
             phase, data.get("tool_name", ""), data.get("tool_input"), data.get("tool_use_id", ""), result,
-            response=data.get("tool_response"),
+            response=data.get("tool_response"), cwd=data.get("cwd"),
         )
     if event in ("SubagentStart", "SubagentStop"):
         return who, [{"kind": "subagent", "phase": "start" if event == "SubagentStart" else "end"}]
@@ -175,12 +211,15 @@ def _gemini(event: str, data: dict) -> tuple[dict, list]:
     if event == "Stop" and who["agent"]:
         return who, [{"kind": "subagent", "phase": "end"}]
     if event == "PreToolUse":
-        return who, _call("start", name, given, call.get("id", ""))
+        return who, _call("start", name, given, call.get("id", ""), cwd=data.get("cwd"))
     if event == "PostToolUse":
         said = str(data.get("result", ""))
         exited = EXITED.match(said)
         failed = bool(data.get("error")) or bool(exited and exited[1] != "0")
-        made = _call("end", name, given, call.get("id", ""), "failed" if failed else "ok", response=data.get("result"))
+        made = _call(
+            "end", name, given, call.get("id", ""), "failed" if failed else "ok",
+            response=data.get("result"), cwd=data.get("cwd"),
+        )
         if name == "invoke_subagent" and not failed and isinstance(given, dict):
             started = SPAWNED.findall(said)
             asked = given.get("Subagents") if isinstance(given.get("Subagents"), list) else [given]
@@ -209,7 +248,15 @@ def main(argv: list[str]) -> int:
     tool, event = argv
     try:
         data = json.loads(sys.stdin.read() or "{}")
-        who, made = READERS[tool](event, data if isinstance(data, dict) else {})
+        data = data if isinstance(data, dict) else {}
+        who, made = READERS[tool](event, data)
+        if made:
+            # Each tool's event names the session's working folder `cwd`. Antigravity's is empty in a
+            # session with no workspace, and the folder this adapter was started in stands in for it.
+            cwd = data.get("cwd")
+            held = _worktree(cwd if isinstance(cwd, str) and cwd else ".")
+            for one in made:
+                one["worktree"] = held
         gatelog.session_records(tool, who, made)
     except Exception as error:  # noqa: BLE001 - a hook that cannot record must not stop the call
         print(f"hook: not recorded: {tool} {event} ({type(error).__name__}: {error})", file=sys.stderr)
