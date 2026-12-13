@@ -15,9 +15,13 @@ What it looks at:
     hooks      git is pointed at tools/hooks, and each hook there can run on any clone
     branches   local branches and worktrees that origin/main already holds, or whose upstream is gone
     sessions   each other session, a worker aside, whose hooks reported in the last ten minutes: its CLI, its
-               model and how long ago. The session log (tools/gatelog.py) is one for every worktree and
-               does not say which one a session is in, so the line is a lead wherever doctor runs. No hook
-               reports a session's end: one that was closed or cleared shows until its ten minutes are up
+               model, each worktree its records of those minutes name, the newest first, and how long ago.
+               The session log (tools/gatelog.py) is one for every worktree, so a session shows wherever
+               doctor runs. A record names the worktree its session runs in and the one its call was
+               aimed at (tools/hook.py); which worktree a shell command changed is not known, so the line
+               is a lead everywhere. A session that has ended and not started again is not named, and
+               a worktree it named only before that end is left out. Antigravity has no hook for an end,
+               and a session that was killed reports none: each shows until its ten minutes are up
     tools      every pinned tool (tools/pins.py); with the network, that gh is signed in; each vendor's CLI
     verify     whether the tree as it stands is the one verify last passed
     review     whether the tree as it stands is the one the review last stamped, or needs no review
@@ -55,6 +59,9 @@ MAIN = "origin/main"
 # A session is live when its hooks last reported within this many seconds: a lead reading a long answer, or
 # waiting on Tyler, is quiet for minutes at a time.
 LIVE = 600
+# A record this many seconds or fewer after a session's end is that session's own, written late: a hook
+# that ran in the background as the session closed.
+LATE = 5
 ACT, LEAD, FACT = "!!", "--", "  "
 Line = tuple[str, str]
 
@@ -221,8 +228,13 @@ def branches() -> Iterable[Line]:
         yield FACT, "no branch or worktree to clear"
 
 
-def recent(now: float) -> dict[tuple[str, str], tuple[float, str]]:
-    """Each session that is not a worker and reported within LIVE: its CLI and id, to its last time and model."""
+def recent(now: float) -> dict[tuple[str, str], tuple[float, str, list[str]]]:
+    """Each session that is not a worker, reported within LIVE and has not ended since.
+
+    Its CLI and id, to its last time, its model, and the worktrees its records within LIVE name, newest first.
+    A session has ended when its end is recorded, it has not started again since, and no record of it is
+    more than LATE newer than that end.
+    """
     # The log of each month those seconds fall in, read whole: other sessions and workers write to it too,
     # so no tail of a fixed size is sure to hold a quiet session's last record.
     months = sorted({time.strftime("%Y-%m", time.localtime(at)) for at in (now - LIVE, now)})
@@ -231,6 +243,9 @@ def recent(now: float) -> dict[tuple[str, str], tuple[float, str]]:
     # The spools are read first: a record that a sweep moves meanwhile is then in the log when it is read.
     spools = [Path(entry["worktree"]) / gatelog.SPOOL for entry in worktrees()]
     last: dict[tuple[str, str], float] = {}
+    ended: dict[tuple[str, str], float] = {}
+    starts: dict[tuple[str, str], list[float]] = {}
+    where: dict[tuple[str, str], dict[str, float]] = {}
     models: dict[tuple[str, str], tuple[float, str]] = {}
     for path in spools + logs:
         try:
@@ -248,6 +263,8 @@ def recent(now: float) -> dict[tuple[str, str], tuple[float, str]]:
                     at, key = float(entry["t"]), (str(entry["tool"]), str(entry["session"]))
                     worker, own = entry.get("worker"), not entry.get("agent")
                     model = str(entry.get("model") or "")
+                    phase = entry.get("phase") if entry.get("kind") == "session" and own else None
+                    folders = [entry.get(name) for name in ("worktree", "target_worktree")]
                 except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
                     continue  # a line cut short, a gate's record in a spool, or a time that is no number
                 if worker or not math.isfinite(at):
@@ -256,9 +273,52 @@ def recent(now: float) -> dict[tuple[str, str], tuple[float, str]]:
                 # gives it: a record of the session itself, since a native subagent's names its own model.
                 if model and own and at >= models.get(key, (at, ""))[0]:
                     models[key] = (at, model)
+                if phase == "end":
+                    ended[key] = max(ended.get(key, at), at)
+                elif phase == "start":
+                    starts.setdefault(key, []).append(at)
                 if now - at <= LIVE:
                     last[key] = max(last.get(key, at), at)
-    return {key: (at, models.get(key, (at, ""))[1]) for key, at in last.items()}
+                    named = where.setdefault(key, {})
+                    for folder in folders:
+                        if folder and isinstance(folder, str):
+                            named[folder] = max(named.get(folder, at), at)
+    found = {}
+    for key, at in last.items():
+        since = -math.inf
+        if key in ended:
+            end = ended[key]
+            # A session that was resumed reports its start again. Were that record lost, its later ones
+            # still show it: naming a session that has gone is the safe side to err on.
+            again = [start for start in starts.get(key, []) if start > end]
+            if at <= end + LATE and not again:
+                continue
+            # What it named before it ended, or in a record written late, is not where it is since.
+            since = min(again) if again else end + LATE
+        named = {folder: seen for folder, seen in where[key].items() if seen >= since}
+        found[key] = (at, models.get(key, (at, ""))[1], sorted(named, key=lambda folder: -named[folder]))
+    return found
+
+
+def placed(folders: list[str]) -> str:
+    """The worktrees a session's records name, as a line says them: each by its path under the main worktree."""
+    listed = worktrees()
+    main = Path(listed[0]["worktree"]).resolve() if listed else None
+    here = ROOT.resolve()
+    names = []
+    for folder in folders:
+        path = Path(folder)
+        if path == here:
+            names.append("this worktree")
+        elif path == main:
+            names.append("the main worktree")
+        elif main is not None and path.is_relative_to(main):
+            names.append(path.relative_to(main).as_posix())
+        else:
+            names.append(path.as_posix())
+    if not names:
+        return "this repository"
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def sessions() -> Iterable[Line]:
@@ -270,15 +330,15 @@ def sessions() -> Iterable[Line]:
         return
     me = gatelog.who()
     found.pop((me["tool"], me["session"]), None)
-    for (tool, _session), (at, model) in sorted(found.items(), key=lambda item: -item[1][0]):
+    for (tool, _session), (at, model, folders) in sorted(found.items(), key=lambda item: -item[1][0]):
         ago = max(0, int(now - at) // 60)
         yield LEAD, (
-            f"a {tool} session{f' ({model})' if model else ''} is live in this repository: it last reported "
+            f"a {tool} session{f' ({model})' if model else ''} is live in {placed(folders)}: it last reported "
             f"{plural(ago, 'minute')} ago. A change you did not make, in any worktree, may be its: do not edit "
             "it, stash it or switch its branch"
         )
     if not found:
-        yield FACT, f"no other session has reported in the last {LIVE // 60} minutes"
+        yield FACT, f"no other session is live: none has reported in the last {LIVE // 60} minutes and not ended since"
 
 
 def tools(network: bool) -> Iterable[Line]:

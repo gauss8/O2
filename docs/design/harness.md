@@ -423,7 +423,7 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 - Each CLI's hooks call one adapter, `tools/hook.py <tool> <event>`, which turns that CLI's event into one
   shape and runs the checks `harness/hooks.toml` lists. A check lives in `tools/check`; the hook wiring is
   generated. Built so far: the adapter records and decides nothing, and stops nothing, so there is no
-  `hooks.toml` yet, and the three wiring files are written by hand. A session's start is recorded and answered
+  `hooks.toml` yet, and the three wiring files are written by hand. A session's start and its end are recorded and answered
   as every other event is: no CLI is shown the open issues at one (Tyler, 2026-12-13). Issue #2 adds the first
   event that decides.
 - Every run of a gate and every hit is appended to the gate log with the CLI that ran it and a worker's
@@ -448,7 +448,19 @@ Built: the gates by issue #31, and what a session does between them by issue #32
 - **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
   and the reason for a dismissal, each under the reviewer's vendor, model and brief; and each waiver of a
   reviewer.
-- **A session's start**, with its model when the CLI gives one.
+- **A session's start and its end**, with the model when the CLI gives one. The end carries the CLI's reason
+  for it. Claude Code's `SessionEnd` gives one of `clear`, `resume`, `logout`, `prompt_input_exit` or `other`;
+  Codex's gives `other` today. Antigravity has no such event, so its sessions end in no record.
+- **The two worktree fields.** Every record the hook adapter writes carries `worktree`: the root of the worktree
+  of this repository that holds the session's working folder, as the CLI's event gives that folder, or an empty
+  string when the folder is in no worktree of the repository. When Antigravity's `cwd` is empty, the folder the
+  hook adapter was started in stands in. A tool call's record that is aimed at a path also carries
+  `target_worktree`: the worktree of this repository that holds the path, when one does. A relative path is
+  taken from the working folder. The two fields differ for a lead that works by path in its issue's worktree,
+  while its session's folder stays where the session began. In Claude Code that lead is a native subagent, and
+  each command it runs starts in the folder the main agent's session began in. A worktree is found from the
+  files git keeps, with no process started. Both fields are absolute paths, and both are in the session log,
+  which lies in the git directory and is never tracked.
 - **A tool call**: its name, what it was aimed at — a path, the start of a command, a name — and how it
   ended. It names the native subagent that made it, if one did, and a worker's `dispatch_id`. A file's
   content and a command's output are not kept. Every tool call's record says whether its target was cut to
@@ -466,6 +478,7 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 |---|---|---|---|
 | Wiring | `.claude/settings.json` | `.codex/hooks.json` | `.agents/hooks.json` |
 | Model | at a session's start, when given; a headless start gave none | in every event | in every event |
+| A session's end | `SessionEnd`, with its reason | `SessionEnd`, for the main thread alone; its reason is always `other` today | none: Antigravity's `Stop` fires when a turn's loop ends |
 | A tool call | its end, failed or not, with its seconds | its start and its end; no exit status, and no end for a call that errors | its start and its end, with an error or an exit code |
 | A skill load | the `Skill` call, or the command typed | a command that reads `SKILL.md` | a read of `SKILL.md` |
 | A native subagent | its start and its end | its start and its end | the call that starts it, and its own stop |
@@ -535,15 +548,21 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 
 **What a tool call waits**, measured on Tyler's PC, 25 runs each
 
-- The adapter takes about 75 ms for one event; starting Python alone is about 35 ms of that.
+- The adapter takes about 80 ms for one event (the measurement at the end of this list); starting Python alone is
+  about 35 ms of that.
 - Claude Code and Codex run it as a background hook, so a call there waits for nothing. That holds for
-  every event, a session's start included. Every record still arrived in the one run tried of each.
+  every event, a session's start included, but not a session's end: see the two `SessionEnd` entries below. Every
+  record still arrived in the one run tried of each.
 - Antigravity has no background hook and sends two events a call: about 90 ms each through `cmd`, so about
   180 ms a call.
 - Were Codex's hooks not in the background, each event would cost about 350 ms, of which 250 ms is the
   PowerShell that Codex starts to run any hook.
-- With the run id and the fields of a tool call's record, the adapter takes a median of 74 ms for one
-  event, over 25 runs.
+- The adapter's median for one tool-call event, on Tyler's PC: 78 and 81 ms before the worktree fields and the
+  session's end were added, and 82 and 85 ms with them. Each figure is 25 runs, twice over (2026-12-13).
+- The two `SessionEnd` entries are not background hooks. Claude Code's hooks page says that a background hook
+  still running when a `claude -p` run is torn down is killed, and that the hooks of `SessionEnd` share 1.5
+  seconds; so `.claude/settings.json` runs its entry in the foreground. Codex's hooks page says `SessionEnd`
+  always runs synchronously, with 1 second by default and 3 at most; `.codex/hooks.json` sets 3.
 
 **What a session's start waits**, measured on Tyler's PC, three passes of ten runs each, each pass after one
 warm-up run that was not counted
@@ -574,6 +593,9 @@ warm-up run that was not counted
   started through Codex, so its file reads are not known.
 - Whether a session lost context to compaction: no hook reports one.
 - The pattern of a search that names a folder: the folder is recorded and the pattern is lost (issue #96).
+- A session's end in Antigravity, which has no hook for one.
+- The end of a session that was killed: no end is recorded for it, so it shows until its ten minutes are up.
+- Which worktree a shell command changed: a shell command names no path, so no record says where it wrote.
 
 ## Backlog and workflow
 
@@ -619,13 +641,24 @@ in-person checks sit once they resume is not decided.
 - A lead builds each issue in a worktree of its own, `local/wt/NN`, made by
   `git worktree add local/wt/NN -b NN-short-name --no-track origin/main`, and runs every tool from there. Step 3
   of the `work-issue` skill holds it. The main checkout is not switched to an issue's branch.
-- `tools/doctor.py` has a `sessions` section. It prints one `--` line for each other session whose hooks reported
-  in the last ten minutes: its CLI, its model when its own record names one, and how many minutes ago it last
-  reported. The session running doctor is left out. With no such session it prints the fact that no other session
-  has reported in the last ten minutes.
-- That line cannot tell which worktree a session is in, so it is always a `--` line and never a `!!` line. No hook
-  reports a session's end, so a session that was closed or cleared shows until its ten minutes are up. A run from a
-  terminal that names no CLI leaves no session out.
+- `tools/doctor.py` has a `sessions` section. It prints one `--` line for each other live session: one whose hooks
+  reported in the last ten minutes and has not ended. The line gives its CLI, its model when its own record names
+  one, how many minutes ago it last reported, and each worktree its records of the last ten minutes name, under
+  either worktree field, the newest first: "this worktree" for the one doctor runs in, "the main worktree", and
+  otherwise the path under the main worktree, such as `local/wt/NN`. A session whose records name no worktree,
+  as those written before the worktree fields, is said to be live "in this repository". The session running
+  doctor is left out. With no other live session it prints, as a fact, that no other session is live.
+- A session has ended when its end is recorded, no start of it is recorded after that end, and none of its
+  records is more than five seconds newer than the end. The five seconds let a background hook's record, written
+  as the session closed, still count as the session's. A session that is resumed reports its start again and is
+  named again, with the worktrees its records name from that start on: one it named before its end, or in a record
+  written late, is left out. A session with no end recorded shows until its ten minutes are up: an Antigravity session, a
+  session whose process was killed, and a Codex session until Tyler has reviewed the `SessionEnd` entry of
+  `.codex/hooks.json` in Codex's `/hooks` screen.
+- The line is a `--` line everywhere, never a `!!` line, and for a session that reported in the worktree doctor runs
+  in it says "in this worktree" (Tyler, 2026-12-13). The worktree of a session is known only from the paths its
+  calls name and from its working folder, and a shell command names no path, so the line can be wrong about where
+  a session works. A run from a terminal that names no CLI leaves no session out.
 - In its `branches` section, doctor never lists the main worktree as clutter, and does not list a branch that a
   worktree has checked out: that worktree's line speaks for it. A worktree whose HEAD `origin/main` holds and that
   has uncommitted changes is a `--` line: the changes may be another lead's work, and are left as they are. A clean
@@ -1037,7 +1070,8 @@ From the stack study, and accepted by Tyler:
 - `returned` on a Claude Code tool call other than `Read` and `Grep`, in a live run.
 - A relative path in a hook event is resolved from the folder the hook adapter runs in. For Antigravity's
   wiring that is `.agents/`, so the call would be recorded under that folder. No record has shown a CLI send
-  a relative path (issue #96).
+  a relative path (issue #96). For `target_worktree`, a relative path is taken from the session's working folder
+  instead, and no live event has shown that either.
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
 - Whether GPU tests may each open a device side by side on that driver, as nextest would run them. One
   `wgpu` engine is reported to have hit driver crashes on Windows that way: issue #23.
@@ -1195,3 +1229,14 @@ From the stack study, and accepted by Tyler:
   Codex or Antigravity running the tool, whose sandbox may not reach the desktop session; a system that is not
   Windows, but for a trial that told the script it was on one; what a click on a pop-up does; a pop-up raised while Do
   Not Disturb is on.
+- The session records of issue #86 (2026-12-13), in a scratch clone with one linked worktree. Made-up events in
+  each CLI's shape went through `tools/hook.py`, and `tools/doctor.py` ran on the log they wrote, from the main
+  worktree and from the linked one. Tried once with a headless Claude Code session, version 2.1.346, run by
+  `claude -p` on the small model with the real wiring: its start, a read of a file in the linked worktree and its
+  end, with reason `other`, were all recorded. The read had `worktree` set to the clone's main worktree and
+  `target_worktree` to the linked one. `tools/doctor.py` left that session out; doctor as it was before the
+  session's end was recorded named it from the same log.
+- Not tried for the session records: a Codex session's end in a live session, since Codex runs a changed project
+  hook only once it is reviewed in its `/hooks` screen; the end of an interactive session of any CLI, by an exit,
+  `/clear` or `/resume`; Codex closing a conversation after 30 idle minutes; what `cwd` holds in a live event of
+  Codex or Antigravity; and a relative path in a live event.
