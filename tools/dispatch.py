@@ -14,7 +14,8 @@ The three CLIs, each unmodified and signed in with its own plan:
     gemini    agy -p        the prompt as an argument, which is what caps a prompt's length; plan mode,
                             because agy's docs say a run with no mode named picks auto, which
                             approves edits
-A worker may read the repo and changes nothing. harness/models.toml names the models and each vendor's
+A worker may read the repo and changes nothing. READS says what each CLI reads with under those flags, for a
+prompt to tell its worker. harness/models.toml names the models and each vendor's
 default effort; a caller may ask for another of EFFORTS. It also says which model a brief's tier means for a
 vendor: `tier()`.
 
@@ -55,6 +56,24 @@ CLI = {"claude": "claude", "chatgpt": "codex", "gemini": "agy"}
 # Windows caps a command line at 32,767 characters and agy takes its prompt as an argument. The cap holds
 # for every vendor, so the same prompt can always go to all three.
 MAX_PROMPT = 30_000
+# What a worker reads with under the flags `_command()` gives its CLI: a prompt tells its worker, so that it
+# makes no other call. The three differ, and agy's was read off its runs: plan mode declines `run_command`,
+# its one way to list or to search, and a run with a declined call returns no answer. A flag that moves in
+# `_command()` moves its line here.
+READS = {
+    "claude": (
+        "the Read, Glob and Grep tools: open a file, find files by a pattern, search what files hold. "
+        "No shell command."
+    ),
+    "chatgpt": (
+        "shell commands that only read, in a sandbox that refuses a write: print a file, list a folder, "
+        "search the repository."
+    ),
+    "gemini": (
+        "`read_file` alone: open a file by its path. `run_command` is declined here, and nothing lists a "
+        "folder or searches, so take each path from the file list."
+    ),
+}
 TIMEOUT = 900
 # The reasoning efforts all three CLIs take.
 EFFORTS = ("low", "medium", "high")

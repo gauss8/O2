@@ -632,7 +632,24 @@ the gate was not tried.
   own terminal, gives `--author` or is refused.
 - **What a reviewer is given.** The diff from where the branch left `origin/main`, as a file under
   `local/`, since a prompt is capped; and the issue's title and body when Tyler's account wrote them. Never
-  the author's account of the change, so never the reason for a dismissal.
+  the author's account of the change, so never the reason for a dismissal. A `bug-reviewer` is also given
+  two lists, written under `local/review/` beside the diff for each reading, from the tree that reading
+  reads: the **file list**, every path of that tree outside `docs/`; and the **names list**, a row
+  `name path:line` for each use, in a Python file of that tree, of a name the diff changes. Both are named by
+  their trees, so two reviewers of one diff get the same two files, and neither holds any part of a report.
+  A `house-reviewer` is given neither. A list is an aid: where it disagrees with a file, the reviewer goes by
+  the file and says under `Unread` that the list was wrong.
+- **What a worker reads with.** `tools/dispatch.py`'s `READS` table gives, for each CLI, what its worker
+  reads with under the flags `_command()` gives it, and the prompt's `Your reads` line states that: Claude
+  Code the Read, Glob and Grep tools and no shell command; Codex shell commands that only read, in a sandbox
+  that refuses a write; Antigravity `read_file` alone, its plan mode declining `run_command`. No flag changed,
+  and a reviewer makes no tool call its line does not name. Measured in a scratch clone at `d1489a5`: under
+  the brief as it was, Antigravity's worker returned no report on one of the three scratch changes, each of
+  the three times it was tried: each of its six runs there ended on one declined `run_command` (a `git grep`
+  or a `Select-String`). Every run that held a declined call returned nothing, and no run without one failed. With
+  the reads line and the file list, and then the names list too, all ten cells of each were accepted on the
+  first attempt with no declined call. With the names list Antigravity's worker made 122 `read_file` calls over
+  five runs, against 188 with the file list alone, in 566 s against 705 s.
 - **What it returns.** Findings in its brief's fixed block — the file, the line, the claim and how it
   fails — and what it left unread. It reports; it does not pass or fail the change. A report the script
   cannot parse is not a review, and neither is one without the word its diff file ends on, which is what
@@ -924,3 +941,13 @@ From the stack study, and accepted by Tyler:
   `codex exec` answered that its context held no list, and no start of a Codex session is in the session
   log, since Codex runs a project's hooks only once they are reviewed in its `/hooks` screen. That Codex is
   given the same answer is read from its source, not from a run.
+- Claude as a `bug-reviewer` with the two lists: only ChatGPT and Gemini have read with them.
+- The names list on a change under `crates/`. It reads Python alone, so a Rust or Slang name has no rows; such
+  a change gets the file list, and the names list's last lines name the changed files that are not Python.
+- A list that is wrong or cut short, given to a model on purpose. In the review of issue #60 ChatGPT did
+  say under `Unread` that the names list left out a nested function.
+- The two lists on a larger tree. This one has 65 paths outside `docs/` and 23 Python files.
+- Whether Codex declines a call. Its worker's runs leave no hook events, so only Antigravity's tool calls were
+  counted.
+- The `house-reviewer`'s brief still tells it to read with a shell command that searches, and its step 6
+  searches `crates/`. It is given no reads line and no list: issue #65.

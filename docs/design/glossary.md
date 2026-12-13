@@ -122,6 +122,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **reviewer** — a worker that reads a change and reports findings.
 - **reading** — one pass by one reviewer over a diff. A reviewer reads a change twice at most. Not: review
   round.
+- **file list** — the file a `bug-reviewer` is given for one reading: every path of the tree that reading reads,
+  outside `docs/`. Its last line gives the count.
+- **names list** — the file a `bug-reviewer` is given for one reading: a row `name path:line` for each use, in a
+  Python file of that tree, of a name the diff changes.
 - **finding** — one defect a reviewer reports: the file, the line, the claim and how it fails. The lead
   fixes it or dismisses it.
 - **dismissal** — the lead's written reason for leaving a finding unfixed. Tyler sees each one.
