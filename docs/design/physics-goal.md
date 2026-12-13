@@ -12,9 +12,11 @@ had to assume what the game was. It is a first cut, not yet a set of scenes that
   granular material. None is a visual effect laid over the others.
 - **Terrain:** destructible, tunnels and overhangs included. The ground is something players break and
   dig through, not only what things rest on. Added by Tyler on 2026-12-07: no headline implied it.
-- **Scale:** simulate what needs to interact in the heavy scene, even when millions of objects interact
-  at once. The target is 60 frames a second on the RX 9070 XT. A particle of water or sand counts as
-  one object, as a brick does. The target is one total across all kinds. (Tyler, 2026-12-13)
+- **Scale:** the heavy scene holds millions of objects present, and the engine simulates only what needs
+  to interact, even when millions of objects interact at once. The target is 60 frames a second on the
+  RX 9070 XT. Whether that must hold with millions active at once is not decided; it waits on issue #77.
+  A particle of water or sand counts as one object, as a brick does. The target is one total across all
+  kinds, and terrain counts by the glossary's rule for objects present. (Tyler, 2026-12-13)
 - **Multiplayer:** not decided. Until it is, a choice should not close off matching results across
   machines where keeping it open is cheap.
 - **Performance:** as fast as it can be made while meeting everything above. A method of our own design

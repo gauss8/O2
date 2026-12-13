@@ -175,7 +175,10 @@ The solver's own words arrive with its design and are added then.
 - **frame** — one rendered image, and the turn of the frame loop that makes it.
 - **object** — one simulated thing at the scene's stated resolution. A brick counts as one, as does
   a particle of water or sand. A change in how it is stored leaves the count alone.
-- **objects present** — all objects in the scene at a given instant, including those at rest.
+- **objects present** — all objects in the scene at a given instant, including those at rest. Terrain
+  counts once it has moved or been interacted with: something acts on it in a way the engine must work
+  out for that terrain itself, as when it is dug, hit, loaded until it gives, or wetted. A thing merely
+  resting on solid terrain does not make that terrain count. (Tyler, 2026-12-13)
 - **objects actively simulated** — the distinct objects whose individual physical state the simulation
   evaluates or advances during a step. Count each once, even if several contacts involve it.
 - **groups processed** — the distinct collections of objects the simulation examines or updates as
