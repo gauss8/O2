@@ -64,7 +64,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   rules/                   # ast-grep rules for Rust and Slang
   hooks/                   # git commit-msg, pre-push and reference-transaction
   doctor.py  generate.py  dispatch.py  hook.py  gatelog.py
-  issue.py                 # files an issue from a draft
+  issue.py                 # files an issue from a draft; lists the open issues and the ready ones
   land.py                  # opens a pushed branch's pull request, merges it, clears what has landed
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
 
@@ -405,8 +405,12 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 - The review stamp is written by the script that ran the reviewer, so it works for all three CLIs.
 - Each CLI's hooks call one adapter, `tools/hook.py <tool> <event>`, which turns that CLI's event into one
   shape and runs the checks `harness/hooks.toml` lists. A check lives in `tools/check`; the hook wiring is
-  generated. Built so far: the adapter records and decides nothing, so there is no `hooks.toml` yet, and
-  the three wiring files are written by hand. Issue #2 adds the first event that decides.
+  generated. Built so far: the adapter records and decides nothing, and stops nothing, so there is no
+  `hooks.toml` yet, and the three wiring files are written by hand. At a session's start it answers with the
+  open issues, when the session begins with an empty context: a new session, or one just cleared. A resumed
+  or compacted session, a native subagent and a worker from `dispatch.py` get none. Claude Code shows the
+  list to the person and to the model; Codex is given the same answer; Antigravity gives the person no text
+  for a start, so there the model alone has it. Issue #2 adds the first event that decides.
 - Every run of a gate and every hit is appended to the gate log with the CLI that ran it, so a tally can show
   which rules fire, which never do, and how the three vendors compare. That tally is the harness research;
   "What is recorded" below has what the log holds.
@@ -485,12 +489,20 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 **What a tool call waits**, measured on Tyler's PC, 25 runs each
 
 - The adapter takes about 75 ms for one event; starting Python alone is about 35 ms of that.
-- Claude Code and Codex run it as a background hook, so a call there waits for nothing. Every record
-  still arrived in the one run tried of each.
+- Claude Code and Codex run it as a background hook, so a call there waits for nothing. That holds for
+  every event but a session's start, which waits for the open issues (below). Every record still arrived
+  in the one run tried of each.
 - Antigravity has no background hook and sends two events a call: about 90 ms each through `cmd`, so about
   180 ms a call.
 - Were Codex's hooks not in the background, each event would cost about 350 ms, of which 250 ms is the
   PowerShell that Codex starts to run any hook.
+
+**What a session's start waits**, measured on Tyler's PC, ten runs each
+
+- With the open-issues list: about 880 ms (692 to 1,131 ms). For a start that shows none: about 90 ms.
+- One read of GitHub is about 0.5 s of that. A start waits five seconds at most for GitHub; when the issues
+  cannot be read, the answer is one line that says why, and the session goes on.
+- At 21 open issues the list is about 710 words in the model's context.
 
 **Not recorded**
 
@@ -539,6 +551,14 @@ in-person checks sit once they resume is not decided.
   nothing blocks is listed beside the work that can start. GitHub's `has:parent-issue`, `no:parent-issue`,
   `has:sub-issue` and `no:sub-issue` filters were tried on gh 2.106.0, and each filters on the relation
   its name gives.
+- `python tools/issue.py --open` lists the whole backlog that the account `gh` runs as filed: every open
+  issue, newest first, one line each, with its number, title, labels and the first sentence under "What and
+  why", cut to 140 characters. A body with no such slot, or with nothing under it, gives its own first
+  sentence. The first line counts the issues and names the account. An open issue another account filed is
+  counted in a last line and never shown, since its text is data. An account that GitHub says cannot write
+  to the repository is refused with one line that names `gh auth switch`, and the view exits 2. It reads the
+  newest 100 in one GraphQL call; a further line counts any it did not read. A session's start shows this
+  list (see "Three vendors under one lead").
 - Filing is `tools/issue.py`, and nothing else files. Three other tools call `gh`: `tools/land.py`, for
   pull requests; the `issue-open` check, which reads whether a number is an open issue; and
   `tools/review.py`, which reads an issue for its reviewers. The last two write nothing, and all three ask
@@ -898,3 +918,9 @@ From the stack study, and accepted by Tyler:
 - The `work-issue` skill, the lead's steps for one issue. It was followed once, by a Claude Code lead, on
   issue #20 itself, on a branch that already existed. Not tried: a lead in Codex or Antigravity following
   it; step 3's new branch; step 4's `engine` path; and step 6 on a change that owes no review.
+- The open-issues list at a session's start, built under #51. No interactive session of any CLI has shown it
+  on the screen. Not tried: a session cleared or resumed inside a CLI itself, and Antigravity after a resume,
+  whose start event gives no reason and is always read as a new session. Codex was not run here: one headless
+  `codex exec` answered that its context held no list, and no start of a Codex session is in the session
+  log, since Codex runs a project's hooks only once they are reviewed in its `/hooks` screen. That Codex is
+  given the same answer is read from its source, not from a run.
