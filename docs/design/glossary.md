@@ -24,12 +24,17 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **CLI** — the program that runs a vendor's models here: Claude Code for Claude, Codex for ChatGPT and
   Antigravity, `agy`, for Gemini. Not: coding tool.
 - **session** — one conversation in a CLI.
-- **agent** — any model at work in the repository, the lead or a worker.
-- **the lead** — the session Tyler talks to. It builds a harness issue itself and hands other work to
-  workers. Not: lead session, orchestrator, main context.
+- **agent** — any model at work in the repository: the lead, a worker or the main agent.
+- **the lead** — the agent that builds one issue by the `work-issue` skill, and hands other work to
+  workers. In Claude Code it is a native subagent that the main agent starts for the issue; in Codex and
+  Antigravity it is the session Tyler talks to. It builds a harness issue itself. Not: lead session,
+  orchestrator, main context.
+- **main agent** — in Claude Code, the session Tyler talks to. It starts a lead for each issue he names,
+  puts the lead's questions to him unchanged and sends his answers back, and commits and pushes on his word.
 - **worker** — a model run that the lead or a tool starts under a brief, and that reports back. Not:
   subagent.
-- **native subagent** — a worker that a CLI starts by its own means, and not through `tools/dispatch.py`.
+- **native subagent** — what a CLI starts by its own means, and not through `tools/dispatch.py`. It is a
+  worker, except the lead in Claude Code, which is a native subagent and no worker.
 - **model run** — one call of a vendor's CLI through `tools/dispatch.py`, recorded in the run log.
 - **brief** — the file under `harness/agents/` that defines a worker: its class, its tier, its tool calls
   and its report template.
