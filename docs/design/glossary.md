@@ -99,7 +99,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **register** — the table of the rulings that stand, one row each. A plan in `docs/design/harness.md`.
 - **report** — what a worker returns, ending in its brief's template. It gives findings and no verdict.
 - **build report** — the lead's account of one build, posted as a comment on its issue: what was built,
-  what was tripped, what was not tried, and each choice that was the lead's own. Not: lead's report.
+  what was tripped, what was not tried, the review's dismissals, each question put to the dev with his
+  ruling or its issue, and each choice that was the lead's own. Its slot "Open, for the dev" must read
+  `none` for a push to pass. Not: lead's report.
 - **slot** — a named part of a template, an issue's or a report's, that is always filled. An empty one
   reads "none".
 - **public bar** — what any text that can reach GitHub is held to: no other project's internals, no local

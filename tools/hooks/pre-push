@@ -4,9 +4,10 @@
 # network does.
 # verify checks the working tree, so the push must be of HEAD and the tree must be clean; a push to a tag or
 # a branch delete carries no new tree and passes. A tag pushed to a branch is a branch push.
-# Before verify come the checks verify cannot run (tools/check --push). Two need the network: the branch
-# holds origin's main, and every issue number in a subject is an open issue. One needs the review, which
-# comes after verify: the tree carries its stamp from tools/review.py, unless the push changes only docs/.
+# Before verify come the checks verify cannot run (tools/check --push). Three need the network: the branch
+# holds origin's main, every issue number in a subject is an open issue, and the branch's issue carries a
+# build report that leaves no question open for the dev. One needs the review, which comes after verify:
+# the tree carries its stamp from tools/review.py, unless the push changes only docs/.
 zero=0000000000000000000000000000000000000000
 head=$(git rev-parse HEAD)
 branch=0
