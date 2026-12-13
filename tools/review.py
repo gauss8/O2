@@ -37,6 +37,14 @@ title and body when the account gh runs as wrote it. On a second reading, its ow
 fixed. Never the author's account of the change, so never a reason for a dismissal. The `house-reviewer`'s
 diff holds what the change does under crates/ and nothing else: its rulebook is for the code there.
 
+A `bug-reviewer` is given three lines more, to reach a caller the diff does not show: the reads its CLI has
+(dispatch.READS), since one of the three can neither list a folder nor search; the file list, every path of
+the tree it reads; and the names list, a row for each place a Python file uses a name the diff defines,
+changes or removes. Both lists are files beside the diff, written anew for each reading from the tree it
+reads, so both reviewers of one tree are given the same two files and neither holds a word of a report.
+Each names its tree on its first line and its count on its last. The names list matches by name alone,
+and its last lines name each file it could not read: names_list() has which.
+
 The diff runs from where the branch left origin/main to the working tree, with docs/ left out: a change
 under docs/ is not reviewed. The stamp is keyed the same way, by the hash of the tree without docs/, so a
 decisions entry written after the review leaves the stamp standing and any other edit makes it stale.
@@ -80,6 +88,7 @@ Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, o
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import json
 import os
@@ -134,6 +143,12 @@ RULEBOOK = re.compile(r"SKILL\.md|(?<![\w/.-])rulebook(?!\.\w|[\w/-])", re.IGNOR
 # A slot of the brief's report block left as the brief has it.
 UNFILLED = re.compile(r"<[^<>]*>")
 PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*\d+)?")
+# A hunk's header in a diff: where it starts on each side, and how many lines it holds there.
+HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+# The files the names list reads.
+NAMED = ".py"
+# How a row of the names list ends where the name is defined.
+DEFINED = " defined"
 
 
 def git(*args: str, stdin: str | None = None) -> str:
@@ -142,6 +157,11 @@ def git(*args: str, stdin: str | None = None) -> str:
         ["git", *args], cwd=ROOT, input=stdin, capture_output=True, text=True, encoding="utf-8", check=True
     )
     return done.stdout
+
+
+def raw(*args: str) -> bytes:
+    """What a git command printed, as bytes: a file's content is not always UTF-8, and git() reads only that."""
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=True).stdout
 
 
 def now() -> str:
@@ -277,10 +297,174 @@ def issue_text(number: int | None) -> tuple[str, str]:
     return f"#{number}: {held['title']}\n\n{body}", f"the reviewers are given issue #{number}"
 
 
-def prompt_for(body: str, diff: str, lines: int, stat: str, earlier: list[dict] | None, given: str, part: str) -> str:
+def paths_of(tree: str) -> list[str]:
+    """Every path of a tree."""
+    return [path for path in git("ls-tree", "-r", "-z", "--name-only", tree).split("\0") if path]
+
+
+def file_list(key: str) -> tuple[str, int]:
+    """The file list of the tree `key`, and how many paths it holds: a reviewer opens a file by a path from it."""
+    paths = paths_of(key)
+    head = f"files of tree {key}, {UNREVIEWED}/ left out: {len(paths)} paths"
+    return "\n".join([head, *paths, f"end of the file list: {len(paths)} paths"]) + "\n", len(paths)
+
+
+def python_of(tree: str, path: str) -> ast.Module | None:
+    """A Python file of a tree, parsed; None if it does not parse. Its bytes are read as Python reads a file's."""
+    try:
+        return ast.parse(raw("show", f"{tree}:{path}"))
+    except (SyntaxError, ValueError):  # ValueError: a NUL byte
+        return None
+
+
+def touched(source: ast.Module, spans: list[range]) -> set[str]:
+    """The names whose definition holds a line of `spans`: those a module or a class defines, in a block or not.
+
+    A function, a class, a type alias, and each name an assignment binds, whether one alone, several unpacked,
+    or a class's field. A function inside a function has no name here: its outer function has.
+    """
+
+    def hit(node: ast.stmt) -> bool:
+        first = min([node.lineno, *(line.lineno for line in getattr(node, "decorator_list", []))])
+        return any(first < span.stop and span.start <= (node.end_lineno or first) for span in spans if span)
+
+    def bound(target: ast.expr) -> set[str]:
+        if isinstance(target, ast.Name):
+            return {target.id}
+        if isinstance(target, ast.Starred):
+            return bound(target.value)
+        parts = target.elts if isinstance(target, ast.Tuple | ast.List) else []
+        return {name for part in parts for name in bound(part)}
+
+    def inside(node: ast.stmt) -> list[ast.stmt]:
+        """The statements a block holds: an `if`, a `try` with its handlers, a `with`, a loop, a `match`."""
+        held: list[ast.stmt] = []
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.stmt):
+                held.append(child)
+            elif isinstance(child, ast.ExceptHandler | ast.match_case):
+                held += child.body
+        return held
+
+    def defined(body: list[ast.stmt]) -> set[str]:
+        names: set[str] = set()
+        for node in filter(hit, body):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                names.add(node.name)
+            elif isinstance(node, ast.ClassDef):
+                names |= {node.name} | defined(node.body)
+            elif isinstance(node, ast.Assign):
+                names |= {name for target in node.targets for name in bound(target)}
+            elif isinstance(node, ast.AnnAssign | ast.AugAssign):
+                names |= bound(node.target)
+            elif isinstance(node, ast.TypeAlias):
+                names |= bound(node.name)
+            else:
+                names |= defined(inside(node))
+        return names
+
+    return defined(source.body)
+
+
+def names_list(start: str, key: str) -> tuple[str, int]:
+    """The names list of the diff from `start` to `key`, and how many rows it holds.
+
+    A name is in it when a line the diff takes out or puts in sits in its definition, as touched() finds
+    one. A row is a place a Python file of `key` uses such a name: as a name, as an attribute, as a keyword in
+    a call, in an import, or where it is defined. A use under another name that an import gives it,
+    `from issue import asked as ask`, has a row too, wherever a file uses that other name. Only the name is
+    matched, so another module's function of the same name has rows too, and the brief says so. Its last
+    lines name each file it could not read: one that is not Python, one that does not parse, and one whose
+    changed names could not all be found.
+    """
+    sides = ((start, set(paths_of(start))), (key, set(paths_of(key))))
+    changed = git("diff", "--no-ext-diff", "--no-renames", "-z", "--name-only", start, key).split("\0")
+    changed = [path for path in changed if path]
+    names: set[str] = set()
+    unfound: set[str] = set()
+    for path in (path for path in changed if path.endswith(NAMED)):
+        spans: tuple[list[range], list[range]] = ([], [])
+        # As text whatever an attribute says of the file, and as bytes: no `-diff` and no Latin-1 line hides a hunk.
+        patch = raw("diff", "--no-ext-diff", "--no-color", "--no-renames", "--text", "-U0", start, key, "--", path)
+        for hunk in HUNK.finditer(patch):
+            at, taken, to, put = (1 if part is None else int(part) for part in hunk.groups())
+            spans[0].append(range(at, at + taken))
+            spans[1].append(range(to, to + put))
+        for (tree, held), lines in zip(sides, spans, strict=True):
+            source = python_of(tree, path) if path in held else None
+            if source is not None:
+                names |= touched(source, lines)
+            elif path in held:
+                unfound.add(path)
+    sources = {path: python_of(key, path) for path in sorted(sides[1][1]) if path.endswith(NAMED)}
+    unparsed = sorted(path for path, source in sources.items() if source is None)
+    # The other names an import gives a changed name, in any file: each to the names it may stand for.
+    others: dict[str, set[str]] = {}
+    for source in filter(None, sources.values()):
+        for node in ast.walk(source):
+            for alias in node.names if isinstance(node, ast.ImportFrom) else []:
+                if alias.asname and alias.name in names:
+                    others.setdefault(alias.asname, set()).add(alias.name)
+    rows: dict[tuple[str, str, int], str] = {}
+    for path, source in sources.items():
+        for node in ast.walk(source) if source is not None else []:
+            mark, renamed = "", False
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                used, mark = [node.name], DEFINED
+            elif isinstance(node, ast.Name | ast.Attribute):
+                used, renamed = [node.id if isinstance(node, ast.Name) else node.attr], True
+            elif isinstance(node, ast.keyword):
+                used = [node.arg]
+            elif isinstance(node, ast.alias):
+                used = [node.name.rsplit(".", 1)[-1], node.asname]
+            else:
+                continue
+            found = [(word, mark) for word in used if word in names]
+            if renamed:
+                found += [(name, f" as {used[0]}") for name in others.get(used[0], ())]
+            for name, how in found:
+                place = (name, path, node.lineno)
+                # On one line a definition stands over a use, and a use under another name over a bare one.
+                rows[place] = max(rows.get(place, ""), how, key=lambda held: (held == DEFINED, held))
+    other = [path for path in changed if not path.endswith(NAMED)]
+    listed = [
+        f"names of tree {key}: {len(rows)} rows, `name path:line`, one for each place a Python file uses a name "
+        "whose definition the diff changes: a name that a Python file or a class in it defines. "
+        "Matched by the name alone. A function inside a function has no rows of its own.",
+        *(f"{name} {path}:{line}{rows[name, path, line]}" for name, path, line in sorted(rows)),
+        f"changed and not Python, so a name it holds has no rows: {', '.join(other) or 'none'}",
+        f"Python that does not parse, so no use inside it has a row: {', '.join(unparsed) or 'none'}",
+        "changed Python whose changed names could not all be found, so some have no rows: "
+        f"{', '.join(sorted(unfound)) or 'none'}",
+        f"end of the names list: {len(rows)} rows",
+    ]
+    return "\n".join(listed) + "\n", len(rows)
+
+
+def aids_for(review: str, vendor: str, start: str, key: str, folder: Path) -> str:
+    """The lines of a bug-reviewer's prompt that name its reads and its two lists, which this writes beside the diff.
+
+    The lists are named by the trees they are made from and not by the reviewer: two reviewers of one diff are
+    given the same two files.
+    """
+    text = f"Your reads: {dispatch.READS[vendor]}\n"
+    made = (
+        ("The file list", folder / f"{review}-{key[:8]}-files.txt", file_list(key), "paths"),
+        ("The names list", folder / f"{review}-{start[:8]}-{key[:8]}-names.txt", names_list(start, key), "rows"),
+    )
+    for title, path, (listed, count), unit in made:
+        path.write_text(listed, encoding="utf-8")
+        text += f"{title}: `{path.relative_to(ROOT).as_posix()}`, {count:,} {unit}\n"
+    return text
+
+
+def prompt_for(
+    body: str, diff: str, lines: int, stat: str, earlier: list[dict] | None, given: str, part: str, aids: str = ""
+) -> str:
     """The brief, then the change as data. `earlier` is None on a first reading.
 
-    `part` says which part of the change the diff holds, and is empty when it holds all of it.
+    `part` says which part of the change the diff holds, and is empty when it holds all of it. `aids` is
+    what aids_for() gives a bug-reviewer, and empty for any other brief.
     A list of earlier findings too long for the prompt is written beside the diff, whole, and named.
     """
     if len(stat) > STAT_MAX:
@@ -288,7 +472,7 @@ def prompt_for(body: str, diff: str, lines: int, stat: str, earlier: list[dict] 
     reading = "the first: the diff is the whole change"
     if earlier is not None:
         reading = "the second: the diff is what changed since you last read"
-    text = f"{body}\n\n## The change\n\nReading: {reading}\nThe diff: `{diff}`, {lines:,} lines{part}\n\n"
+    text = f"{body}\n\n## The change\n\nReading: {reading}\nThe diff: `{diff}`, {lines:,} lines{part}\n{aids}\n"
     text += f"Files changed:\n{stat.rstrip()}\n"
     if earlier is not None:
         listed = "\n".join(f"- {found['path']}:{found['line']}: {found['claim']}" for found in earlier) or "none"
@@ -423,7 +607,8 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         earlier = None
         if state["reviewers"][vendor]["readings"]:
             earlier = [found for found in unread_back(state) if found["vendor"] == vendor]
-        prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part)
+        aids = "" if within else aids_for(state["id"], vendor, start, key, folder)
+        prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part, aids)
 
     def one(vendor: str) -> dispatch.Run:
         reviewer = state["reviewers"][vendor]
