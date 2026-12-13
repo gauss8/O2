@@ -33,6 +33,9 @@ The session log is kept beside it the same way, `o2-session-YYYY-MM.jsonl`: what
 gates, as tools/hook.py reads it from each tool's hook events. Its records are a session's start, a tool
 call's start or end, a skill load, and a subagent's start or end; hook.py's docstring has each. A tool
 call counts as failed when its end says so, or when it has a start and no end.
+A worker's records carry `dispatch_id` when tools/dispatch.py supplied one: the id of its model run in the
+run log, which holds even when two workers run at once. A gate's `run` and a CLI's `session` still identify
+their own records.
 
 Gates call `Run`, and `record()` for hits alone. Neither raises: a gate's verdict must not depend on
 whether it was logged. A rule that has never fired is not proven useless; models may simply be following
@@ -66,6 +69,8 @@ GATES = ("verify", "check", "hit")
 SOURCE = "O2_SOURCE"
 # Set by verify for its steps: the id of its run, which a check run under it records as its parent.
 PARENT = "O2_RUN"
+# Set by tools/dispatch.py in a worker's environment: the id of its model run, which its records carry.
+DISPATCH_ID = "O2_DISPATCH_ID"
 UNNAMED = "unnamed"
 # Each tool, a name its CLI sets in the environment of a command a session runs, and the name that holds
 # the session's id. A lead that starts another tool's CLI by hand leaves its own names in that CLI's
@@ -118,6 +123,15 @@ def entries(name: str = NAME) -> list[dict]:
     return found
 
 
+def _worker() -> dict:
+    """Whether tools/dispatch.py started this process as a worker, and the id of its model run when it gave one."""
+    worker = bool(os.environ.get("O2_DISPATCHED"))
+    identity = {"worker": worker}
+    if worker and (dispatch_id := os.environ.get(DISPATCH_ID)):
+        identity["dispatch_id"] = dispatch_id
+    return identity
+
+
 def who() -> dict:
     """The tool running this process, its session id, and whether tools/dispatch.py started it.
 
@@ -125,11 +139,10 @@ def who() -> dict:
     """
     env = os.environ
     named = env.get("O2_AGENT", "")
-    worker = bool(env.get("O2_DISPATCHED"))
     for tool, mark, session in MARKS:
         if env.get(mark) and named in ("", tool):
-            return {"tool": tool, "session": env.get(session, ""), "worker": worker}
-    return {"tool": named or UNNAMED, "session": "", "worker": worker}
+            return {"tool": tool, "session": env.get(session, ""), **_worker()}
+    return {"tool": named or UNNAMED, "session": "", **_worker()}
 
 
 def _stamp(kind: str, source: str, run: str) -> dict:
@@ -228,7 +241,7 @@ def session_records(tool: str, who: dict, made: list[dict]) -> None:
         "t": round(time.time(), 3),
         "source": "hook",
         "tool": tool,
-        "worker": bool(os.environ.get("O2_DISPATCHED")),
+        **_worker(),
         **who,
     }
     _append([{**shared, **one} for one in made], SESSIONS, [ROOT])
