@@ -383,8 +383,10 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 ## Three vendors under one lead
 
 - **Claude Code is the interactive interface**, chosen for vendor-terms and subfolder-loading reasons rather
-  than a capability claim. The lead is a session there, and builds a harness issue itself. It stays out of
-  direct engine edits and delegates those builds to isolated worktrees, where **all three vendors build and
+  than a capability claim. In Claude Code the lead is a native subagent that the main agent starts for each
+  issue Tyler names; the session he talks to builds none of it (Tyler, 2026-12-13). In Codex and Antigravity the
+  lead is the session Tyler talks to, and builds a harness issue itself. The lead stays out of direct engine
+  edits and delegates those builds to isolated worktrees, where **all three vendors build and
   review**: Claude through native subagents in worktrees, ChatGPT through `codex exec` and Gemini through
   `agy -p`.
 - **Orchestration lives in Python, not prose.** `tools/dispatch.py` owns cross-vendor invocation, vendor
@@ -544,6 +546,34 @@ and design, a design review before a build, the build in a worktree, the landing
 only on Tyler's word. The push agent then opens the pull request and merges it. The
 `work-issue` skill holds the lead's steps for one issue, each with the tool that holds it. Where Tyler's
 in-person checks sit once they resume is not decided.
+
+**How a named issue starts** (Tyler, 2026-12-13)
+
+- In Claude Code, the session Tyler names an issue to is the main agent, and builds none of the issue. It starts
+  a native subagent for the issue with the Agent tool: type `general-purpose`, never a fork, with neither `model`
+  nor `effort` given, and a prompt that gives the issue, the `work-issue` skill and Tyler's message, quoted. That
+  native subagent is the lead, for steps 1 to 8 of the skill. When Tyler names an issue whose lead the main agent
+  can still reach, the message goes on to that same native subagent, and no second one is started.
+- The lead has no question dialog, so it cannot put a question to Tyler. It stops and sends each question back to
+  the main agent as choices, and then its report. The main agent puts each question to him unchanged and sends his
+  answer to the same native subagent, which goes on with its context intact. After step 8 the lead sends its report
+  back and commits nothing. Step 9 is the main agent's, done from the issue's worktree, `local/wt/NN`: it tells
+  Tyler what the build report holds, and on his word it commits and pushes there.
+- The native subagent runs on the session's model and effort, with neither given. Claude Code's documentation on
+  sub-agents (code.claude.com/docs/en/sub-agents, read 2026-12-13) says that a native subagent which is not a fork,
+  and runs on the main conversation's model with no effort given, runs at the effort level picked in the session,
+  unless `CLAUDE_CODE_EFFORT_LEVEL` or `CLAUDE_CODE_SUBAGENT_EFFORT` is set. The Agent tool's own text says that a
+  native subagent given no model inherits the session's.
+- The main agent commits, not the lead. Tyler's word for a commit is given in his message to the main agent, and
+  Claude Code tells a native subagent that no message from another agent is the user's approval.
+- The lead is a native subagent and not a worker. It runs under no brief. It has the tool calls the main agent has,
+  except the question dialog. It calls `gh`, files issues and posts the build report, which a worker never does.
+- The lead is given, without asking, the root instruction file and Tyler's own standing rules at its start, and a
+  folder file once it touches a file there. It is given nothing of the main agent's conversation: that is what the
+  fresh start is for.
+- Codex and Antigravity have no such start yet. There the session Tyler talks to is the lead, and does all nine
+  steps of the skill itself, as before. A clean start for them needs the headless lead of issue #67, which is not
+  built.
 
 **One worktree per issue** (Tyler, 2026-12-13)
 
@@ -1067,3 +1097,16 @@ From the stack study, and accepted by Tyler:
   clean-up under "The push agent" was tried in the same clone, from a worktree and from the main worktree, as that
   section states. Not tried: a push from a worktree, so `tools/land.py` opening and merging a pull request from one.
   Read from its code, it finds `verify`'s record for the worktree it runs in.
+- The fresh start of a lead in Claude Code, `work-issue`'s section 0 (2026-12-13). Tried once, in the build of
+  issue #92 itself, by a native subagent started this way. The lead was given the instruction files without
+  reading them. It ran `tools/doctor.py`, `tools/verify.py` and `tools/review.py`, and started the `doc-keeper`
+  with the Agent tool. It had no question dialog, and it stopped once with two questions as choices; the main
+  agent put both to Tyler unchanged, and the same native subagent was resumed with his answers and still had its
+  context. That build gave `effort` as `high`, which was also the session's own level, and its prompt was written
+  by hand, longer than the skill now asks for. Not tried: a start with neither `model` nor `effort` given and the
+  short prompt, as the skill now has it; a second stop in one build; a resume after the main agent's session was
+  closed, cleared or compacted; a named issue sent on to a lead that already has it; step 9 done by a main agent
+  that did not build.
+- Seen in that build: Claude Code's Skill tool gave the lead the `work-issue` skill from the main worktree, whose
+  `main` was five commits behind `origin/main`, so the text it loaded was an older one. The lead read the skill in
+  its own worktree instead. Issue #85 holds the fast-forward of the main worktree's `main`.
