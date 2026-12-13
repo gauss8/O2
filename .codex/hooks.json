@@ -5,7 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python tools/hook.py chatgpt SessionStart"
+            "command": "python tools/hook.py chatgpt SessionStart",
+            "async": true
           }
         ]
       }
