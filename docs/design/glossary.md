@@ -171,8 +171,14 @@ The solver's own words arrive with its design and are added then.
 - **GPU test fixture** — the set-up and teardown the GPU tests share, which counts the validation layer's
   error messages and asserts zero. Not: test harness, validation harness.
 - **frame** — one rendered image, and the turn of the frame loop that makes it.
-- **object** — one simulated thing, counted toward the scale the goal sets: a brick, or a particle of
-  water or sand.
+- **object** — one simulated thing at the scene's stated resolution. A brick counts as one, as does
+  a particle of water or sand. A change in how it is stored leaves the count alone.
+- **objects present** — all objects in the scene at a given instant, including those at rest.
+- **objects actively simulated** — the distinct objects whose individual physical state the simulation
+  evaluates or advances during a step. Count each once, even if several contacts involve it.
+- **groups processed** — the distinct collections of objects the simulation examines or updates as
+  units during a step. A group adds no objects to either count. Work on the group alone does not
+  count its members as individually simulated.
 - **solver family** — a method the physics is built on. Which one carries solids and which carries fluids
   and granular material is not chosen. A bare "family" means one of these.
 - **headline** — one of the four kinds of physics the goal leads with, in `docs/design/physics-goal.md`.

@@ -12,14 +12,23 @@ had to assume what the game was. It is a first cut, not yet a set of scenes that
   granular material. None is a visual effect laid over the others.
 - **Terrain:** destructible, tunnels and overhangs included. The ground is something players break and
   dig through, not only what things rest on. Added by Tyler on 2026-12-07: no headline implied it.
-- **Scale:** millions of simulated objects in a heavy scene at 60 frames a second on the RX 9070 XT. Scale
-  is part of the spectacle. A particle of water or sand counts as an object, as a brick does, and the
-  total is not split by kind. Raised by Tyler on 2026-12-07 from "hundreds of thousands, or more", once
-  particles counted.
+- **Scale:** simulate what needs to interact in the heavy scene, even when millions of objects interact
+  at once. The target is 60 frames a second on the RX 9070 XT. A particle of water or sand counts as
+  one object, as a brick does. The target is one total across all kinds. (Tyler, 2026-12-13)
 - **Multiplayer:** not decided. Until it is, a choice should not close off matching results across
   machines where keeping it open is cheap.
 - **Performance:** as fast as it can be made while meeting everything above. A method of our own design
   is welcome where it does that better than a published one. Added by Tyler on 2026-12-07.
+
+## What counts at scale
+
+For the walk-through, report [objects present, objects actively simulated and groups processed](glossary.md#the-engine)
+separately. State how fine the particles are and what one group covers. A quiet pile can contain millions
+of objects. Its size alone tells us little about the work when the ground gives way under all of them.
+
+Research comes first (issue #76, Tyler, 2026-12-13). Trace what materials can become and which interactions
+must still work after each change. Test how much work that knowledge can save. The goal leaves the choice
+of transformations and how to store the objects open.
 
 ## The scenes
 
