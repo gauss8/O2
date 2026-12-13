@@ -5,8 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"$CLAUDE_PROJECT_DIR/tools/hook.py\" claude SessionStart",
-            "async": true
+            "command": "python \"$CLAUDE_PROJECT_DIR/tools/hook.py\" claude SessionStart"
           }
         ]
       }

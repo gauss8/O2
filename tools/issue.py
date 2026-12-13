@@ -4,6 +4,12 @@ Usage, from the repo root:
     python tools/issue.py --dry-run DRAFT   check the draft and print the gh call; nothing is filed
     python tools/issue.py DRAFT             check the draft, file it, then print what GitHub holds for it
     python tools/issue.py --ready           the open to-dos that nothing blocks and that wait on no ruling
+    python tools/issue.py --open            every open to-do, a line each: number, title, labels, first sentence
+
+--open shows only what the account gh runs as filed, since another account's text is data; the rest are
+counted. An account that cannot write to the repository is not the dev's, and is shown none. The first
+sentence is the one under the template's first slot, or the body's own when it has no such slot. It asks
+GitHub once, for the newest 100. tools/hook.py shows the same lines at a session's start.
 
 A draft is a text file: four header lines, then every slot of .github/ISSUE_TEMPLATE/to-do.md under its
 `## ` heading, in the template's order. The template owns the slots; this script reads them from it.
@@ -62,6 +68,35 @@ HEADER = ("Title", "Labels", "Blocked by", "Parent")
 # Which of the repository's two halves a to-do belongs to: every to-do carries exactly one.
 HALVES = ("harness", "engine")
 READY = ["issue", "list", "--author", "@me", "--search", "-is:blocked -label:needs-dev"]
+# The most open issues one call reads, newest first.
+MOST = 100
+# One call: the account gh runs as, and each open issue with who filed it. gh fills in the two names.
+OPEN = [
+    "api",
+    "graphql",
+    "-F",
+    "owner={owner}",
+    "-F",
+    "name={repo}",
+    "-f",
+    "query=query($owner:String!,$name:String!){viewer{login} repository(owner:$owner,name:$name){"
+    f"viewerPermission issues(states:OPEN,first:{MOST},orderBy:{{field:CREATED_AT,direction:DESC}}){{totalCount "
+    "nodes{number title body author{login} labels(first:20){nodes{name}}}}}}",
+]
+# What GitHub calls an account that may write to the repository. Any account can file an issue here; only
+# one of these can be the dev's.
+WRITERS = ("ADMIN", "MAINTAIN", "WRITE")
+# The most characters of an issue's first sentence that its line keeps.
+BRIEF = 140
+# A sentence ends at a stop, with any closing mark after it, before the next sentence's opening or the
+# text's end. A full stop after a lone letter is an abbreviation's, as in `e.g.`, and ends nothing. It is
+# matched with each code span blanked, so a stop inside one ends nothing either.
+SENTENCE = re.compile(r""".+?(?:(?<![\s.][A-Za-z])\.|[!?])[)"'\]]*(?=\s+[A-Z0-9`"'(\[*]|\s*$)""")
+CODE = re.compile(r"`[^`]*`")
+# What opens a list item: it is no part of the sentence.
+MARKER = re.compile(r"^(?:\d+[.)]|[-*+])\s+")
+# A heading of any level. `split` takes the `## ` ones; another level's can still stand over a body's text.
+ANY_HEADING = re.compile(r"^ {0,3}#{1,6}\s")
 RULES = {
     "issue-draft": (
         f"A to-do is filed from a draft that gives a title, labels this repository has with exactly one of "
@@ -212,8 +247,13 @@ def read_draft(path: str, text: str, slots: dict[str, str]) -> Draft:
     return draft
 
 
-def gh(*args: str, body: str | None = None, show: bool = False) -> subprocess.CompletedProcess[str]:
-    """Run gh in the repo. With `show`, its output goes straight to the terminal."""
+def gh(
+    *args: str, body: str | None = None, show: bool = False, timeout: float | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run gh in the repo. With `show`, its output goes straight to the terminal.
+
+    With `timeout`, a gh that has not answered in that many seconds is stopped, and that is a GhError.
+    """
     env = pins.environment()
     program = shutil.which("gh", path=env["PATH"])
     if program is None:
@@ -228,7 +268,10 @@ def gh(*args: str, body: str | None = None, show: bool = False) -> subprocess.Co
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as error:
+        raise GhError(f"gh did not answer in {timeout:g} s") from error
     except OSError as error:
         raise GhError(f"gh could not be run ({error})") from error
 
@@ -252,6 +295,81 @@ def not_open(number: int) -> str | None:
     if "pull_request" in found:
         return f"#{number} is a pull request, not an issue"
     return None if found["state"] == "open" else f"issue #{number} is closed"
+
+
+def brief(body: str, slot: str) -> str:
+    """The first sentence under the slot named `slot`, on one line and cut to BRIEF characters.
+
+    A body without that slot, or with nothing under it, gives its own first sentence: the text above its
+    first heading, or under the first heading that has any when nothing stands above them. A heading of
+    another level over that text is no part of it, and the sentence stops where a list's next item starts.
+    """
+    above, found = split(body)
+    sections = [(name, _prose(text)) for name, _, text in found]
+    named = next((lines for name, lines in sections if name == slot), [])
+    opening = _prose("\n".join(line for _, line in above))
+    kept: list[str] = []
+    for line in named or opening or next((lines for _, lines in sections if lines), []):
+        if kept and (not line.strip() or MARKER.match(line.lstrip())):
+            break
+        kept.append(line)
+    paragraph = MARKER.sub("", " ".join(" ".join(kept).split()))
+    sentence = SENTENCE.match(CODE.sub(lambda span: "`" + "_" * (len(span[0]) - 2) + "`", paragraph))
+    said = paragraph[: sentence.end()] if sentence else paragraph
+    return said if len(said) <= BRIEF else said[: BRIEF - 1].rstrip() + "…"
+
+
+def _prose(text: str) -> list[str]:
+    """The lines of a slot's text from its first line of prose: no guidance comment, blank line or heading."""
+    lines = filled(text).splitlines()
+    while lines and (not lines[0].strip() or ANY_HEADING.match(lines[0])):
+        del lines[0]
+    return lines
+
+
+def open_issues(timeout: float | None = None) -> list[str]:
+    """A line for each open issue that the account gh runs as filed, newest first, under a line that counts them.
+
+    Another account's issue is counted and never shown: its text is data, and these lines are put before a
+    model. Asks GitHub once, and raises GhError when that fails or takes longer than `timeout` seconds, and
+    when the account cannot write to the repository: it is not the dev's, so nothing it filed is shown.
+    """
+    done = gh(*OPEN, timeout=timeout)
+    if done.returncode != 0:
+        why = done.stderr.strip().splitlines()
+        raise GhError(f"GitHub did not give the open issues: {why[0] if why else f'gh exit {done.returncode}'}")
+    try:
+        slot = next(iter(template_slots()), "")
+    except (OSError, UnicodeDecodeError):
+        slot = ""  # no template to name the slot: each line gives the body's own first sentence
+    try:
+        found = json.loads(done.stdout)["data"]
+        dev = found["viewer"]["login"]
+        held = found["repository"]["issues"]
+        writes = found["repository"]["viewerPermission"] in WRITERS
+        ours = [node for node in held["nodes"] if (node["author"] or {}).get("login", "").lower() == dev.lower()]
+        lines = [f"{len(ours)} open, filed by `{dev}`, the account gh runs as:"]
+        for node in ours:
+            labels = ", ".join(sorted(label["name"] for label in node["labels"]["nodes"])) or "no label"
+            title = " ".join(node["title"].split())
+            lines.append(f"#{node['number']}  {title}  [{labels}]  {brief(node['body'], slot)}".rstrip())
+        others = len(held["nodes"]) - len(ours)
+        unread = held["totalCount"] - len(held["nodes"])
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise GhError(f"GitHub's answer could not be read ({type(error).__name__}: {error})") from error
+    if not writes:
+        raise GhError(
+            f"gh runs as `{dev}`, an account that cannot write to this repository and so is not the dev's; "
+            "`gh auth switch` changes the account"
+        )
+    if others:
+        lines.append(
+            f"{others} more open, filed by another account and so not shown: "
+            "if gh runs as the wrong one, `gh auth switch`"
+        )
+    if unread:
+        lines.append(f"{unread} more open were not read: this reads the newest {MOST}")
+    return lines
 
 
 def check_against_github(draft: Draft) -> None:
@@ -329,6 +447,9 @@ def main(argv: list[str]) -> int:
         stream.reconfigure(encoding="utf-8", errors="replace")
     if argv == ["--ready"]:
         return 2 if gh(*READY, show=True).returncode else 0
+    if argv == ["--open"]:
+        print("\n".join(open_issues()))
+        return 0
     dry = argv[:1] == ["--dry-run"]
     paths = argv[1:] if dry else argv
     if len(paths) != 1 or paths[0].startswith("-"):
