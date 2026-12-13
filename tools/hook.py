@@ -17,7 +17,11 @@ A record goes to the session log, which tools/gatelog.py owns and tallies: `pyth
     subagent   a native subagent started or ended, with its type
 
 A target is a path, the start of a command, or a name. A file's content and a command's output are never
-kept. What each tool cannot report is listed in docs/design/harness.md, "What is recorded".
+kept. `target_cut` marks a target shortened here. `requested` holds numeric read or search bounds;
+`returned` holds counts and truncation flags from the response, using the CLI's field names. A text
+response contributes its length in characters (`chars`). These measure what reached the hook, not tokens
+or what the model saw. Missing measurements are unknown. What each tool cannot report is listed in
+docs/design/harness.md, "What is recorded".
 
 This script decides nothing yet: it allows every call and records. It never stops a call. If an event
 cannot be read or recorded it prints why on stderr, gives the tool the answer that lets the call go on,
@@ -44,40 +48,74 @@ EXITED = re.compile(r"Command exited with code (\d+)")
 SPAWNED = re.compile(r'"conversationId":\s*"([^"]+)"')
 PATHS = ("file_path", "path", "Path", "notebook_path")
 NAMES = ("command", "CommandLine", "skill", "subagent_type", "TypeName", "task_name", "url", "Url", "pattern", "query")
+# The numbers a read or a search may be bounded by: Claude Code's first three, Antigravity's last three.
+BOUNDS = ("offset", "limit", "head_limit", "StartLine", "EndLine", "ByteOffset")
 
 
-def _path(given: str) -> str:
+def _path(given: str) -> tuple[str, bool]:
     """A path as the repo names it, when it is inside the repo."""
     try:
-        return Path(given).resolve().relative_to(ROOT).as_posix()
+        return Path(given).resolve().relative_to(ROOT).as_posix(), False
     except (ValueError, OSError):
-        return given[:CUT]
+        return given[:CUT], len(given) > CUT
 
 
-def _target(name: str, given: object) -> tuple[str, str]:
+def _target(name: str, given: object) -> tuple[str, str, bool]:
     """What a call was aimed at, and the text a skill's path would be found in."""
     if not isinstance(given, dict):
-        return "", ""
+        return "", "", False
     if name == "apply_patch":
         files = PATCHED.findall(str(given.get("command", "")))
-        return (_path(files[0].strip()) if files else ""), ""
+        target, cut = _path(files[0].strip()) if files else ("", False)
+        return target, "", cut
     for key in PATHS:
         if isinstance(given.get(key), str):
-            return _path(given[key]), given[key]
+            target, cut = _path(given[key])
+            return target, given[key], cut
     for key in NAMES:
         if isinstance(given.get(key), str):
-            return given[key][:CUT], given[key]
-    return "", ""
+            return given[key][:CUT], given[key], len(given[key]) > CUT
+    return "", "", False
 
 
-def _call(phase: str, name: str, given: object, call: str, result: str = "", seconds: float | None = None) -> list:
+def _counts(data: dict, keys: tuple[str, ...]) -> dict:
+    return {k: data[k] for k in keys if type(data.get(k)) is int and data[k] >= 0}
+
+
+def _returned(response: object) -> dict:
+    """Only measurements. A structured result can include a path, source text or command output."""
+    if isinstance(response, str):
+        return {"chars": len(response)}
+    if not isinstance(response, dict):
+        return {}
+    file = response.get("file")
+    data = file if isinstance(file, dict) else response
+    counts = _counts(data, ("startLine", "numLines", "totalLines", "numFiles", "numMatches"))
+    for key in ("content", "output", "stdout", "stderr"):
+        if isinstance(data.get(key), str):
+            counts[f"{key}_chars"] = len(data[key])
+    if isinstance(response.get("truncated"), bool):
+        counts["truncated"] = response["truncated"]
+    return counts
+
+
+def _call(
+    phase: str, name: str, given: object, call: str, result: str = "", seconds: float | None = None,
+    *, response: object = None,
+) -> list:
     """A tool call's record, and beside its end a skill's record when the call loaded one."""
-    target, text = _target(name, given)
-    made = [{"kind": "tool", "phase": phase, "call": call, "name": name, "target": target}]
+    target, text, cut = _target(name, given)
+    event = {"kind": "tool", "phase": phase, "call": call, "name": name, "target": target, "target_cut": cut}
+    made = [event]
+    if isinstance(given, dict) and name in ("Read", "read_file", "Grep"):
+        if requested := _counts(given, BOUNDS):
+            event["requested"] = requested
     if phase == "end":
-        made[0]["result"] = result
+        event["result"] = result
+        if returned := _returned(response):
+            event["returned"] = returned
         if seconds is not None:
-            made[0]["seconds"] = seconds
+            event["seconds"] = seconds
         read = SKILL.search(text)
         if name == "Skill" and target:
             made.append({"kind": "skill", "name": target, "how": "tool"})
@@ -97,7 +135,10 @@ def _claude(event: str, data: dict) -> tuple[dict, list]:
         seconds = data["duration_ms"] / 1000 if isinstance(data.get("duration_ms"), (int, float)) else None
         result = "ok" if event == "PostToolUse" else "failed"
         call = data.get("tool_use_id", "")
-        return who, _call("end", data.get("tool_name", ""), data.get("tool_input"), call, result, seconds)
+        return who, _call(
+            "end", data.get("tool_name", ""), data.get("tool_input"), call, result, seconds,
+            response=data.get("tool_response"),
+        )
     if event in ("SubagentStart", "SubagentStop"):
         return who, [{"kind": "subagent", "phase": "start" if event == "SubagentStart" else "end"}]
     if event == "UserPromptExpansion" and data.get("expansion_type") == "slash_command":
@@ -113,7 +154,10 @@ def _chatgpt(event: str, data: dict) -> tuple[dict, list]:
     if event in ("PreToolUse", "PostToolUse"):
         # Codex gives an end no exit status, and no end at all to a call that errors.
         phase, result = ("start", "") if event == "PreToolUse" else ("end", "ended")
-        return who, _call(phase, data.get("tool_name", ""), data.get("tool_input"), data.get("tool_use_id", ""), result)
+        return who, _call(
+            phase, data.get("tool_name", ""), data.get("tool_input"), data.get("tool_use_id", ""), result,
+            response=data.get("tool_response"),
+        )
     if event in ("SubagentStart", "SubagentStop"):
         return who, [{"kind": "subagent", "phase": "start" if event == "SubagentStart" else "end"}]
     return who, []
@@ -136,7 +180,7 @@ def _gemini(event: str, data: dict) -> tuple[dict, list]:
         said = str(data.get("result", ""))
         exited = EXITED.match(said)
         failed = bool(data.get("error")) or bool(exited and exited[1] != "0")
-        made = _call("end", name, given, call.get("id", ""), "failed" if failed else "ok")
+        made = _call("end", name, given, call.get("id", ""), "failed" if failed else "ok", response=data.get("result"))
         if name == "invoke_subagent" and not failed and isinstance(given, dict):
             started = SPAWNED.findall(said)
             asked = given.get("Subagents") if isinstance(given.get("Subagents"), list) else [given]

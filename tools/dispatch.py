@@ -3,6 +3,12 @@
 Usage, from the repo root:
     python tools/dispatch.py            tally: runs per vendor, model and kind, how many failed, mean seconds
     python tools/dispatch.py --path     print where the run log is kept
+    python tools/dispatch.py --reads    a row per run: what its worker was given beside the reads its hooks
+                                        reported. Counts alone
+    python tools/dispatch.py --reads ID [--expect FILE]
+                                        one run in full, ID being the start of its `dispatch_id`: the files
+                                        its prompt names, each tool call and how it ended, and the files its
+                                        answer names. FILE is a person's list to hold them against
 
 Every run of a vendor's model by a harness tool goes through `run()`, so one log shows what each vendor and
 model did. tools/council.py is its first caller.
@@ -26,6 +32,30 @@ committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one.
 with the time, kind, vendor, model, effort, CLI version, status, seconds, the caller's tags, the token counts
 the CLI reported, the prompt, the output and the error. A status is `ok`, `failed`, `timeout`, `missing` (the
 CLI is not installed), `refused` or `stopped` (the caller's `stop` said to end the run, and its CLI was killed).
+Each run also has a `dispatch_id` of its own, put in its worker's environment, and tools/gatelog.py writes
+it on that worker's hook and gate records.
+
+`--reads` lays a run's record beside the hook records that carry its id, and judges nothing. It starts no
+model, reads no vendor's transcript, and never prints a prompt or an answer. One run's view does print
+paths, search patterns and the starts of commands, so it is for the terminal and not for a tracked file or
+an issue. What it measures:
+
+    given      the prompt's size, and each file it names by its path, as the checkout this runs from
+               holds that file now
+    observed   each tool call, a start and an end with one session, agent and call id making one call:
+               its name, its target and how it ended. A file read is a call of FILE_READS; its attempts
+               are counted by file, with the bounds each asked for and the size its end reported
+    cited      each file the answer names by its path, with the line numbers given after it
+    time       the run's seconds, and the tokens as its CLI reported them
+
+What it leaves unknown, and says so in place of a count: the reads of a run whose record has no id,
+since two workers of one vendor can run at once and the time alone does not say whose a read was; the
+reads of a run none of whose hooks reported, as a Codex worker's do not; what a shell command read; the
+end of a call whose hook sent none; and whether a session lost context to compaction, which no hook
+reports. `--expect FILE` adds a person's judgement in a part of its own. FILE is TOML with two lists of
+paths, `required` and `unrelated`, and each path is shown with the calls aimed at it. Whether a file
+mattered is the reader's to say: a read is no proof it was used, and no read observed is no proof it was
+not known.
 
 A dispatched worker cannot dispatch: `run()` refuses inside one, so a council seat cannot convene a council.
 """
@@ -35,6 +65,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -106,6 +137,21 @@ LEAD_SESSION = (
 # Where gh takes a token from before it reads its config folder. None reaches a worker.
 GH_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 _WRITING = threading.Lock()
+# The tool calls that open one file by its path, in any of the three CLIs. `--reads` counts these by file.
+# Every other call is listed under its own name: a search, a listing or a shell command is aimed at a
+# pattern, a folder or a command's start, which names no one file. A read whose target the hook shortened,
+# or was given none for, is counted as an attempt and under no file.
+FILE_READS = ("Read", "read_file")
+# How `--reads` words a call that has a start record and no end record.
+NO_END = "no end"
+# A run of path characters, with a drive before it and a line number after it when they are given.
+REFERENCE = re.compile(r"((?:[A-Za-z]:)?[\\/]?[\w.\-]+(?:[\\/][\w.\-]+)*)(?::(\d+))?")
+# What the last lines of one run's view always say.
+NEVER_KNOWN = (
+    "whether the session lost context to compaction: no hook reports one",
+    "what the worker read through a shell command, and what it took in from a file it did read",
+    "a call its CLI refused before running it, where the CLI sends no start: nothing is recorded",
+)
 
 
 @dataclass(frozen=True)
@@ -169,11 +215,12 @@ def run(
     table = models()
     model = table[vendor][name]
     effort = effort or table["effort"][vendor]
+    dispatch_id = os.urandom(16).hex()
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="o2-dispatch-", ignore_cleanup_errors=True) as folder:
-        status, output, error, usage = _attempt(vendor, model, effort, prompt, Path(folder), timeout, stop)
+        status, output, error, usage = _attempt(vendor, model, effort, prompt, Path(folder), timeout, stop, dispatch_id)
     done = Run(vendor, model, effort, status, output.strip() if status == "ok" else "", error, _since(started))
-    _record(done, kind, tags or {}, prompt, usage)
+    _record(done, kind, tags or {}, prompt, usage, dispatch_id)
     return done
 
 
@@ -182,7 +229,8 @@ def _since(started: float) -> float:
 
 
 def _attempt(
-    vendor: str, model: str, effort: str, prompt: str, folder: Path, timeout: int, stop: Callable[[], bool] | None
+    vendor: str, model: str, effort: str, prompt: str, folder: Path, timeout: int,
+    stop: Callable[[], bool] | None, dispatch_id: str,
 ) -> tuple[str, str, str, dict]:
     """Start the CLI and wait for it. Returns the status, the output, the error and the token counts."""
     if os.environ.get(INSIDE):
@@ -202,6 +250,7 @@ def _attempt(
     signed_out = folder / "gh"
     signed_out.mkdir()
     env |= {INSIDE: "1", "O2_AGENT": vendor, "GH_CONFIG_DIR": str(signed_out)}
+    env[gatelog.DISPATCH_ID] = dispatch_id
     # Files, not pipes: a killed CLI's children can hold a pipe open and hang the read.
     (folder / "in.txt").write_text(piped, encoding="utf-8")
     with (
@@ -310,10 +359,11 @@ def _version(vendor: str) -> str:
     return (done.stdout.strip().splitlines() or [""])[0]
 
 
-def _record(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict) -> None:
+def _record(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict, dispatch_id: str) -> None:
     """Append the run to the log. Never raises: a run's result must not depend on whether it was logged."""
     entry = {
         "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "dispatch_id": dispatch_id,
         "kind": kind,
         "vendor": done.vendor,
         "model": done.model,
@@ -353,8 +403,352 @@ def tally() -> int:
     return 0
 
 
+@functools.cache
+def _tracked() -> frozenset[str]:
+    """Every path git tracks here."""
+    done = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False)
+    return frozenset(done.stdout.splitlines())
+
+
+@functools.cache
+def _is_file(path: str) -> bool:
+    """Whether a path from the repo root is a file of this repository now, tracked or not."""
+    if path in _tracked():
+        return True
+    try:
+        return "/" in path and (ROOT / path).is_file()
+    except OSError:
+        return False
+
+
+def _named(text: str, seen: set[str]) -> dict[str, list[int]]:
+    """Each file of this repository that the text names by its path, with the line numbers given after it.
+
+    A path counts when it is a file in the checkout this runs from, as that checkout stands now, or one of
+    `seen`, the files a read opened. So a file since removed, or one that only another worktree holds, is
+    found only if it was read. A file named by its bare name, a folder, a symbol and a path with a space in
+    it are not found.
+    """
+    root = ROOT.as_posix().lower() + "/"
+    found: dict[str, set[int]] = {}
+    text = re.sub(r"file://(?=/)", "", re.sub(r"file:///?(?=[A-Za-z]:)", "", text))
+    for token, line in REFERENCE.findall(text):
+        path = token.replace("\\", "/").rstrip(".")
+        if path.lower().startswith(root):
+            path = path[len(root) :]
+        path = path.removeprefix("./")
+        if not path or path.startswith("/") or ":" in path or ".." in path.split("/"):
+            continue
+        if path in seen or _is_file(path):
+            found.setdefault(path, set()).update([int(line)] if line else [])
+    return {path: sorted(lines) for path, lines in sorted(found.items())}
+
+
+def _calls(records: list[dict]) -> list[dict]:
+    """The tool calls among one run's hook records, one for each call.
+
+    A CLI that reports a call's start and its end sends two records with one call id, and the two make one
+    call here: the session, the agent in it and the call id are its key. Records with no call id are paired
+    in order: an end closes the oldest open start of the same agent, name and target, and is a call of its
+    own when there is none.
+    """
+    calls: list[dict] = []
+    known: dict[tuple, dict] = {}
+    waiting: dict[tuple, list[dict]] = {}
+    for record in records:
+        if record.get("kind") != "tool":
+            continue
+        ended = record.get("phase") == "end"
+        who = (record.get("session", ""), record.get("agent", ""))
+        if record.get("call"):
+            call = known.setdefault((*who, record["call"]), {})
+        else:
+            queue = waiting.setdefault((*who, record.get("name", ""), record.get("target", "")), [])
+            call = queue.pop(0) if ended and queue else {}
+            if not ended:
+                queue.append(call)
+        if not call:
+            call |= {"name": "", "agent": "", "target": "", "cut": False, "requested": {}, "returned": {}}
+            call["outcome"] = NO_END
+            calls.append(call)
+        call |= {key: record[key] for key in ("name", "agent", "requested") if record.get(key)}
+        if record.get("target"):
+            call |= {"target": record["target"], "cut": bool(record.get("target_cut"))}
+        if ended:
+            call |= {"outcome": record.get("result") or "ended", "returned": record.get("returned") or {}}
+            call["seconds"] = record.get("seconds")
+    return calls
+
+
+def _unseen(run: dict, records: list[dict]) -> str:
+    """Why a run's reads cannot be counted, or nothing when a hook of its worker reported."""
+    if records:
+        return ""
+    if "dispatch_id" not in run:
+        return "unknown: its record has no id"
+    if run["status"] in ("missing", "refused"):
+        return "none: its CLI never started"
+    return "unknown: no hook record has its id"
+
+
+def _by_file(call: dict) -> bool:
+    """Whether a call is a file read that can be counted by its file: it has a target, and one not shortened."""
+    return call["name"] in FILE_READS and bool(call["target"]) and not call["cut"]
+
+
+def _study(run: dict, records: list[dict]) -> dict:
+    """One run beside the hook records that carry its id: what was given, observed and cited. Nothing is judged."""
+    calls = _calls(records)
+    reads: dict[str, list[dict]] = {}
+    for call in calls:
+        if _by_file(call):
+            reads.setdefault(call["target"], []).append(call)
+    # A bare word that no read opened may be a folder or a slip, and prose would match it by chance.
+    seen = {path for path, made in reads.items() if "/" in path or any(call["outcome"] == "ok" for call in made)}
+    return {
+        "unseen": _unseen(run, records),
+        "calls": calls,
+        "reads": reads,
+        "unfiled": [call for call in calls if call["name"] in FILE_READS and not _by_file(call)],
+        "named": _named(run.get("prompt", ""), seen),
+        "cited": _named(run.get("output", ""), seen),
+    }
+
+
+def _tokens(usage: dict, full: bool) -> str:
+    """The token counts as the CLI reported them: every one, or the total alone when it gave one."""
+    if full:
+        return ", ".join(f"{key} {value:,}" for key, value in usage.items()) or "none reported, so unknown"
+    return f"{usage['total_tokens']:,}" if "total_tokens" in usage else "-"
+
+
+def _summary(runs: list[dict], by_id: dict[str, list[dict]], loose_sessions: int) -> int:
+    """Print a row of counts for each run, then what the rows could not hold."""
+    if not runs:
+        print("no run has been dispatched yet")
+        return 0
+    head = ("run", "ended", "vendor", "kind", "status", "seconds", "tokens", "given", "named", "cited")
+    print("{:8} {:16} {:8} {:14} {:8} {:>7} {:>9} {:>6} {:>5} {:>5}  reads  files  again  other".format(*head))
+    unknown = 0
+    for run in runs:
+        study = _study(run, by_id.get(run.get("dispatch_id", ""), []))
+        filed = sum(len(made) for made in study["reads"].values())
+        attempts = filed + len(study["unfiled"])
+        files = len(study["reads"])
+        other = len(study["calls"]) - attempts
+        unknown += study["unseen"].startswith("unknown")
+        observed = study["unseen"] or f"{attempts:5}  {files:5}  {filed - files:5}  {other:5}"
+        print(
+            f"{run.get('dispatch_id', '-')[:8]:8} {run['at'][:16].replace('T', ' ')} {run['vendor']:8} "
+            f"{run['kind'][:14]:14} {run['status']:8} {run['seconds']:7.1f} {_tokens(run['usage'], False):>9} "
+            f"{len(run['prompt']):6} {len(study['named']):5} {len(study['cited']):5}  {observed}"
+        )
+    print(
+        "\ngiven: the prompt's characters. named, cited: the files of this repository that the prompt and the "
+        "answer name by path.\nreads: the attempts to open a file that a hook reported; files: how many files "
+        "they were aimed at; again: attempts after a file's first. An attempt whose target was shortened or "
+        "missing is in reads alone.\nother: every other tool call a hook reported, a search or a shell command "
+        "among them. What those read is not counted.\ntokens: the total where the CLI gave one; a run's own "
+        "view has every count."
+    )
+    print(f"{unknown} of {len(runs)} runs have reads that are unknown, which is not none.")
+    if loose_sessions:
+        print(f"{loose_sessions} worker session(s) left hook records with no run's id: they are counted under no run.")
+    return 0
+
+
+def _attempt_said(call: dict) -> str:
+    """One attempt at a file: how it ended, the bounds it asked for and the size its end reported."""
+    asked = ", ".join(f"{key} {value}" for key, value in call["requested"].items()) or "no bounds"
+    got = call["returned"]
+    if "numLines" in got and "totalLines" in got:
+        size = f"{got['numLines']} of {got['totalLines']} lines"
+    elif "chars" in got:
+        size = f"{got['chars']:,} characters"
+    else:
+        size = ", ".join(f"{key} {value}" for key, value in got.items() if key != "truncated") or "size not reported"
+    return f"{call['outcome']} ({asked}; {size}{', truncated' if got.get('truncated') else ''})"
+
+
+def _shown(call: dict) -> str:
+    """A call's target on one line, marked when the hook shortened it."""
+    return (" ".join(call["target"].split()) or "(no target)") + (" [cut]" if call["cut"] else "")
+
+
+def _read_said(study: dict, path: str) -> str:
+    """What was observed of one file: its read attempts, or why none can be counted."""
+    if study["unseen"]:
+        return "reads " + study["unseen"].split(":")[0]
+    made = study["reads"].get(path, [])
+    ok = sum(1 for call in made if call["outcome"] == "ok")
+    return f"read attempts x{len(made)}, ok x{ok}" if made else "no read observed"
+
+
+def _one(run: dict, records: list[dict]) -> dict:
+    """Print one run in full, and return its study."""
+    study = _study(run, records)
+    calls, reads = study["calls"], study["reads"]
+    print(f"run {run['dispatch_id']}")
+    print(f"  {run['vendor']} {run['model']} {run['effort']}, {run['kind']}, {run['status']}, CLI {run['cli'] or '?'}")
+    print(f"  ended {run['at']} after {run['seconds']} s")
+    print(f"  tags: {', '.join(f'{key}={value}' for key, value in run['tags'].items()) or 'none'}")
+    print(f"  tokens, as the CLI reported them: {_tokens(run['usage'], True)}")
+
+    print(f"\ngiven: a prompt of {len(run['prompt']):,} characters, {len(run['prompt'].split()):,} words")
+    print(f"  files it names by path: {len(study['named'])}")
+    for path in study["named"]:
+        print(f"    {_read_said(study, path):28} {path}")
+
+    if study["unseen"]:
+        print(f"\nobserved: {study['unseen']}")
+    else:
+        sessions = len({record.get("session", "") for record in records})
+        print(f"\nobserved: {len(records)} hook record(s) carry this run's id, from {sessions} session(s)")
+        ended = Counter(call["outcome"] for call in calls)
+        print(f"  tool calls: {len(calls)}" + "".join(f", {count} {how}" for how, count in sorted(ended.items())))
+        nested = sum(1 for call in calls if call["agent"])
+        if nested:
+            print(f"  {nested} of them were made by a native subagent of the worker")
+        filed = sum(len(made) for made in reads.values())
+        print(f"  file reads: {filed + len(study['unfiled'])} attempt(s)")
+        print(f"    {filed} on {len(reads)} file(s), {filed - len(reads)} of them after a file's first")
+        for path, made in sorted(reads.items(), key=lambda item: (-len(item[1]), item[0])):
+            ranges = len({tuple(sorted(call["requested"].items())) for call in made})
+            where = ("named" if path in study["named"] else "not named") + ", "
+            where += "cited" if path in study["cited"] else "not cited"
+            print(f"    {_shown(made[0])}: {len(made)} attempt(s), {ranges} range(s); {where}")
+            for call in made:
+                print(f"      {_attempt_said(call)}")
+        if study["unfiled"]:
+            print(f"    {len(study['unfiled'])} at a target that was shortened or missing, so at no file that is known")
+        for call in study["unfiled"]:
+            print(f"    {_shown(call)}: {_attempt_said(call)}")
+        others = Counter(
+            (call["name"], _shown(call), call["outcome"]) for call in calls if call["name"] not in FILE_READS
+        )
+        print(f"  other calls: {sum(others.values())}" + (", and what each read is not known" if others else ""))
+        for (name, target, how), count in sorted(others.items()):
+            print(f"    {name} x{count}, {how}: {target}")
+        loaded = [record for record in records if record.get("kind") == "skill"]
+        skills = sorted({f"{record.get('name', '')} ({record.get('how', '')})" for record in loaded})
+        if skills:
+            print(f"  skills loaded: {', '.join(skills)}")
+        times = [record["t"] for record in records if "t" in record]
+        given = [call["seconds"] for call in calls if isinstance(call.get("seconds"), (int, float))]
+        if times:
+            print(f"  first record to last: {max(times) - min(times):.1f} s")
+        if given:
+            print(f"  seconds its CLI gave for {len(given)} of {len(calls)} call(s): {sum(given):.1f}")
+        else:
+            print("  its CLI gave no seconds for a call")
+
+    print(f"\ncited: an answer of {len(run['output']):,} characters")
+    print(f"  files it names by path: {len(study['cited'])}")
+    for path, lines in study["cited"].items():
+        at = f" at line {', '.join(map(str, lines))}" if lines else ""
+        print(f"    {_read_said(study, path):28} {path}{at}")
+
+    print("\nnot known")
+    cut = sum(1 for call in calls if call["cut"])
+    for line in (
+        f"the rest of {cut} target(s) that the hook shortened, and which file a read of one opened" if cut else "",
+        *NEVER_KNOWN,
+    ):
+        if line:
+            print(f"  - {line}")
+    return study
+
+
+def _expected(source: str) -> dict[str, list[str]] | str:
+    """The two lists of paths an `--expect` file holds, or why it could not be read as them."""
+    lists: dict[str, list[str]] = {}
+    try:
+        table = tomllib.loads(Path(source).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return f"{type(error).__name__}: {error}"
+    stray = sorted(set(table) - {"required", "unrelated"})
+    if stray:
+        return f"it holds {', '.join(stray)}, and only `required` and `unrelated` are read"
+    for key in ("required", "unrelated"):
+        paths = table.get(key, [])
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            return f"`{key}` is not a list of paths"
+        lists[key] = [posixpath.normpath(path.replace("\\", "/")) for path in paths]
+    return lists
+
+
+def _against(study: dict, lists: dict[str, list[str]], source: str) -> None:
+    """Print what was observed of each path on a person's lists: the one part of the report that holds a judgement."""
+    print(f"\nagainst {source}: a person's judgement of what the task needed. Nothing below measures relevance.")
+    unseen = study["unseen"].split(":")[0]
+    targeted: dict[str, Counter[str]] = {}
+    for call in study["calls"]:
+        if not _by_file(call) and not call["cut"]:
+            targeted.setdefault(call["target"], Counter())[f"{call['name']} {call['outcome']}"] += 1
+    other = sum(1 for call in study["calls"] if not _by_file(call))
+    none = "no read observed" + (f", and what {other} other call(s) read is not known" if other else "")
+    for key, lead in (
+        ("required", "a file with no read observed may be a missed dependency, or one the worker knew another way"),
+        ("unrelated", "a file with a read observed may be wasted range, or a check worth making"),
+    ):
+        print(f"  {key}: {lead}")
+        for path in lists[key]:
+            ends = Counter(call["outcome"] for call in study["reads"].get(path, []))
+            said = ", ".join(f"{how} x{count}" for how, count in sorted(ends.items()))
+            seen = [f"read attempts: {said}"] if ends else []
+            if path in targeted:
+                calls = ", ".join(f"{what} x{count}" for what, count in sorted(targeted[path].items()))
+                seen.append(f"the target of {calls}, which for a search may be the text it sought")
+            observed = f"reads {unseen}" if unseen else "; ".join(seen) or none
+            named = "named in the prompt" if path in study["named"] else "not named in the prompt"
+            cited = "cited in the answer" if path in study["cited"] else "not cited in the answer"
+            print(f"    {path}: {observed}; {named}; {cited}")
+    if unseen:
+        print(f"  on neither list: reads {unseen}")
+        return
+    neither = sorted(set(study["reads"]) - {path for paths in lists.values() for path in paths})
+    print(f"  on neither list, and so not judged: {len(neither)} file(s) with a read attempt")
+    for path in neither:
+        print(f"    {path}")
+
+
+def reads(argv: list[str]) -> int:
+    """The `--reads` report: every run in a row of counts, or the one run `argv` names in full."""
+    expect = None
+    if len(argv) == 3 and argv[1] == "--expect":
+        argv, expect = argv[:1], argv[2]
+    if len(argv) > 1 or expect == "" or any(not word or word.startswith("-") for word in argv):
+        print(__doc__, file=sys.stderr)
+        return 2
+    lists = _expected(expect) if expect is not None else {}
+    if isinstance(lists, str):
+        print(f"dispatch: {expect} could not be read as two lists of paths ({lists})")
+        return 2
+    runs = entries()
+    by_id: dict[str, list[dict]] = {}
+    loose: set[tuple[str, str]] = set()
+    for record in gatelog.entries(gatelog.SESSIONS):
+        if record.get("dispatch_id"):
+            by_id.setdefault(record["dispatch_id"], []).append(record)
+        elif record.get("worker"):
+            loose.add((record.get("tool", ""), record.get("session", "")))
+    if not argv:
+        return _summary(runs, by_id, len(loose))
+    found = [run for run in runs if run.get("dispatch_id", "").startswith(argv[0])]
+    if len(found) != 1:
+        print(f"dispatch: {len(found)} runs have an id that starts {argv[0]}; `--reads` alone lists the ids")
+        return 1
+    study = _one(found[0], by_id.get(found[0]["dispatch_id"], []))
+    if expect is not None:
+        _against(study, lists, expect)
+    return 0
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--path"]:
         print(log_path())
         sys.exit(0)
+    if sys.argv[1:2] == ["--reads"]:
+        sys.stdout.reconfigure(errors="backslashreplace")  # a target can hold a character the console cannot print
+        sys.exit(reads(sys.argv[2:]))
     sys.exit(tally())

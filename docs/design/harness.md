@@ -391,8 +391,9 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   `agy -p`.
 - **Orchestration lives in Python, not prose.** `tools/dispatch.py` owns cross-vendor invocation, vendor
   routing (read from `harness/models.toml`), sandbox selection (read-only unless the brief is a builder's),
-  and run logging — recording prompt, vendor, model, tier, task kind, output, status and duration. Briefs
-  stay vendor-neutral (`class` and `tier` only); the lead asks for a role and Python enforces the policy.
+  and run logging — recording prompt, vendor, model, tier, task kind, output, status, duration and
+  the run's own id. Briefs stay vendor-neutral (`class` and `tier` only); the lead asks for a role and Python
+  enforces the policy.
 - **Axis 1 — tier (fixed in the brief):**
   - `small`: mechanical lookups, `verify` runs and slot-filling writers (`scout`, `verifier`, `doc-keeper`).
   - `medium`: rule-checking, rendered-frame description and bounded routine builds (`house-reviewer`,
@@ -423,8 +424,9 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   `hooks.toml` yet, and the three wiring files are written by hand. A session's start is recorded and answered
   as every other event is: no CLI is shown the open issues at one (Tyler, 2026-12-13). Issue #2 adds the first
   event that decides.
-- Every run of a gate and every hit is appended to the gate log with the CLI that ran it, so a tally can show
-  which rules fire, which never do, and how the three vendors compare. That tally is the harness research;
+- Every run of a gate and every hit is appended to the gate log with the CLI that ran it and a worker's
+  `dispatch_id`, so a tally can show which rules fire, which never do, and how the three vendors compare.
+  That tally is the harness research;
   "What is recorded" below has what the log holds.
 
 ## What is recorded
@@ -439,13 +441,18 @@ Built: the gates by issue #31, and what a session does between them by issue #32
   whether or not one hit. A run that `verify` started names that run as its parent.
 - **A hit**: the rule, the path and the line, and the id of the run that found it.
 - **A model run through `tools/dispatch.py`**: the vendor, the model, the prompt, the output and how it
-  ended, in the run log. An idle-queue run is one of these, of the kind `idleq`.
+  ended, in the run log, with the run's `dispatch_id`: 32 hex characters, made when the run starts. An
+  idle-queue run is one of these, of the kind `idleq`.
 - **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
   and the reason for a dismissal, each under the reviewer's vendor, model and brief; and each waiver of a
   reviewer.
 - **A session's start**, with its model when the CLI gives one.
 - **A tool call**: its name, what it was aimed at — a path, the start of a command, a name — and how it
-  ended, with the native subagent that made it if one did. A file's content and a command's output are not kept.
+  ended. It names the native subagent that made it, if one did, and a worker's `dispatch_id`. A file's
+  content and a command's output are not kept. Every tool call's record says whether its target was cut to
+  its first 120 characters. A read or a search keeps what it asked for, as numbers: its bounds. Its end keeps
+  what came back the same way: line counts, counts of files and matches, lengths in characters and a truncated
+  flag, under the CLI's own field names. These are sizes of what reached the hook: not tokens, and not what the model took in.
 - **A skill load**: by the CLI's own skill call, typed as a command, or by a read of its `SKILL.md`.
 - **A native subagent's start and end**, with its type. So every worker run is recorded, whichever way it
   was started (Tyler, 2026-12-09): `dispatch.py` records the runs it starts, and the hook adapter records a
@@ -463,7 +470,9 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 
 **Who ran it**
 
-- Every gate record names the CLI, its session id, and whether `dispatch.py` started it as a worker.
+- Every gate record names the CLI, its session id, and whether `dispatch.py` started it as a worker. A
+  worker's gate records and hook records carry its run's `dispatch_id`, which `dispatch.py` puts in the
+  worker's environment as `O2_DISPATCH_ID`. A run whose record has no id is not joined to its tool calls.
 - It is read from what each CLI sets in the environment of a command a session runs: `CLAUDECODE`
   for Claude Code, `CODEX_THREAD_ID` for Codex, `ANTIGRAVITY_CONVERSATION_ID` for Antigravity. No setting
   of ours puts a name there. Each was tried once, on Claude Code 2.1.339, Codex 0.174.0 and Antigravity
@@ -500,6 +509,28 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
   by type, and tool calls by name with how many failed. A call counts as failed when its end says so, or
   when it started and never ended.
 
+**Reads by model run**, `python tools/dispatch.py --reads`
+
+- With no id: one row of counts for each model run. The row gives the size of the prompt; the
+  repository's files that the prompt names by path; the files that the answer names by path; and, from
+  the hook records that carry the run's `dispatch_id`, the attempts to open a file, the files they were
+  aimed at, the attempts after a file's first, and the other tool calls. An attempt whose target was cut
+  short, or had none, counts under no file.
+- With an id, the start of a `dispatch_id`: one run in full. It shows each file the prompt names, each
+  tool call with how it ended, each file read with the bounds each attempt asked for and the size its end
+  reported, the seconds, the tokens the CLI reported, and each file the answer names with the line numbers
+  the answer gave.
+- With `--expect FILE` and an id: a part that holds a person's judgement. `FILE` is TOML with a `required`
+  list and an `unrelated` list of paths, and each path is shown with the calls aimed at it. The report
+  judges nothing.
+- A start record and an end record with one session, agent and call id make one call; a call with a start
+  and no end is shown as `no end`. A path named in a prompt or an answer is resolved in the checkout the
+  report runs from, as it stands then.
+- It starts no model and reads no vendor's transcript. Its output names paths, search patterns and the
+  starts of commands: it is for the terminal, not for a tracked file or an issue.
+- Shown as unknown, in place of a count: the reads of a run with no id; the reads of a run none of whose
+  hooks reported; what a search or a shell command read.
+
 **What a tool call waits**, measured on Tyler's PC, 25 runs each
 
 - The adapter takes about 75 ms for one event; starting Python alone is about 35 ms of that.
@@ -509,6 +540,8 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
   180 ms a call.
 - Were Codex's hooks not in the background, each event would cost about 350 ms, of which 250 ms is the
   PowerShell that Codex starts to run any hook.
+- With the run id and the fields of a tool call's record, the adapter takes a median of 74 ms for one
+  event, over 25 runs.
 
 **What a session's start waits**, measured on Tyler's PC, three passes of ten runs each, each pass after one
 warm-up run that was not counted
@@ -535,6 +568,10 @@ warm-up run that was not counted
 - The run behind a hit from `tools/issue.py`, which logs its refusals as hits alone, and behind the 27
   hits logged before 2026-12-09.
 - A spool in a worktree that was removed before a run could move it.
+- The reads of a Codex worker: no hook record carries the `dispatch_id` of a run that `dispatch.py`
+  started through Codex, so its file reads are not known.
+- Whether a session lost context to compaction: no hook reports one.
+- The pattern of a search that names a folder: the folder is recorded and the pattern is lost (issue #96).
 
 ## Backlog and workflow
 
@@ -961,6 +998,14 @@ From the stack study, and accepted by Tyler:
 - `verify` run inside Codex's or Antigravity's sandbox. Both refuse a write into the git directory, which
   is where `verify` notes the tree it passed, so its last step is expected to fail there.
 - The exact shape of Slang's reflection JSON.
+- Antigravity's `ByteOffset` argument to `read_file`: no record here has shown it, where `StartLine` and
+  `EndLine` have been seen. Its name rests on one reviewer's claim.
+- The new fields on a Codex event (`requested`, `returned`, `target_cut`): no live Codex session has run the
+  changed adapter. They were tried with made-up events in Codex's shape, in a scratch clone.
+- `returned` on a Claude Code tool call other than `Read` and `Grep`, in a live run.
+- A relative path in a hook event is resolved from the folder the hook adapter runs in. For Antigravity's
+  wiring that is `.agents/`, so the call would be recorded under that folder. No record has shown a CLI send
+  a relative path (issue #96).
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
 - Whether GPU tests may each open a device side by side on that driver, as nextest would run them. One
   `wgpu` engine is reported to have hit driver crashes on Windows that way: issue #23.
