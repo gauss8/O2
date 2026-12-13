@@ -14,6 +14,10 @@ What it looks at:
                any tracked file that .gitignore names
     hooks      git is pointed at tools/hooks, and each hook there can run on any clone
     branches   local branches and worktrees that origin/main already holds, or whose upstream is gone
+    sessions   each other session, a worker aside, whose hooks reported in the last ten minutes: its CLI, its
+               model and how long ago. The session log (tools/gatelog.py) is one for every worktree and
+               does not say which one a session is in, so the line is a lead wherever doctor runs. No hook
+               reports a session's end: one that was closed or cleared shows until its ten minutes are up
     tools      every pinned tool (tools/pins.py); with the network, that gh is signed in; each vendor's CLI
     verify     whether the tree as it stands is the one verify last passed
     review     whether the tree as it stands is the one the review last stamped, or needs no review
@@ -27,15 +31,19 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import math
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import dispatch  # noqa: E402
+import gatelog  # noqa: E402
 import pins  # noqa: E402
 import review  # noqa: E402
 import verify  # noqa: E402
@@ -44,6 +52,9 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOKS = "tools/hooks"
 REQUIRED_HOOKS = ("commit-msg", "pre-push", "reference-transaction")
 MAIN = "origin/main"
+# A session is live when its hooks last reported within this many seconds: a lead reading a long answer, or
+# waiting on Tyler, is quiet for minutes at a time.
+LIVE = 600
 ACT, LEAD, FACT = "!!", "--", "  "
 Line = tuple[str, str]
 
@@ -150,9 +161,20 @@ def hooks() -> Iterable[Line]:
         yield FACT, f"git runs {', '.join(REQUIRED_HOOKS)} from {HOOKS}"
 
 
+def worktrees() -> list[dict[str, str]]:
+    """Each worktree git lists, the main one first: its folder under `worktree`, then what else git says of it."""
+    blocks = (git("worktree", "list", "--porcelain") or "").split("\n\n")
+    found = [dict(line.partition(" ")[::2] for line in block.splitlines()) for block in blocks]
+    return [entry for entry in found if "worktree" in entry]
+
+
 def branches() -> Iterable[Line]:
     known = git("rev-parse", "--verify", "-q", MAIN) is not None
     current = git("symbolic-ref", "-q", "--short", "HEAD")
+    listed = worktrees()
+    # A branch a worktree has checked out is that worktree's, and its line below speaks for both: a lead's
+    # branch holds nothing origin/main lacks until the commit at the end of its build.
+    held = {entry.get("branch", "").removeprefix("refs/heads/") for entry in listed}
     clutter = 0
     rows = git("for-each-ref", "refs/heads", "--format=%(refname:short)%00%(upstream:track)") or ""
     for row in rows.splitlines():
@@ -160,6 +182,8 @@ def branches() -> Iterable[Line]:
         if name in ("main", current):
             continue
         if known and holds(name, MAIN):
+            if name in held:
+                continue
             clutter += 1
             yield LEAD, f"branch {name} is in {MAIN}: it can go"
         elif track == "[gone]":
@@ -167,24 +191,94 @@ def branches() -> Iterable[Line]:
             yield LEAD, f"branch {name}: its upstream is gone, so it was squashed into main or deleted. Check first"
 
     here = ROOT.resolve()
-    for block in (git("worktree", "list", "--porcelain") or "").split("\n\n"):
-        entry = dict(line.partition(" ")[::2] for line in block.splitlines())
-        folder = Path(entry.get("worktree", ""))
-        if "worktree" not in entry or folder.resolve() == here or "bare" in entry:
+    for entry in listed[1:]:  # the first is the main worktree, which is never clutter
+        folder = Path(entry["worktree"])
+        if folder.resolve() == here:
             continue
         if "prunable" in entry:
             clutter += 1
             yield LEAD, f"worktree {folder} is gone from disk: `git worktree prune` forgets it"
         elif known and "HEAD" in entry and holds(entry["HEAD"], MAIN):
             clutter += 1
-            if git("status", "--porcelain", cwd=folder):
-                yield ACT, f"worktree {folder} is in {MAIN} but has changes that are not committed"
+            status = git("status", "--porcelain", cwd=folder)
+            if status is None:
+                yield LEAD, f"worktree {folder} is in {MAIN}, and git could not say what is uncommitted there"
+            elif status:
+                # A lead builds each issue in a worktree of its own and commits at the end, so this is what
+                # another lead's build looks like from here: a lead, and never this session's to act on.
+                yield LEAD, (
+                    f"worktree {folder} is in {MAIN} and has changes that are not committed: another lead's "
+                    "work, if one is building there. Leave it as it is"
+                )
             elif "locked" in entry:
                 yield LEAD, f"worktree {folder} is in {MAIN} and locked"
             else:
-                yield LEAD, f"worktree {folder} is in {MAIN}: it can go"
+                yield LEAD, (
+                    f"worktree {folder} is in {MAIN} with nothing uncommitted: it can go, unless a lead has "
+                    "just started in it"
+                )
     if not clutter:
         yield FACT, "no branch or worktree to clear"
+
+
+def recent(now: float) -> dict[tuple[str, str], tuple[float, str]]:
+    """Each session that is not a worker and reported within LIVE: its CLI and id, to its last time and model."""
+    # The log of each month those seconds fall in, read whole: other sessions and workers write to it too,
+    # so no tail of a fixed size is sure to hold a quiet session's last record.
+    months = sorted({time.strftime("%Y-%m", time.localtime(at)) for at in (now - LIVE, now)})
+    logs = [gatelog.log_dir() / gatelog.SESSIONS.format(month=month) for month in months]
+    # A record the git directory refused waits in its worktree's spool, among that worktree's gate records.
+    # The spools are read first: a record that a sweep moves meanwhile is then in the log when it is read.
+    spools = [Path(entry["worktree"]) / gatelog.SPOOL for entry in worktrees()]
+    last: dict[tuple[str, str], float] = {}
+    models: dict[tuple[str, str], tuple[float, str]] = {}
+    for path in spools + logs:
+        try:
+            log = path.open(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue  # no spool waits, or this month has no log yet
+        except OSError:
+            if path in logs:
+                raise
+            continue  # a spool that cannot be read hides what waits in it, and nothing the log holds
+        with log:
+            for line in log:
+                try:
+                    entry = json.loads(line)
+                    at, key = float(entry["t"]), (str(entry["tool"]), str(entry["session"]))
+                    worker, own = entry.get("worker"), not entry.get("agent")
+                    model = str(entry.get("model") or "")
+                except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                    continue  # a line cut short, a gate's record in a spool, or a time that is no number
+                if worker or not math.isfinite(at):
+                    continue
+                # A CLI may name its model at a session's start alone, so the newest record that has one
+                # gives it: a record of the session itself, since a native subagent's names its own model.
+                if model and own and at >= models.get(key, (at, ""))[0]:
+                    models[key] = (at, model)
+                if now - at <= LIVE:
+                    last[key] = max(last.get(key, at), at)
+    return {key: (at, models.get(key, (at, ""))[1]) for key, at in last.items()}
+
+
+def sessions() -> Iterable[Line]:
+    try:
+        now = time.time()
+        found = recent(now)
+    except OSError as error:
+        yield LEAD, f"could not read the session log, so another live session would not show here ({error})"
+        return
+    me = gatelog.who()
+    found.pop((me["tool"], me["session"]), None)
+    for (tool, _session), (at, model) in sorted(found.items(), key=lambda item: -item[1][0]):
+        ago = max(0, int(now - at) // 60)
+        yield LEAD, (
+            f"a {tool} session{f' ({model})' if model else ''} is live in this repository: it last reported "
+            f"{plural(ago, 'minute')} ago. A change you did not make, in any worktree, may be its: do not edit "
+            "it, stash it or switch its branch"
+        )
+    if not found:
+        yield FACT, f"no other session has reported in the last {LIVE // 60} minutes"
 
 
 def tools(network: bool) -> Iterable[Line]:
@@ -269,6 +363,7 @@ def main(argv: list[str]) -> int:
         ("checkout", checkout()),
         ("hooks", hooks()),
         ("branches", branches()),
+        ("sessions", sessions()),
         ("tools", tools(network)),
         ("verify", verified()),
         ("review", reviewed()),

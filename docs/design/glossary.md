@@ -122,6 +122,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   landed.
 - **tree** — the files of a commit or of the working directory, as git hashes them. `verify` and the stamp
   each name the tree they passed.
+- **worktree** — a git worktree of this repository: the main one, where the clone was made, or one under
+  `local/wt/NN`, in which a lead builds issue NN.
 - **landing gate** — the review a change gets once `verify` has passed and before Tyler is asked for the
   commit.
 - **review** — every reading of one change, with the findings and what became of each.

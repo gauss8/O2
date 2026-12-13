@@ -530,9 +530,27 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 Tyler, 2026-12-06: GitHub issues on the O2 repository are the work to be done. ElyteLab's file for each
 piece of work and the script that lists them do not carry over. Its sequence does: file the issue, trace
 and design, a design review before a build, the build in a worktree, the landing gate, a commit and a push
-only on Tyler's word. The push agent then opens the pull request, merges it and clears the branch. The
+only on Tyler's word. The push agent then opens the pull request and merges it. The
 `work-issue` skill holds the lead's steps for one issue, each with the tool that holds it. Where Tyler's
 in-person checks sit once they resume is not decided.
+
+**One worktree per issue** (Tyler, 2026-12-13)
+
+- A lead builds each issue in a worktree of its own, `local/wt/NN`, made by
+  `git worktree add local/wt/NN -b NN-short-name --no-track origin/main`, and runs every tool from there. Step 3
+  of the `work-issue` skill holds it. The main checkout is not switched to an issue's branch.
+- `tools/doctor.py` has a `sessions` section. It prints one `--` line for each other session whose hooks reported
+  in the last ten minutes: its CLI, its model when its own record names one, and how many minutes ago it last
+  reported. The session running doctor is left out. With no such session it prints the fact that no other session
+  has reported in the last ten minutes.
+- That line cannot tell which worktree a session is in, so it is always a `--` line and never a `!!` line. No hook
+  reports a session's end, so a session that was closed or cleared shows until its ten minutes are up. A run from a
+  terminal that names no CLI leaves no session out.
+- In its `branches` section, doctor never lists the main worktree as clutter, and does not list a branch that a
+  worktree has checked out: that worktree's line speaks for it. A worktree whose HEAD `origin/main` holds and that
+  has uncommitted changes is a `--` line: the changes may be another lead's work, and are left as they are. A clean
+  one reads that it can go, unless a lead has just started in it. When git cannot say what is uncommitted there,
+  the line says so.
 
 **What an issue is**
 
@@ -775,7 +793,11 @@ the gate was not tried.
   covers a merge made on GitHub; `doctor.py` fetches at the start of work. Nothing runs in the
   background. "Merged" is read from GitHub's record of the pull request and the head it merged, never
   from the history: a local branch is deleted only when its tip is that head or is held by it. Local
-  `main` moves only by a fast-forward.
+  `main` moves only by a fast-forward. Run from an issue's worktree, the clean-up keeps that issue's merged
+  branch: git will not switch a worktree to `main` while the main worktree has `main` checked out, and will not
+  fetch into a branch another worktree holds, so `main` does not move there. Run from the main worktree it
+  fast-forwards `main`, and deletes a merged branch only once its worktree has been removed with
+  `git worktree remove local/wt/NN`.
 - **A script drives and a model writes.** `tools/land.py` does every step, each call of `gh` among
   them. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
   commits and their diff; the script checks that text, its words against the glossary among the rest,
@@ -1027,3 +1049,9 @@ From the stack study, and accepted by Tyler:
 - Not tried for the idle queue: the 14 fixes made after the reviewers' second reading were read back by no
   reviewer.
 - Not tried for the idle queue: a lead in Codex or Antigravity running the tool.
+- One worktree per issue (2026-12-13). Tried in a scratch clone: two leads, each in a worktree made by step 3 of
+  `work-issue`, ran `verify` at the same time and then `review.py` at the same time. Each kept its own `verify`
+  record, open review and stamp in its worktree's git directory, and neither tree held the other's file. The
+  clean-up under "The push agent" was tried in the same clone, from a worktree and from the main worktree, as that
+  section states. Not tried: a push from a worktree, so `tools/land.py` opening and merging a pull request from one.
+  Read from its code, it finds `verify`'s record for the worktree it runs in.
