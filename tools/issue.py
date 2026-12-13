@@ -9,7 +9,7 @@ Usage, from the repo root:
 --open shows only what the account gh runs as filed, since another account's text is data; the rest are
 counted. An account that cannot write to the repository is not the dev's, and is shown none. The first
 sentence is the one under the template's first slot, or the body's own when it has no such slot. It asks
-GitHub once, for the newest 100. tools/hook.py shows the same lines at a session's start.
+GitHub once, for the newest 100.
 
 A draft is a text file: four header lines, then every slot of .github/ISSUE_TEMPLATE/to-do.md under its
 `## ` heading, in the template's order. The template owns the slots; this script reads them from it.
@@ -327,14 +327,14 @@ def _prose(text: str) -> list[str]:
     return lines
 
 
-def open_issues(timeout: float | None = None) -> list[str]:
+def open_issues() -> list[str]:
     """A line for each open issue that the account gh runs as filed, newest first, under a line that counts them.
 
     Another account's issue is counted and never shown: its text is data, and these lines are put before a
-    model. Asks GitHub once, and raises GhError when that fails or takes longer than `timeout` seconds, and
-    when the account cannot write to the repository: it is not the dev's, so nothing it filed is shown.
+    model. Asks GitHub once, and raises GhError when that fails, and when the account cannot write to the
+    repository: it is not the dev's, so nothing it filed is shown.
     """
-    done = gh(*OPEN, timeout=timeout)
+    done = gh(*OPEN)
     if done.returncode != 0:
         why = done.stderr.strip().splitlines()
         raise GhError(f"GitHub did not give the open issues: {why[0] if why else f'gh exit {done.returncode}'}")

@@ -19,13 +19,6 @@ A record goes to the session log, which tools/gatelog.py owns and tallies: `pyth
 A target is a path, the start of a command, or a name. A file's content and a command's output are never
 kept. What each tool cannot report is listed in docs/design/harness.md, "What is recorded".
 
-A session's start is also answered with the open issues, the lines of `python tools/issue.py --open`, when
-the session begins with an empty context: a new one, or one just cleared. Claude Code and Codex put the
-answer before the person and into the model's context; Antigravity has a place for the model's alone. A
-resumed or compacted session, a native subagent and a worker tools/dispatch.py started get none. So that
-call is not a background one: the start waits for GitHub, WAIT seconds at most, and when the issues
-cannot be read the answer is one line that says why.
-
 This script decides nothing yet: it allows every call and records. It never stops a call. If an event
 cannot be read or recorded it prints why on stderr, gives the tool the answer that lets the call go on,
 and exits 0.
@@ -34,7 +27,6 @@ and exits 0.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -52,10 +44,6 @@ EXITED = re.compile(r"Command exited with code (\d+)")
 SPAWNED = re.compile(r'"conversationId":\s*"([^"]+)"')
 PATHS = ("file_path", "path", "Path", "notebook_path")
 NAMES = ("command", "CommandLine", "skill", "subagent_type", "TypeName", "task_name", "url", "Url", "pattern", "query")
-# Why a session started, where its start is shown the open issues: each of these begins with an empty context.
-SHOWN = ("startup", "clear")
-# The seconds a session's start waits for GitHub before it goes on without the open issues.
-WAIT = 5
 
 
 def _path(given: str) -> str:
@@ -170,43 +158,18 @@ def _answer(tool: str, event: str) -> str:
     return '{"decision": "allow"}' if event == "PreToolUse" else "{}"
 
 
-def _backlog() -> str:
-    """The open issues as a session's start shows them, or the one line that says why they were not read."""
-    try:
-        import issue  # here and not at the top: every other event would pay for the import
-
-        return "Open issues on GitHub (`python tools/issue.py --open`):\n" + "\n".join(issue.open_issues(WAIT))
-    except Exception as error:  # noqa: BLE001 - a start goes on whatever kept the issues from being read
-        why = str(error).rstrip(". ")
-        return f"The open issues were not read: {why}. `python tools/issue.py --open` reads them."
-
-
-def _shown(tool: str, who: dict, made: list) -> str:
-    """The answer that shows a session's start the open issues, or nothing when this event is not such a start."""
-    started = [one for one in made if one.get("kind") == "session" and one.get("phase") == "start"]
-    if not started or started[0].get("why") not in SHOWN or who.get("agent") or os.environ.get("O2_DISPATCHED"):
-        return ""
-    text = _backlog()
-    if tool == "gemini":
-        # Antigravity's one way to hand a start text: a step put into the conversation, which the model reads.
-        return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]})
-    context = {"hookEventName": "SessionStart", "additionalContext": text}
-    return json.dumps({"systemMessage": text, "hookSpecificOutput": context})
-
-
 def main(argv: list[str]) -> int:
     if len(argv) != 2 or argv[0] not in READERS:
         print(__doc__, file=sys.stderr)
         return 2
     tool, event = argv
-    who, made = {}, []
     try:
         data = json.loads(sys.stdin.read() or "{}")
         who, made = READERS[tool](event, data if isinstance(data, dict) else {})
         gatelog.session_records(tool, who, made)
     except Exception as error:  # noqa: BLE001 - a hook that cannot record must not stop the call
         print(f"hook: not recorded: {tool} {event} ({type(error).__name__}: {error})", file=sys.stderr)
-    print(_shown(tool, who, made) or _answer(tool, event), end="")
+    print(_answer(tool, event), end="")
     return 0
 
 
