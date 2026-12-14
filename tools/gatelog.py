@@ -31,7 +31,8 @@ git directory moves every worktree's spool into the log. A worktree removed befo
 
 The session log is kept beside it the same way, `o2-session-YYYY-MM.jsonl`: what a session did between
 gates, as tools/hook.py reads it from each tool's hook events. Its records are a session's start or end, a
-tool call's start or end, a skill load, and a subagent's start or end; hook.py's docstring has each, and
+tool call's start or end, a skill load, a subagent's start or end, and a message reaching a Claude Code
+session, which keeps no text; hook.py's docstring has each, and
 the worktrees a record names. A tool call counts as failed when its end says so, or when it has a start and
 no end.
 A worker's records carry `dispatch_id` when tools/dispatch.py supplied one: the id of its model run in the

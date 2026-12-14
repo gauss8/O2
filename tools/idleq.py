@@ -131,8 +131,9 @@ word for the period named, a folder ending in `/`; with none, no lead may change
                 with --turn-on, which no session of a CLI can run. Nothing starts --wait but the main agent, in
                 the background when a turn of its ends with no work; it ends once the session has made no record
                 for IDLE_AFTER seconds with no native subagent at work. --period --unasked must follow inside
-                GRACE, with no record of the session since. A message answered with no tool call leaves no
-                record, so it does not end the quiet (issue #115)
+                GRACE, with no record of the session since. A message that reaches the session leaves a record,
+                even one answered with no tool call, so it ends the quiet; the end of a background task, --wait's
+                own among them, leaves none (tools/hook.py, issue #115)
     land first  --pending holds each worktree's change of an issue's to what its push needs: it holds the commit
                 origin's `main` is at, asked of origin; verify passed on its tree and its review stamp stands,
                 each read by the worktree's own tools; its issue is ready work; its newest build report leaves

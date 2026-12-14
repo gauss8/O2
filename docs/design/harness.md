@@ -490,6 +490,12 @@ Built: the gates by issue #31, and what a session does between them by issue #32
 - **A session's start and its end**, with the model when the CLI gives one. The end carries the CLI's reason
   for it. Claude Code's `SessionEnd` gives one of `clear`, `resume`, `logout`, `prompt_input_exit` or `other`;
   Codex's gives `other` today. Antigravity has no such event, so its sessions end in no record.
+- **A message that reaches a Claude Code session**, as a `prompt` record: its time and its session, with the fields
+  every adapter record holds, and never its text nor its length. A background task that Claude Code ran and that ends
+  (a background shell command, or a native subagent run in the background reporting back) reaches the session as a prompt too, made of
+  `<task-notification>` blocks. A prompt of those blocks and whitespace alone makes no record; any other prompt does,
+  one with a message beside a notification included. The notices are left out so that a run of `--wait` in the
+  background does not put its own end after the due mark. The event runs as a background hook.
 - **The two worktree fields.** Every record the hook adapter writes carries `worktree`: the root of the worktree
   of this repository that holds the session's working folder, as the CLI's event gives that folder, or an empty
   string when the folder is in no worktree of the repository. When Antigravity's `cwd` is empty, the folder the
@@ -517,7 +523,8 @@ Built: the gates by issue #31, and what a session does between them by issue #32
   was started (Tyler, 2026-12-09): `dispatch.py` records the runs it starts, and the hook adapter records a
   native subagent.
 
-The last four come from each CLI's own hooks, through `tools/hook.py`. What each CLI's hook gives:
+A session's start and end, a message, a tool call, a skill load and a native subagent come from each CLI's own
+hooks, through `tools/hook.py`. What each CLI's hook gives:
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
@@ -527,6 +534,7 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 | A tool call | its end, failed or not, with its seconds | its start and its end; no exit status, and no end for a call that errors | its start and its end, with an error or an exit code |
 | A skill load | the `Skill` call, or the command typed | a command that reads `SKILL.md` | a read of `SKILL.md` |
 | A native subagent | its start and its end | its start and its end | the call that starts it, and its own stop |
+| A message reaching the session | `UserPromptSubmit`, as a `prompt` record; a task's notice makes none | not wired | not wired |
 
 **Who ran it**
 
@@ -956,7 +964,9 @@ no rows: the lead picks the issues.
 - **Begun** on the dev's request (`--period PLAN`), or unasked (`--period --unasked`) on a machine he has turned on with
   `--turn-on` from his own terminal, which a CLI's session cannot do. `--wait` finds a session due once it has made no record
   in the session log for 50 minutes and no native subagent of it is at work; the due mark must be the same session's and under five
-  minutes old. `--period --resume` takes up a stopped period, keeping the time and runs spent.
+  minutes old. A message that reaches a Claude Code session makes a prompt record, so it ends the quiet even when the main
+  agent answers it with no tool call; `--period --unasked` refuses when a message reached the session after the start came
+  due. `--period --resume` takes up a stopped period, keeping the time and runs spent.
 - **Limits** hold over the whole period, builds included. Time is the wall clock's while the period runs; a stop holds it.
   Runs are every model run in the run log and every native subagent start in the session log inside the period's spans.
   A build starts only with at least 15 minutes and 5 runs left; a landing needs 60 seconds and one run.
@@ -1485,6 +1495,9 @@ From the stack study, and accepted by Tyler:
   config would be read with the user's config ignored, and so reached by the trust flag, the user having none today.
 - An interactive session of any of the three with the hooks wired. Each was tried headless: `claude -p`,
   `codex exec` and `agy -p`, where `.agents/hooks.json` does apply.
+- The `UserPromptSubmit` hook in a live Claude Code session: its firing, since the wiring is read when a session starts.
+  A scheduled task's prompt and a message from another session, which Claude Code's hooks documentation says the event
+  also fires for; neither reaching the hook was tried.
 - `verify` run inside Codex's or Antigravity's sandbox. Both refuse a write into the git directory, which
   is where `verify` notes the tree it passed, so its last step is expected to fail there.
 - The exact shape of Slang's reflection JSON.
@@ -1804,8 +1817,7 @@ From the stack study, and accepted by Tyler:
   agent itself can, so the main agent, which starts each lead, is the one that stops it.
 - Not tried for the idle period: a whole period live; a lead built and then landed by `--land` through the real pre-push hook
   and `tools/land.py`; the main agent stopping a live lead with TaskStop; `--wait` as a background command of a live Claude Code
-  session, and the wake it gives; a message the main agent answers with no tool call, which leaves no record, so the quiet can
-  run from before it (issue #115); runs another session makes in the same hour, which the count includes; a machine that sleeps
+  session, and the wake it gives; runs another session makes in the same hour, which the count includes; a machine that sleeps
   during a period; Codex and Antigravity, where the commands that begin a period refuse by design.
 - Not tried for the idle period: the 52 fixes made after the reviewers' readings of the change that built it were read
   back by no reviewer.

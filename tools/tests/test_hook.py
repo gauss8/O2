@@ -1,5 +1,6 @@
 """The tests of tools/hook.py's targets: a search given a folder keeps its pattern beside it, a relative path is kept
-as the repo names it whatever folder the adapter runs in, and tools/dispatch.py's `--reads` shows the pattern.
+as the repo names it whatever folder the adapter runs in, and tools/dispatch.py's `--reads` shows the pattern. And of
+its prompt record: a message leaves its session and time and no text, and a task's end alone leaves none.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -113,6 +114,55 @@ class Reads(unittest.TestCase):
         self.assertNotEqual(tab, slash_t)
         self.assertEqual(self.shown({"pattern": "a\u2028b", "path": "tools"}), 'tools, pattern "a\\u2028b"')
         self.assertEqual(self.shown({"pattern": "", "path": "tools"}), 'tools, pattern ""')
+
+
+# A prompt's text that no record may hold: a word no path or field of a record would hold by chance.
+SAID = "zqxv-said-7f3a"
+NOTICE = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>"
+
+
+def appended(data: dict) -> list[dict]:
+    """Every line one Claude Code `UserPromptSubmit` event would append to the session log, as written."""
+    lines: list[dict] = []
+    keep = lambda made, *_: lines.extend(made)  # noqa: E731
+    with (
+        mock.patch.object(gatelog, "_append", keep),
+        mock.patch.object(sys, "stdin", io.StringIO(json.dumps(data))),
+        contextlib.redirect_stdout(io.StringIO()) as said,
+    ):
+        hook.main(["claude", "UserPromptSubmit"])
+    assert said.getvalue() == "", "the adapter printed what Claude Code would add to the model's context"
+    return lines
+
+
+class Prompt(unittest.TestCase):
+    def event(self, prompt: object) -> dict:
+        return {"session_id": "s", "hook_event_name": "UserPromptSubmit", "cwd": str(ROOT), "prompt": prompt}
+
+    def test_a_message_leaves_its_session_and_time_and_none_of_its_text(self) -> None:
+        (line,) = appended(self.event(SAID))
+        self.assertEqual((line["kind"], line["session"], line["tool"], line["agent"]), ("prompt", "s", "claude", ""))
+        self.assertIsInstance(line["t"], float)
+        self.assertNotIn(SAID, json.dumps({key: value for key, value in line.items() if key != "worktree"}))
+        held = {"at", "t", "source", "tool", "worker", "dispatch_id", "session", "model", "agent", "agent_type"}
+        self.assertLessEqual(set(line), held | {"kind", "worktree"})
+
+    def test_a_prompt_of_task_notifications_alone_leaves_nothing(self) -> None:
+        for prompt in (NOTICE, f"  {NOTICE}\n\n{NOTICE}\n"):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(appended(self.event(prompt)), [])
+
+    def test_a_message_beside_a_notification_and_any_other_prompt_leave_one_record(self) -> None:
+        between = f"{NOTICE}\n{SAID}\n{NOTICE}"
+        cut = "<task-notification>cut short"
+        for prompt in (f"{NOTICE}\n\n{SAID}", f"{SAID}\n{NOTICE}", between, "", cut, None, [NOTICE]):
+            with self.subTest(prompt=prompt):
+                self.assertEqual([line["kind"] for line in appended(self.event(prompt))], ["prompt"])
+
+    def test_each_block_of_a_long_run_is_read_as_one_and_none_spans_two(self) -> None:
+        self.assertEqual(len(hook.NOTICE.findall(f"{NOTICE}{SAID}" * 200)), 200)
+        self.assertEqual(len(appended(self.event(NOTICE * 200 + SAID))), 1)
+        self.assertEqual(appended(self.event(NOTICE * 200)), [])
 
 
 if __name__ == "__main__":

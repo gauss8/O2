@@ -16,6 +16,10 @@ A record goes to the session log, which tools/gatelog.py owns and tallies: `pyth
     skill      a skill was loaded: by the tool's own skill call, typed as a command, or by reading its
                SKILL.md
     subagent   a native subagent started or ended, with its type
+    prompt     a message reached a Claude Code session: its time and session alone, never its text or its
+               length. Claude Code sends the same event when a background task it ran ends, as a prompt made of
+               `<task-notification>` blocks; a prompt made of those alone is no message and makes no record,
+               so the end of `tools/idleq.py --wait` does not end the quiet it waited for
 
 A target is a path, the start of a command, or a name. A relative path is taken from the working folder the
 event names, or from the root of this checkout when the event names none, and is kept as the repo names it
@@ -57,6 +61,9 @@ CUT = 120
 SKILL = re.compile(r"skills[\\/]+([\w.-]+)[\\/]+SKILL\.md")
 PATCHED = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.MULTILINE)
 EXITED = re.compile(r"Command exited with code (\d+)")
+# What Claude Code sends as a prompt when a background task ends. A block holds no tag of another, so it never
+# spans the text between two blocks, and a long run of them is read once over.
+NOTICE = re.compile(r"<task-notification>(?:(?!</?task-notification>).)*</task-notification>", re.DOTALL)
 SPAWNED = re.compile(r'"conversationId":\s*"([^"]+)"')
 PATHS = ("file_path", "path", "Path", "notebook_path")
 NAMES = ("command", "CommandLine", "skill", "subagent_type", "TypeName", "task_name", "url", "Url", "pattern", "query")
@@ -196,6 +203,12 @@ def _claude(event: str, data: dict) -> tuple[dict, list]:
         return who, [{"kind": "subagent", "phase": "start" if event == "SubagentStart" else "end"}]
     if event == "UserPromptExpansion" and data.get("expansion_type") == "slash_command":
         return who, [{"kind": "skill", "name": data.get("command_name", ""), "how": "typed"}]
+    if event == "UserPromptSubmit":
+        # The text is read for this test alone and kept nowhere.
+        said = data.get("prompt")
+        if isinstance(said, str) and NOTICE.search(said) and not NOTICE.sub("", said).strip():
+            return who, []
+        return who, [{"kind": "prompt"}]
     return who, []
 
 
