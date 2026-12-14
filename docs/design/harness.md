@@ -1424,7 +1424,10 @@ From the stack study, and accepted by Tyler:
   a changed tree and by a changed issue; a tree that moves while a worker reads; a batch cut short while a run
   was active; a launch that raises; an issue too long for a prompt; the report's shape; a stop or the last of
   the time arriving while a slot is being kept; a lock left by a command that died; and a stop while a summary
-  is written.
+  is written. The cases on the run limit and the time limit, the resume that keeps what was spent, the batch
+  cut short while a run was active, and a launch that raises are kept as six tests in
+  `tools/tests/test_idleq.py` (#121), which `verify` runs as its `tooltest` step; they drive `tools/idleq.py`
+  with stand-ins for the clock, the model runs and `gh`, in a temporary folder.
 - Tried for the idle queue: `--stop` from a second process, against a stand-in program that sleeps. The batch
   ended 0.8 s after the stop, the program and its child were gone, and the row read `stopped`.
 - Tried for the idle queue: the three CLIs themselves, in six model runs, two issues on each, the first given a
