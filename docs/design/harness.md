@@ -1103,14 +1103,14 @@ the gate was not tried.
   checkout, and the branch must hold `origin/main`'s head. Otherwise the pull request stays open and the
   report says why.
 - **The clean-up** runs straight after that merge, and again whenever a fetch moves `origin/main`, which
-  covers a merge made on GitHub; `doctor.py` fetches at the start of work. Nothing runs in the
-  background. "Merged" is read from GitHub's record of the pull request and the head it merged, never
-  from the history: a local branch is deleted only when its tip is that head or is held by it. Local
-  `main` moves only by a fast-forward. Run from an issue's worktree, the clean-up keeps that issue's merged
-  branch: git will not switch a worktree to `main` while the main worktree has `main` checked out, and will not
-  fetch into a branch another worktree holds, so `main` does not move there. Run from the main worktree it
-  fast-forwards `main`, and deletes a merged branch only once its worktree has been removed with
-  `git worktree remove local/wt/NN`.
+  covers a merge made on GitHub; `doctor.py` fetches at the start of work. Nothing polls GitHub. "Merged"
+  is read from GitHub's record of the pull request and the head it merged, never from the history: a local
+  branch is deleted only when its tip is that head or is held by it. A landed branch's linked worktree is
+  removed first, then the branch; a worktree with a change not committed or a file not tracked is kept,
+  with a line that says why. Local `main` moves only by a fast-forward, made in whichever worktree has it
+  checked out. When the run's own worktree has landed, a detached process in the main worktree does its
+  removal after the push returns, for up to about two minutes; `python tools/land.py --last` shows how it
+  ended. The steps and their checks are in the docstring of `tools/land.py`, its manual.
 - **A script drives and a model writes.** `tools/land.py` does every step, each call of `gh` among
   them. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
   commits and their diff; the script checks that text, its words against the glossary among the rest,
@@ -1314,6 +1314,19 @@ From the stack study, and accepted by Tyler:
   branch, pull requests #11 to #39, it opened the pull request, merged it and cleared the branch, and it
   left a branch with no issue number alone. Every other case was tried only in a scratch clone with a
   stand-in for `gh`.
+- The clean-up's removal of a landed worktree (2026-12-14, issue #85). Tried in a scratch clone whose origin
+  was a bare repository on this PC, with stand-ins for `gh`, for the pop-up and for the `pr-writer`'s model
+  run, through the real `reference-transaction` hook and `git push`, on Windows. A clean worktree pushed from
+  inside it went with its branch, and `main` was fast-forwarded; one whose spool held a gate record went too, and
+  the record reached the log. Kept, each with its line: a worktree with a file not tracked, one with a change not
+  committed, one whose branch had moved on, and one switched to another branch during the wait. A process holding
+  the folder open for 30 s was waited for, and the worktree went once it let go; past the cut-short waits, it kept
+  the worktree with git's line, and the next landing removed it. A change the merge brought to a file in the main
+  worktree kept `main` from moving, with git's line, and the pushed worktree still went. Not tried: a push to
+  GitHub from a worktree (the first is issue #85's own push); a system that is not Windows; a worktree git has
+  locked; a `git worktree remove` that fails partway, as on a path too long; a lead in Codex or Antigravity
+  pushing; `tools/idleq.py --land`, which reads the worktree's `HEAD` right after its push, and so relies on the
+  15-second wait keeping the folder there.
 - The review's comments against GitHub, but for the plain case. Pull requests #37 and #39 each carry
   both reviewers' comments, from a review `tools/review.py` ran: findings fixed and dismissed, and on #39
   a fix nobody read back. GitHub draws each as a heading, two lines and one preformatted block, and the
@@ -1431,9 +1444,10 @@ From the stack study, and accepted by Tyler:
 - One worktree per issue (2026-12-13). Tried in a scratch clone: two leads, each in a worktree made by step 3 of
   `work-issue`, ran `verify` at the same time and then `review.py` at the same time. Each kept its own `verify`
   record, open review and stamp in its worktree's git directory, and neither tree held the other's file. The
-  clean-up under "The push agent" was tried in the same clone, from a worktree and from the main worktree, as that
-  section states. Not tried: a push from a worktree, so `tools/land.py` opening and merging a pull request from one.
-  Read from its code, it finds `verify`'s record for the worktree it runs in.
+  clean-up under "The push agent" was tried in the same clone, from a worktree and from the main worktree, before
+  issue #85 added the removal of a landed worktree; that removal is under "Not checked" with its trials. Not
+  tried: a push from a worktree, so `tools/land.py` opening and merging a pull request from one. Read from its
+  code, it finds `verify`'s record for the worktree it runs in.
 - The fresh start of a lead in Claude Code, `work-issue`'s section 0 (2026-12-13). Tried once, in the build of
   issue #92 itself, by a native subagent started this way. The lead was given the instruction files without
   reading them. It ran `tools/doctor.py`, `tools/verify.py` and `tools/review.py`, and started the `doc-keeper`
@@ -1446,7 +1460,7 @@ From the stack study, and accepted by Tyler:
   that did not build.
 - Seen in that build: Claude Code's Skill tool gave the lead the `work-issue` skill from the main worktree, whose
   `main` was five commits behind `origin/main`, so the text it loaded was an older one. The lead read the skill in
-  its own worktree instead. Issue #85 holds the fast-forward of the main worktree's `main`.
+  its own worktree instead. Issue #85 built the fast-forward of the main worktree's `main`, which the clean-up runs.
 - The pop-ups of `tools/notify.py` (2026-12-13, issue #98). Tried in a scratch clone with a stand-in for `gh`, and a
   stand-in for the pop-up in all but two runs: a landing that merged, one not merged, GitHub out of reach, a crash of
   the script, a commit already merged into `main`, one already merged elsewhere, a pop-up that could not be raised, a
