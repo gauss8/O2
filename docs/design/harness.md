@@ -815,7 +815,9 @@ Nothing in a batch watches for an idle machine; the idle period below does.
 
 Built: the period of `tools/idleq.py`, in Claude Code only. Its docstring is its manual. A period's plan is a file under
 `local/` with `Minutes:`, `Runs:` and an optional `Names:` line, which lists the gate files the dev's word for the period
-named (a folder ends in `/`). It has no rows: the lead picks the issues.
+named (a folder ends in `/`). With no `Names:` line a period is given no gate file. `Names: tools/` gives all of
+`tools/`, `verify.py` and `land.py` included (Tyler, 2026-12-14); no lint or pin file outside `tools/` is given. It has
+no rows: the lead picks the issues.
 
 - **Begun** on the dev's request (`--period PLAN`), or unasked (`--period --unasked`) on a machine he has turned on with
   `--turn-on` from his own terminal, which a CLI's session cannot do. `--wait` finds a session due once it has made no record
@@ -836,7 +838,8 @@ named (a folder ends in `/`). It has no rows: the lead picks the issues.
   five open Done-when boxes; no gate file named in its body that the period was not given; no branch or worktree yet; not
   tried in this period. It then prints the tests no script holds, which the lead holds the issue to before `--next`: a
   clear scope; each box shown by a file, a command or a run, never by the dev's judgement or an in-person check; no choice
-  left to the dev; no model run only the dev may ask for; and no gate file the period was not given. A gate file is a file
+  left to the dev; no model run only the dev may ask for, a model trial a filed issue asks for among them (Tyler,
+  2026-12-14); and no gate file the period was not given. A gate file is a file
   under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
 - **Build.** `--next NN WHY` takes the issue only with the lead's reason in words, and prints the lead's prompt. The main
   agent starts the lead as a fresh native subagent (`general-purpose`, never a fork, with neither `model` nor `effort`)
@@ -1027,9 +1030,16 @@ the gate was not tried.
   for a filled slot is under "Skills and agents".
 - **What becomes of a finding.** The lead fixes it, or writes why it is dismissed. Tyler sees every
   dismissal in the build report, and his word to commit and push accepts them.
-- **After fixes.** The reviewer that raised a finding reads the diff since the tree it reviewed, once. What
-  is still open after that reading goes to Tyler: there is no third. A fix made after a reviewer's
-  second reading is named when the stamp is written, since nobody read it back.
+- **After fixes.** A reviewer with a finding marked fixed reads the diff since the tree it reviewed, once; one
+  whose findings were all dismissed does not read again (Tyler, 2026-12-14). What is still open after that
+  reading goes to Tyler: there is no third. A fix made after a reviewer's second reading is named when the stamp
+  is written, since nobody read it back.
+- **A prose change.** When every path the change touches outside `docs/` is a `.md` file outside `crates/` and
+  `tools/` (a skill, a brief, an instruction file), one reviewer reads it, once (Tyler, 2026-12-14): the first of
+  `FAST` in `tools/review.py`, ChatGPT then Claude then Gemini, that did not write it. Its fixes are not read back,
+  and the stamp names them. A review that began on a prose change writes no stamp once the change holds more.
+- **Gemini's model.** Gemini reviews on `neon`, the `large` row of `harness/models.toml`, not `carbon`
+  (Tyler, 2026-12-14): carbon averaged 395 s a reading against ChatGPT's 82 s, and set every review's pace.
 - **One change, read by both.** A fix is marked on the tree that holds it, and only a fix not yet read back
   lets the tree differ from the one last read. A tree that changed for any other reason, or before both
   reviewers had read it, is another change, and a restart reads it whole. A report on a tree that moved
@@ -1548,3 +1558,6 @@ From the stack study, and accepted by Tyler:
   during a period; Codex and Antigravity, where the commands that begin a period refuse by design.
 - Not tried for the idle period: the 52 fixes made after the reviewers' readings of the change that built it were read
   back by no reviewer.
+- Tried for the review's three changes of 2026-12-14: `prose()` on past landings, true for #69's skill and docs change
+  and false for #85's and #67's, which change `tools/`; the reviewer `FAST` picks for each author; `neon` as Gemini's
+  `large` model. Not tried: a prose review or a second reading skipped for dismissed findings, in a live review.

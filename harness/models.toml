@@ -33,4 +33,6 @@ neon = "gemini-4-neon"
 [tier]
 small = { claude = "haiku" }
 medium = { claude = "sonnet", chatgpt = "sol", gemini = "neon" }
-large = { claude = "mythos", chatgpt = "astra", gemini = "carbon" }
+# Gemini's large row is neon, not carbon (Tyler, 2026-12-14): as a reviewer carbon took 395 s a reading on average
+# against astra's 82 s, and set the pace of every review.
+large = { claude = "mythos", chatgpt = "astra", gemini = "neon" }
