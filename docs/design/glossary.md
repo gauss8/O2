@@ -133,8 +133,14 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   `python tools/issue.py --ready`.
 - **idle queue** — `tools/idleq.py`, which runs read-only workers on a batch of issues the dev named, inside a
   time limit and a run limit.
+- **idle period** — a run of `tools/idleq.py`, in Claude Code, in which the main agent lands the changes that wait only
+  on their push and has a lead build idle-worthy issues one at a time, inside a time limit and a run limit. It begins
+  on the dev's request, or unasked on a machine he has turned on.
+- **idle-worthy** — said of an issue a lead may build with no one to ask: it passes the script's part of the test,
+  which `tools/idleq.py --candidates` holds, and the lead's part, which that command prints.
 - **batch** — the rows of one plan, as the idle queue runs and keeps them.
-- **plan** — the text file under `local/` that names a batch: its two limits and a row for each issue.
+- **plan** — the text file under `local/` that names a batch: its two limits and a row for each issue. A period's
+  plan holds its two limits and a `Names:` line, and no rows, since the lead picks the issues.
 - **build order** — the numbered steps the harness is built in, in `docs/design/harness.md`.
 - **change** — what a branch holds that `origin/main` does not: the unit that is verified, reviewed and
   landed.

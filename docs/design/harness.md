@@ -67,7 +67,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   issue.py                 # files an issue from a draft; lists the open issues and the ready ones
   land.py                  # opens a pushed branch's pull request, merges it, clears what has landed
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
-  idleq.py                 # the idle queue: read-only workers on a plan's batch, in a time and run limit
+  idleq.py                 # the idle queue, read-only workers on a batch; the idle period, landings and builds
   notify.py                # a Windows pop-up for Tyler: built, landed, failed or question
   look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows; only reads
   names.py                 # where a Python name is defined and what may call it; writes the names folder
@@ -528,6 +528,8 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 - Never in the repository: it is public, and the run log holds prompts and outputs.
 - The idle queue's batch is `local/idleq/state.json`; its reports and summary are under `local/idleq/<batch>/`,
   and the paths handed to its workers are under `local/idleq/given/`. None of them is in the git directory.
+- The idle period's files are in the main worktree's `local/idleq/`, whichever worktree runs the tool, and none is committed:
+  `period.json`, `turned-on.txt`, `due`, `period-stop`, `built.json` and `period.lock`, as "The idle period" has them.
 - The read trial's scratch clone is `local/readtrial/<name>/tree`, and the clone keeps its own run log and session
   log, so that its records stay out of the data.
 - The sandboxes of Codex and Antigravity refuse a write into the git directory, and into the user's
@@ -658,8 +660,8 @@ in-person checks sit once they resume is not decided.
   folder file once it touches a file there. It is given nothing of the main agent's conversation: that is what the
   fresh start is for.
 - Codex and Antigravity have no such start yet. There the session Tyler talks to is the lead, and does all nine
-  steps of the skill itself, as before. A clean start for them needs the headless lead of issue #67, which is not
-  built.
+  steps of the skill itself, as before. A clean start for them needs a headless lead, which is not built: it waits on
+  the builder class of issue #45, and an idle period skips that route.
 
 **One worktree per issue** (Tyler, 2026-12-13)
 
@@ -758,7 +760,8 @@ in-person checks sit once they resume is not decided.
 - A commit and a push stay on Tyler's word. A push is then his word for the rest (Tyler, 2026-12-07):
   `tools/land.py` opens the branch's pull request, posts the review on it and merges it, and no session
   does any of the three by hand. It never pushes, never deletes a branch on GitHub, and reads no issue or
-  pull request text.
+  pull request text. The one exception is an authorized idle period, in which the main agent commits and
+  pushes a change that meets the conditions of "The idle period" below, and no other (Tyler, 2026-12-13).
 - Nobody closes an issue by hand to tidy; closing as not planned is Tyler's.
 
 **The idle queue** (Tyler, 2026-12-13)
@@ -796,8 +799,50 @@ It is one brief with the assignment as a line of the plan, and not three briefs 
 - **Nothing is committed,** and GitHub is only read. Where the batch and its reports are kept is under "What is
   recorded".
 
-Not built, a plan: the lead works idle-worthy issues by itself while the dev is idle, with a push that waits on
-nothing else going first. Issue #67, labelled `needs-dev`, is blocked by #59.
+Nothing in a batch watches for an idle machine; the idle period below does.
+
+**The idle period** (Tyler, 2026-12-13)
+
+Built: the period of `tools/idleq.py`, in Claude Code only. Its docstring is its manual. A period's plan is a file under
+`local/` with `Minutes:`, `Runs:` and an optional `Names:` line, which lists the gate files the dev's word for the period
+named (a folder ends in `/`). It has no rows: the lead picks the issues.
+
+- **Begun** on the dev's request (`--period PLAN`), or unasked (`--period --unasked`) on a machine he has turned on with
+  `--turn-on` from his own terminal, which a CLI's session cannot do. `--wait` finds a session due once it has made no record
+  in the session log for 50 minutes and no native subagent of it is at work; the due mark must be the same session's and under five
+  minutes old. `--period --resume` takes up a stopped period, keeping the time and runs spent.
+- **Limits** hold over the whole period, builds included. Time is the wall clock's while the period runs; a stop holds it.
+  Runs are every model run in the run log and every native subagent start in the session log inside the period's spans.
+  A build starts only with at least 15 minutes and 5 runs left; a landing needs 60 seconds and one run.
+- **Land first.** `--pending` judges each worktree whose branch is an issue's and holds a change not yet pushed. A change
+  waits only on its push when its branch holds the commit that origin's `main` is at, asked of origin itself; `verify` passed
+  on its tree and its review stamp stands, or none is owed; its issue is ready work; its newest build report leaves
+  nothing open and names every changed path; and, for a change the period itself built, it changes no gate file the
+  period was not given. That last is held across periods by `built.json`. Anything else is listed as left alone, with its
+  reason. `--land NN FILE` commits such a change with FILE as its message, and pushes it through the pre-push hook and
+  `tools/land.py`. The landing is `landed` only when the pull request was merged at the commit pushed. A change is tried
+  once a period.
+- **Pick.** `--candidates` applies the script's part of the test: labelled `harness` and not `engine`; no sub-issue; one to
+  five open Done-when boxes; no gate file named in its body that the period was not given; no branch or worktree yet; not
+  tried in this period. It then prints the tests no script holds, which the lead holds the issue to before `--next`: a
+  clear scope; each box shown by a file, a command or a run, never by the dev's judgement or an in-person check; no choice
+  left to the dev; no model run only the dev may ask for; and no gate file the period was not given. A gate file is a file
+  under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
+- **Build.** `--next NN WHY` takes the issue only with the lead's reason in words, and prints the lead's prompt. The main
+  agent starts the lead as a fresh native subagent (`general-purpose`, never a fork, with neither `model` nor `effort`)
+  and runs `--watch` in the background. One issue at a time. A point that is the dev's stops the build there: the lead
+  posts the question on the issue as choices, labels the issue `needs-dev`, raises the `question` pop-up and returns.
+- **End.** `--watch` ends within a few seconds of a stop, or when the time or the run limit is spent, and says to stop the
+  active lead. `--done NN OUTCOME` records `built` (only when the newest build report leaves nothing open), `question`
+  (only once the issue is labelled `needs-dev`), `failed` or `stopped`. `--end` ends the period and prints its summary.
+  `--stop` stops a running period as well as a batch.
+- **What may land** (Tyler, 2026-12-13): the lead's landing and commit permission in an authorized idle period is the one
+  in the 2026-12-13 entry of `docs/decisions/`. It grants no permission to edit protected files.
+- **Files**, none committed, in the main worktree's `local/idleq/`, whichever worktree runs the tool: `period.json`,
+  `turned-on.txt` (the switch, holding the dev's plan), `due`, `period-stop`, `built.json` and `period.lock`, which a command
+  holds while it reads, decides and saves the period, so two never interleave.
+
+Not built: the headless lead that a Codex or Antigravity session would start. It waits on the builder class, issue #45.
 
 **The landing gate** (Tyler, 2026-12-09)
 
@@ -1446,3 +1491,29 @@ From the stack study, and accepted by Tyler:
   `issue-drafter` and `pr-writer` briefs with a fault planted, on any vendor; the large tier; a refused tool call and a
   command that printed nothing, planted on purpose, where only a missing file was; and a lead in Codex or Antigravity
   ending its report as step 0 of the `work-issue` skill says, since that step is for Claude Code.
+- Tried for the idle period (2026-12-14), in a scratch clone whose origin was a bare repository on this PC, with stand-ins
+  for `gh`, for the wall clock and its sleep, and for the clone's own run and session logs, in 80 cases, all passed (58 before
+  the review, 22 added for its findings): an unasked start refused on a machine not turned on, even with a due mark;
+  `--turn-on` refused inside a CLI session and accepted from a terminal with no CLI's marks; a change under `docs/` alone with
+  a posted report landed by `--land` and pushed to the bare origin before `--next` would start an issue, while a change with
+  no review stamp, and one whose report left a question open, were each left alone; `--land` refused a subject not of its
+  issue; each mechanical refusal of `--candidates` and `--next`; the second lead's prompt held nothing of the first issue;
+  `--done built` refused with no report, and `--done question` refused until `needs-dev`; the run limit with build runs and
+  a native subagent's start counted; the time limit ending `--watch` at the limit; `--stop` from a second process ending a
+  `--watch` 1.2 s later, after which nothing started or landed; `--period --resume` keeping the time spent; `--wait` coming
+  due after 50 quiet minutes, and waiting while a native subagent was at work.
+- Tried live for the idle period: two native subagents in sequence, the first given a marker word. Asked what it held, the
+  second said the marker was not given and named none. Its start held the issue named in its prompt, and the main session's
+  git status with its recent commit subjects.
+- Tried live against GitHub and this repository's worktrees: `--candidates` with no gate file given held 2 of 39 ready issues
+  to pass the script's test; `--pending` passed over the worktrees of branches that had landed, and listed this issue's own
+  worktree as left alone, since `verify` had not yet passed on it.
+- Seen for the idle period: a native subagent cannot stop another. TaskStop answered that the main session, the user or the
+  agent itself can, so the main agent, which starts each lead, is the one that stops it.
+- Not tried for the idle period: a whole period live; a lead built and then landed by `--land` through the real pre-push hook
+  and `tools/land.py`; the main agent stopping a live lead with TaskStop; `--wait` as a background command of a live Claude Code
+  session, and the wake it gives; a message the main agent answers with no tool call, which leaves no record, so the quiet can
+  run from before it (issue #115); runs another session makes in the same hour, which the count includes; a machine that sleeps
+  during a period; Codex and Antigravity, where the commands that begin a period refuse by design.
+- Not tried for the idle period: the 52 fixes made after the reviewers' readings of the change that built it were read
+  back by no reviewer.
