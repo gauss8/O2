@@ -12,6 +12,7 @@ Usage, from the repo root:
     python tools/review.py --fixed N [N ...]  record that findings were fixed
     python tools/review.py --dismiss N WHY    record that a finding is dismissed, with the lead's reason
     python tools/review.py --status           print the review, and how the stamp stands for this tree
+    python tools/review.py --scratch          make a scratch clone of the tree a review reads, outside the repo
 
 Run it after verify has passed and before Tyler is asked for the commit. It reads the working tree, so what is
 reviewed is what would be committed. A reviewer reports and the lead acts: this script gives no verdict on
@@ -31,6 +32,19 @@ The next step is the first of these that applies:
        diff since the tree it read, once; one whose findings were all dismissed does not read again. There
        is no third reading. This holds for either brief.
     5. The stamp is written, and the dismissals print for the lead's report to Tyler.
+
+While reviewers read side by side, each report is previewed as it comes in: once its run has ended, its
+report parses, and the tree outside docs/ is still the one they read, its findings print under a `-- preview:`
+line while another reviewer still reads, so the lead can reproduce one before the last run ends. A preview
+goes to this command's output alone and to no file: it adds nothing a reviewer could read, though the run
+log beside the review log holds each answer whole once its run ends, as tools/dispatch.py has always written
+it. It is provisional: nothing
+is saved until every run has ended, so no preview can be closed, waive a reviewer or earn a stamp, and a
+second command waits for the run as ever. Findings are numbered in the order their reports came in, and a
+number a preview gives is the one its finding keeps. A run that failed, or whose report does not count, gives
+no preview; once the tree has moved, no report of the run counts and every preview of it is void. The lead
+reproduces a finding in the clone --scratch makes, which holds the tree verify passed: an edit to the
+worktree itself moves the tree, and voids the run.
 
 A prose change, one whose every path outside docs/ is a `.md` file outside crates/ and tools/ (a skill, a
 brief, an instruction file), is read by one reviewer, once (Tyler, 2026-12-14): the first vendor of FAST
@@ -78,7 +92,8 @@ A push is refused without it: the pre-push hook runs the `review-stamp` check (t
 which reads the stamp through standing() here.
 
 What is refused, each with a line that says why:
-    a tree verify has not passed: no run is spent on one, and no stamp is written for one
+    a tree verify has not passed: no run is spent on one, no stamp is written for one, and no scratch clone
+        is made of one, as no review reads it
     an author that is not named: the tool is read from the environment as tools/gatelog.py reads it, and a
         run from a person's own terminal carries no name, so it gives --author
     a report that is not one fenced block at the answer's end, that has no `Unread:` line, that gives
@@ -106,26 +121,34 @@ Where things are kept, none of it committed:
                            the reviewers with each reading and what it gave as unread and as its fault, who
                            was waived, each fix no reviewer read back, and the counts. One read by a single
                            bug-reviewer stands only for a change that is prose from the base it is asked from
+    a scratch clone        `o2-scratch/<worktree>-<path>-<tree>` in the system's temporary folder, which is
+                           refused inside the repo where reviewers read: named by this worktree's folder, a hash
+                           of its path and the first 12 characters of the tree's hash, it holds the change
+                           staged over the branch's commit. It is made whole or not at all, then found again as
+                           it was left; the lead deletes it
     the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading with its unread and its
                            fault, each finding and each outcome under the reviewer's vendor, model and
                            brief, and each waiver
     each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round
 
-Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, or an outcome was recorded;
-1 the review is still open, or something was refused; 2 usage.
+Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, or an outcome was recorded, or
+a scratch clone is made or found; 1 the review is still open, or something was refused; 2 usage.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
@@ -154,6 +177,15 @@ STAMP = "o2-reviewed-tree"
 LOCK = "o2-review.lock"
 LOG = "o2-review-{month}.jsonl"
 DIFFS = "local/review"
+# The folder, in the system's temporary folder, where --scratch makes a clone of the tree under review.
+SCRATCH = "o2-scratch"
+# What a preview tells the lead, under each one.
+PROVISIONAL = (
+    "   Provisional until every run ends: then it counts if the tree has not moved, and a number here is the one\n"
+    "   its finding keeps. Until then nothing closes a finding, waives a reviewer or stamps. Reproduce a finding\n"
+    "   in the clone `python tools/review.py --scratch` makes: an edit to this worktree voids every reading."
+)
+VOID = "no report of this run counts, and every preview of it is void"
 # The top-level folder a review leaves out, and so the stamp's key does too.
 UNREVIEWED = "docs"
 # What standing() answers.
@@ -627,10 +659,44 @@ def unread_back(state: dict) -> list[dict]:
     return [found for found in fixed if len(state["reviewers"][found["vendor"]]["readings"]) == found["seen"]]
 
 
+def judged(reviewer: dict, done: dispatch.Run, word: str) -> tuple[tuple[list[dict], str, str] | str, str]:
+    """A finished run's report, or why it does not count, and the fault its answer names.
+
+    It holds the report to every check that one run's answer can meet alone: whether the tree moved while it
+    was read is asked of the whole run. `word` is what the diff file the run was given ends on.
+    """
+    report = f"its run was {done.status}: {done.error[:300]}"
+    fault = NOT_GIVEN
+    if done.status == "ok":
+        report = parsed(done.output, word)
+        # What an answer says of its reviewer's environment is true of the run, whether or not the report
+        # counts: one that does not parse is read for its `Fault:` lines all the same.
+        fault = fault_in(done.output.splitlines()) if isinstance(report, str) else report[2]
+    if not isinstance(report, str) and role(reviewer) == HOUSE and RULEBOOK.search(report[1]):
+        report = f"it left the rulebook unread ({report[1][:200]}), and a house review is a reading against it"
+    return report, fault
+
+
+def preview(reviewer: dict, vendor: str, done: dispatch.Run, report: tuple, first: int, left: int) -> None:
+    """Print a report that counts so far, while `left` reviewers still read: its findings numbered from `first`.
+
+    It goes to this command's output alone, never to a file: it adds nothing a reviewer still reading could open.
+    """
+    found, unread, fault = report
+    print(f"-- preview: {vendor} {done.model}, the {role(reviewer)}, read it in {done.seconds} s; {left} still read")
+    for number, entry in enumerate(found, first):
+        print(f"{number:3}  {vendor}  {entry['path']}:{entry['line']}  provisional")
+        print(f"     Claim: {entry['claim']}\n     Fails: {entry['fails']}")
+    if not found:
+        print("   no finding")
+    print(f"   unread: {unread}; fault: {fault}\n{PROVISIONAL}", flush=True)
+
+
 def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
     """Run each reviewer in `due` on the diff from the key it is owed from to `key`, side by side.
 
-    A reviewer whose run or whose report fails gets no reading, so it is still owed one.
+    A reviewer whose run or whose report fails gets no reading, so it is still owed one. Each report that
+    counts so far is previewed as its run ends, while another still runs; the docstring at the top says how.
     """
     given, said = issue_text(state["issue"])
     print(f"   {said}")
@@ -667,22 +733,39 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
             done = dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout)
         return done
 
+    # Each run in the order it ended, with its report or why that does not count: what a preview showed, in
+    # the order it showed it, is what is kept.
+    runs: dict[str, tuple[dispatch.Run, tuple[list[dict], str, str] | str, str]] = {}
+    # How many findings the previews numbered, and how many previews printed: one may have no finding.
+    shown, previews, void = 0, 0, False
     with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
-        runs = dict(zip(prompts, pool.map(one, prompts), strict=True))
-    # A reviewer opens the files around the diff as they stand, so a tree that moved was read by nobody.
-    moved = key_of(verify.working_tree()) != key
-    for vendor, done in runs.items():
+        running = {pool.submit(one, vendor): vendor for vendor in prompts}
+        for ended in as_completed(running):
+            vendor = running[ended]
+            done = ended.result()
+            report, fault = judged(state["reviewers"][vendor], done, words[vendor])
+            runs[vendor] = done, report, fault
+            left = len(prompts) - len(runs)
+            if not left or void:
+                continue  # the last report is shown with the rest; a void run shows none
+            if isinstance(report, str):
+                print(f"-- {vendor} has ended and gives no preview: {report}", flush=True)
+                continue
+            # The tree is asked again before each preview: a preview of a tree that moved would be void.
+            if key_of(verify.working_tree()) != key:
+                void = True
+                print(f"!! the tree outside {UNREVIEWED}/ changed while the reviewers read: {VOID}", flush=True)
+                continue
+            preview(state["reviewers"][vendor], vendor, done, report, len(state["findings"]) + shown + 1, left)
+            shown, previews = shown + len(report[0]), previews + 1
+    # A reviewer opens the files around the diff as they stand, so a tree that moved was read by nobody: and one
+    # that moved back was not one tree to a reviewer that read while it had moved.
+    moved = void or key_of(verify.working_tree()) != key
+    if moved and not void and previews:
+        print(f"!! the tree outside {UNREVIEWED}/ changed while the reviewers read: {VOID}")
+    for vendor, (done, report, fault) in runs.items():
         reviewer = state["reviewers"][vendor]
         turn = len(reviewer["readings"]) + 1
-        report = f"its run was {done.status}: {done.error[:300]}"
-        fault = NOT_GIVEN
-        if done.status == "ok":
-            report = parsed(done.output, words[vendor])
-            # What an answer says of its reviewer's environment is true of the run, whether or not the report
-            # counts: one that does not parse is read for its `Fault:` lines all the same.
-            fault = fault_in(done.output.splitlines()) if isinstance(report, str) else report[2]
-        if not isinstance(report, str) and role(reviewer) == HOUSE and RULEBOOK.search(report[1]):
-            report = f"it left the rulebook unread ({report[1][:200]}), and a house review is a reading against it"
         if moved and not isinstance(report, str):
             report = f"the tree outside {UNREVIEWED}/ changed while it read, so what it read is not one tree"
         facts = {"vendor": vendor, "model": done.model, "brief": role(reviewer), "round": turn, "seconds": done.seconds}
@@ -1091,6 +1174,59 @@ def status() -> int:
     return 1
 
 
+def scratch() -> int:
+    """Make a scratch clone of the tree a review reads, or find the one made before, and print where it is.
+
+    The tree is the one verify passed, the only one a review reads. The clone shares this repository's objects
+    and checks the tree out over the branch's commit, with the change staged: an edit there leaves this
+    worktree, and so the tree under review, as it was. It takes no lock, so it runs while the reviewers read.
+    """
+    record, tree = verify.recorded(), verify.working_tree()
+    if record is None or record[0] != tree:
+        print("review: verify has not passed this tree, so no review reads it: python tools/verify.py first")
+        return 1
+    home = scratch_home()
+    if home.resolve().is_relative_to(ROOT.resolve()):
+        print(f"review: the temporary folder {home} is inside the repository, where a reviewer may read: set TEMP")
+        return 1
+    # This worktree by its folder and its path, so two checkouts of one name never share a clone.
+    named = f"{ROOT.name}-{hashlib.sha1(str(ROOT.resolve()).encode()).hexdigest()[:8]}-{tree[:FOLDER_KEY]}"
+    folder = home / named
+    there = f"review: the scratch clone of tree {tree[:12]} is there already, as it was left: {folder}"
+    if folder.exists():
+        print(there)
+        return 0
+    # Made in a folder of its own beside its place and moved in whole: a clone cut short, or another call's
+    # clone still being made, is never found as one.
+    home.mkdir(parents=True, exist_ok=True)
+    making = Path(tempfile.mkdtemp(prefix=f"{named}.making-", dir=home))
+    try:
+        # Without the caller's variables that name a repository's parts: an index one names is this worktree's.
+        local = set(git("rev-parse", "--local-env-vars").split())
+        env = {name: value for name, value in os.environ.items() if name not in local}
+        for args, where in (
+            (("clone", "-q", "--shared", "--no-checkout", str(ROOT), str(making)), ROOT),
+            (("read-tree", "-u", "--reset", tree), making),
+        ):
+            subprocess.run(["git", *args], cwd=where, env=env, capture_output=True, check=True)
+        try:
+            making.rename(folder)
+        except OSError:
+            if not folder.exists():
+                raise
+            print(there)  # another call made it first
+            return 0
+    finally:
+        shutil.rmtree(making, ignore_errors=True)
+    print(f"review: a scratch clone of tree {tree[:12]}, the change staged over the branch's commit: {folder}")
+    return 0
+
+
+def scratch_home() -> Path:
+    """Where --scratch makes its clones: outside the repository, where no reviewer is pointed or searches."""
+    return Path(tempfile.gettempdir()) / SCRATCH
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="review.py", description="The landing gate: the reviewers read a change.")
     parser.add_argument("--author", choices=VENDORS)
@@ -1101,12 +1237,15 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--fixed", type=int, nargs="+", default=[], metavar="N")
     parser.add_argument("--dismiss", nargs=2, action="append", default=[], metavar=("N", "WHY"))
     parser.add_argument("--status", action="store_true")
+    parser.add_argument("--scratch", action="store_true")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         if args.status:
             return status()
+        if args.scratch:
+            return scratch()
         with alone():
             return close(args) if args.fixed or args.dismiss else step(args)
     except FileExistsError as error:
