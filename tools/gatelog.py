@@ -38,6 +38,10 @@ A worker's records carry `dispatch_id` when tools/dispatch.py supplied one: the 
 run log, which holds even when two workers run at once. A gate's `run` and a CLI's `session` still identify
 their own records.
 
+Each append is one write that the system puts at the end of the file, so records that several processes
+append at once each land whole on a line of their own. A line that is no record, as one cut short before
+that was, is passed over by `entries()`, which says on stderr how many it passed over and in which file.
+
 Gates call `Run`, and `record()` for hits alone. Neither raises: a gate's verdict must not depend on
 whether it was logged. A rule that has never fired is not proven useless; models may simply be following
 it. The tally is a lead for Tyler's ruling on a rule, never a verdict.
@@ -130,14 +134,35 @@ def log_path() -> Path:
 
 
 def entries(name: str = NAME) -> list[dict]:
-    """Every record of every month of one log, oldest file first, after the spools are moved in if they can be."""
+    """Every record of every month of one log, oldest file first, after the spools are moved in if they can be.
+
+    A line that is no JSON object, a record cut short for one, is passed over, and how many in which file is
+    said on stderr: one such line must not stop every reader of the log.
+    """
     try:
         _sweep()
     except Exception:  # noqa: BLE001 - the spools wait for a run that can write here
         pass
     found = []
     for path in sorted(log_dir().glob(name.format(month="*"))):
-        found += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        passed = 0
+        # Split as bytes, at LF alone: str.splitlines() would also split at a separator such as U+2028 inside a
+        # record's string, and bytes.splitlines() at a bare CR, which JSON allows between tokens. The CR of a
+        # CRLF end is whitespace to the decoder.
+        lines = path.read_bytes().split(b"\n")
+        if lines[-1] == b"":
+            lines.pop()  # what follows the last line end
+        for line in lines:
+            try:
+                entry = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested past the decoder's depth
+                entry = None
+            if isinstance(entry, dict):
+                found.append(entry)
+            else:
+                passed += 1
+        if passed:
+            print(f"gatelog: passed over {passed} line(s) of {path} that are no record", file=sys.stderr)
     return found
 
 
@@ -182,6 +207,41 @@ def _checkout() -> dict:
     return {"branch": branch, "issue": commits.issue_of(branch)}
 
 
+# Windows' access right to append data and no other, and the sharing and opening of a log `_add` asks for. It
+# shares reading and writing, as Python's own open does, and not deletion: a sweep cannot rename a spool while
+# a record is being written to it, and so delete it with that record unread.
+_APPEND_DATA, _SHARE, _OPEN_ALWAYS, _NORMAL = 0x0004, 0x0003, 4, 0x0080
+
+
+def _add(path: Path, text: str) -> None:
+    """Append `text`, whole lines, to the file at `path` in one write, so that what several processes append
+    at once lands whole. Raises when it cannot.
+
+    Python's append mode on Windows moves to the end of the file and then writes: two steps, and a second
+    process that moves between them writes at the same place, leaving the tail of the longer record on a line
+    of its own. A handle opened to append data alone has Windows put each write at the end in one step. On
+    POSIX, O_APPEND does the same.
+    """
+    data = text.replace("\n", os.linesep).encode("utf-8")
+    if os.name == "nt":
+        # _winapi is loaded with the interpreter; ctypes would cost each hook event some 10 ms.
+        import _winapi
+
+        handle = _winapi.CreateFile(str(path), _APPEND_DATA, _SHARE, 0, _OPEN_ALWAYS, _NORMAL, 0)
+        try:
+            written, _ = _winapi.WriteFile(handle, data)
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        held = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+        try:
+            written = os.write(held, data)
+        finally:
+            os.close(held)
+    if written != len(data):
+        raise OSError(f"{written} of {len(data)} bytes appended to {path}")
+
+
 def _sweep(roots: list[Path] | None = None) -> None:
     """Move the spools into the logs, each line to its kind's log and the file of its own month.
 
@@ -205,8 +265,7 @@ def _sweep(roots: list[Path] | None = None) -> None:
             for line in taken.read_text(encoding="utf-8").splitlines():
                 entry = json.loads(line)
                 name = NAME if entry.get("kind") in GATES else SESSIONS
-                with (folder / name.format(month=entry["at"][:7])).open("a", encoding="utf-8") as log:
-                    log.write(line + "\n")
+                _add(folder / name.format(month=entry["at"][:7]), line + "\n")
         except BaseException:
             taken.replace(spool)
             raise
@@ -222,13 +281,11 @@ def _append(records: list[dict], name: str = NAME, roots: list[Path] | None = No
         text = "".join(json.dumps(entry) + "\n" for entry in records)
         try:
             _sweep(roots)
-            with (log_dir() / name.format(month=time.strftime("%Y-%m"))).open("a", encoding="utf-8") as log:
-                log.write(text)
+            _add(log_dir() / name.format(month=time.strftime("%Y-%m")), text)
         except Exception:  # noqa: BLE001 - whatever refused the log, the spool is tried
             spool = ROOT / SPOOL
             spool.parent.mkdir(exist_ok=True)
-            with spool.open("a", encoding="utf-8") as waiting:
-                waiting.write(text)
+            _add(spool, text)
     except Exception as error:  # noqa: BLE001 - logging must never change a gate's verdict
         kinds = ", ".join(sorted({entry.get("kind", "?") for entry in records}))
         print(f"gatelog: not recorded: {kinds} ({type(error).__name__}: {error})", file=sys.stderr)
