@@ -8,8 +8,7 @@ A tool's docstring is its manual; read that before running it a new way. Run eve
 - `verify.py` — the one check, before saying a change is done and on every push.
 - `pins.py` — verify's first step. `pins.toml` holds each pinned tool's version and install line;
   `rust-toolchain.toml` holds Rust's.
-- `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule and what
-  enforces it.
+- `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule.
 - `review.py` — after verify passes, before asking for the commit: both other vendors review the change.
 - `hooks/` — `commit-msg` checks the subject;
   `pre-push` refuses a dirty tree, runs `check --push`, which wants the review stamp, then verify.
@@ -24,9 +23,10 @@ A tool's docstring is its manual; read that before running it a new way. Run eve
   Tyler, not a rule to delete.
 - `hook.py` — what each CLI's hooks call, never run by hand.
 - `dispatch.py` — runs a vendor's CLI headless and read-only, and logs the run; by hand it tallies.
+- `look.py` — a worker's lookup: lists files, finds a word, only reads.
+- `readtrial.py` — tries what each worker can read. Model runs: only when Tyler asks.
 - `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
-- `idleq.py` — on Tyler's word alone: read-only workers on the issues he names, inside a time limit and a
-  run limit.
+- `idleq.py` — on Tyler's word alone: read-only workers on the issues he names, inside its limits.
 
 ## Issues
 
@@ -40,6 +40,6 @@ A tool is Python on the standard library alone and is read-only unless its name 
 ## Adding a rule
 
 - A rule a script can hold is a check in `check/`: `@check("id", rule="...")`, where `rule` is the sentence
-  that states it. Python refuses a check without one, and a hit prints it.
+  that states it.
 - A rule the Rust toolchain can hold is a row in `Cargo.toml`, `clippy.toml` or `deny.toml`, its reason on
-  the row. The toolchain's message is the rule line.
+  the row.

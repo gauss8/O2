@@ -37,7 +37,7 @@ Before each launch:
                    repository, since it is then not the dev's. When GitHub does not answer in GH_TIMEOUT
                    seconds, or the ready view comes back cut, nothing is launched for it. A skip spends no run
     the tree       the working tree is hashed, and every path of it is written as the worker's file list,
-                   since one of the three CLIs can neither list a folder nor search
+                   so that a worker opens any file by its path, whatever its CLI reads with
 
 What a worker is given: the brief, its assignment, the reads its CLI has (dispatch.READS), the tree's hash,
 the file list, the instruction files by path, and this one issue's title and body. An issue too long for the
