@@ -27,9 +27,15 @@ The next step is the first of these that applies:
     2. A reviewer has not reported. It is run again. A run that failed is tried once more by itself; a
        vendor whose CLI is missing, that ran out of time, or whose report cannot be parsed has not reviewed.
     3. A finding is neither fixed nor dismissed. Nothing runs: the findings print, numbered.
-    4. The tree has changed since a reviewer read it. Each reviewer that raised a finding reads the diff
-       since the tree it read, once. There is no third reading. This holds for either brief.
+    4. The tree has changed since a reviewer read it. Each reviewer with a finding marked fixed reads the
+       diff since the tree it read, once; one whose findings were all dismissed does not read again. There
+       is no third reading. This holds for either brief.
     5. The stamp is written, and the dismissals print for the lead's report to Tyler.
+
+A prose change, one whose every path outside docs/ is a `.md` file outside crates/ and tools/ (a skill, a
+brief, an instruction file), is read by one reviewer, once (Tyler, 2026-12-14): the first vendor of FAST
+that did not write it. Its fixes are not read back, and the stamp lists them as such. A review that began as
+a prose one writes no stamp once the change holds more: --restart reads it with both reviewers.
 
 What a reviewer is given: the brief; the diff, as a file under local/review/, because a prompt is capped
 (dispatch.MAX_PROMPT) and a worker reads nothing outside the repo; the files it changes; and the issue's
@@ -93,7 +99,8 @@ Where things are kept, none of it committed:
     the open review        `o2-review.json` in this worktree's git directory
     the stamp              `o2-reviewed-tree` beside verify's record: the key, the whole tree, the reviewers
                            with each reading and what it gave as unread and as its fault, who was waived,
-                           and the counts
+                           each fix no reviewer read back, and the counts. One read by a single
+                           bug-reviewer stands only for a change that is prose from the base it is asked from
     the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading with its unread and its
                            fault, each finding and each outcome under the reviewer's vendor, model and
                            brief, and each waiver
@@ -129,7 +136,8 @@ from briefs import SLOT as FAULT  # noqa: E402
 
 ROOT = TOOLS.parent
 BRIEFS = ROOT / "harness" / "agents"
-# The two briefs: every change gets the first from both other vendors, and a change under HOUSED the second.
+# The two briefs: every change gets the first from both other vendors, a prose change from one, and a change
+# under HOUSED the second.
 BUG, HOUSE = "bug-reviewer", "house-reviewer"
 # The top-level folder the house rulebook is for.
 HOUSED = "crates"
@@ -149,6 +157,13 @@ UNOWED, STAMPED, STALE, UNSTAMPED = "unowed", "stamped", "stale", "unstamped"
 TIMEOUT = 1800
 # How often one reviewer reads one change: the whole of it, then the fixes.
 READINGS = 2
+# The vendors in the order they read a change, fastest first by the run log: the one reviewer of a prose change
+# is the first of them that did not write it.
+FAST = ("chatgpt", "claude", "gemini")
+# What a prose change's paths end in.
+PROSE = ".md"
+# The top-level folders whose files are never prose to a review, whatever they end in.
+CODE = (HOUSED, "tools")
 REASON_WORDS = 3
 WAIVED = "waived on the dev's word"
 # What the lead does with a fault a reviewer met: docs/design/harness.md, "Skills and agents", has the rule.
@@ -241,6 +256,13 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
     house = any(isinstance(row, dict) and row.get("brief") == HOUSE for row in held.get("reviewers") or [])
     if base and housed(base, key) and not house and held.get("author") not in (held.get("waived") or []):
         return UNSTAMPED, None
+    # A stamp read by one bug-reviewer, as a prose change's is, stands only for a change that is prose from `base`.
+    rows = [row for row in held.get("reviewers") or [] if isinstance(row, dict)]
+    # A row saved before there were two briefs names none, and was a bug-reviewer's, as role() has it.
+    bugs = {row.get("vendor") for row in rows if row.get("brief", BUG) == BUG} | set(held.get("waived") or [])
+    others = set(VENDORS) - {held.get("author")}
+    if not others <= bugs and not (base and prose(base, key)):
+        return UNSTAMPED, None
     return STAMPED, held
 
 
@@ -302,6 +324,16 @@ def role(reviewer: dict) -> str:
 def housed(start: str, key: str) -> bool:
     """Whether anything under crates/ differs between two trees, so the change owes a house review."""
     return bool(git("diff", "--no-ext-diff", "--name-only", start, key, "--", f"{HOUSED}/").strip())
+
+
+def prose(start: str, key: str) -> bool:
+    """Whether every path that differs between two trees is a `.md` file outside crates/ and tools/.
+
+    Renames are not detected, so a file moved out of tools/ or crates/ counts by the path it left as well.
+    """
+    names = git("diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", start, key)
+    paths = [path for path in names.split("\0") if path]
+    return bool(paths) and all(path.endswith(PROSE) and path.split("/", 1)[0] not in CODE for path in paths)
 
 
 def issue_text(number: int | None) -> tuple[str, str]:
@@ -703,7 +735,11 @@ def begin(args: argparse.Namespace, base: str, key: str) -> dict | int:
     if author not in VENDORS:
         print(f"review: no tool names itself here, so say who wrote the change: --author {'|'.join(VENDORS)}")
         return 2
-    briefs = {vendor: BUG for vendor in VENDORS if vendor != author}
+    light = prose(base, key)
+    if light:
+        briefs = {next(vendor for vendor in FAST if vendor != author): BUG}
+    else:
+        briefs = {vendor: BUG for vendor in VENDORS if vendor != author}
     if housed(base, key):
         briefs[author] = HOUSE
     reviewers = {}
@@ -729,6 +765,7 @@ def begin(args: argparse.Namespace, base: str, key: str) -> dict | int:
         "reviewers": reviewers,
         "findings": [],
         "stamped": "",
+        "prose": light,
     }
 
 
@@ -754,6 +791,10 @@ def stamp(state: dict, tree: str, key: str) -> int:
             if reviewer["readings"]
         ],
         "waived": [vendor for vendor, reviewer in reviewers.items() if reviewer["waived"]],
+        # Each fix no reviewer read back, as a prose change's never are: the stamp names them, not just counts them.
+        "unread_back": [
+            {name: found[name] for name in ("n", "vendor", "path", "line", "claim")} for found in unread_back(state)
+        ],
         **count,
     }
     write(STAMP, json.dumps(held) + "\n")
@@ -854,6 +895,12 @@ def step(args: argparse.Namespace) -> int:
     elif elsewhere(state, base):
         return 1
     reviewers = state["reviewers"]
+    if state.get("prose") and not prose(base, key):
+        print(
+            f"no stamp: review {state['id']} began on a prose change, read by one reviewer, and the change now "
+            "holds more than prose. Both reviewers are owed: --restart reads it with them"
+        )
+        return 1
     owed = housed(base, key)
     if owed and HOUSE not in map(role, reviewers.values()):
         print(
@@ -918,9 +965,11 @@ def step(args: argparse.Namespace) -> int:
             "be read back. It is another change: --restart reads it afresh"
         )
         return 1
-    behind = [vendor for vendor in live if stale_for(state, vendor, key)]
+    # A prose change is read once: its fixes are not read back, and the stamp lists them as such.
+    behind = [] if state.get("prose") else [vendor for vendor in live if stale_for(state, vendor, key)]
     if behind:
-        raised = {found["vendor"] for found in state["findings"]}
+        # A reviewer whose findings were all dismissed has nothing of its own to read back.
+        raised = {found["vendor"] for found in state["findings"] if found["outcome"] == "fixed"}
         second = {}
         for vendor in behind:
             if vendor in raised and len(reviewers[vendor]["readings"]) < READINGS:

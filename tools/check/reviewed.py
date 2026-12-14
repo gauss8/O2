@@ -38,7 +38,8 @@ PUSHED = "O2_PUSHED"
     "review-stamp",
     rule=(
         "A pushed tree carries the stamp tools/review.py writes once both other vendors have reviewed the change, "
-        "unless the push changes only files under docs/: the push agent merges what is pushed, so this is what "
+        "or one has for a prose change, unless the push changes only files under docs/: the push agent merges what "
+        "is pushed, so this is what "
         "holds an unreviewed change off main."
     ),
     at_push=True,
