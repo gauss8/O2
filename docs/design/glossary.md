@@ -80,6 +80,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **names folder** — `local/names/<tree>/`, written for one tree, by `python tools/names.py --folder` or by `tools/review.py` for the tree a reading reads: a file `NAME.txt` for each Python name the tree defines, holding what the name lookup prints for it, and `all-names.txt`, which lists the names. A worker with no shell opens a name's file by its path.
 - **read trial** — `tools/readtrial.py`, which tries what each CLI's worker can read, in a scratch clone and by model runs, on Tyler's word.
 - **pinned tool** — a program from outside whose version `tools/pins.toml` or `rust-toolchain.toml` fixes.
+- **approved list** — `tools/check/crates.toml`, one row per crate a manifest may name directly, its value the
+  row's reason. The `crate-approved` check holds each direct dependency to it. A row is added only on Tyler's word.
 - **gate file** — a file that decides what passes: anything under `tools/`, a lint file or a pin file. It
   changes only when Tyler's message names it.
 - **hit** — one place where a gate found its rule broken: the rule, the path and the line.
