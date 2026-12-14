@@ -19,6 +19,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   a label, a prompt. Such text names the role and no person.
 - **Tyler's word** — his go-ahead for one named thing, given in his own message. It covers that thing and
   not the next. Not: Tyler's yes.
+- **correction** — Tyler's message that a premise the work rests on is wrong, given at any step of a lead's
+  build. A question from him that corrects nothing is not a correction.
 - **vendor** — who makes a model: Claude, ChatGPT or Gemini, as `harness/models.toml` names them. Not: model
   family.
 - **CLI** — the program that runs a vendor's models here: Claude Code for Claude, Codex for ChatGPT and
