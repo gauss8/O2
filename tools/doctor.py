@@ -386,14 +386,19 @@ def verified() -> Iterable[Line]:
 def reviewed() -> Iterable[Line]:
     fork = git("merge-base", MAIN, "HEAD")
     try:
-        # With no fork to measure from, the stamp is still told: a tree that has its stamp needs no more.
-        how, held = review.standing(review.key_of(verify.working_tree()), review.key_of(fork) if fork else "")
+        # With no fork to measure from, no stamp stands: a stamp names the base its review measured from.
+        key, base = review.key_of(verify.working_tree()), review.key_of(fork) if fork else ""
+        how, held = review.standing(key, base)
     except (OSError, subprocess.CalledProcessError) as error:
         yield LEAD, f"could not tell whether this tree has its review stamp ({error})"
         return
     outside = f"outside {review.UNREVIEWED}/"
-    if fork is None and how != review.STAMPED:
-        has = "has no review stamp" if how == review.UNSTAMPED else "has a stamp for another tree"
+    if fork is None:
+        has = "has no review stamp"
+        if how == review.STALE:
+            has = "has a stamp for another tree"
+            if held["key"] == key:
+                has = "has a stamp for this tree, which stands only from the base its review measured from"
         yield LEAD, (
             f"could not tell whether this tree needs a review: where HEAD left {MAIN} is not known here. It {has}"
         )
@@ -403,7 +408,7 @@ def reviewed() -> Iterable[Line]:
         yield FACT, f"this tree has its review stamp, written at {minute(held['at'])}"
     elif how == review.STALE:
         yield LEAD, (
-            f"the tree has changed {outside} since it was stamped, at {minute(held['at'])}: a push needs "
+            f"{review.stale_why(held, key, base)}. It was stamped at {minute(held['at'])}: a push needs "
             "`python tools/review.py`"
         )
     else:

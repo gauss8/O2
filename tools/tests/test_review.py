@@ -4,7 +4,8 @@ and a report that is not in that shape, or a stamp record that is not one, stand
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
 Each test runs review.py's own main() in a scratch repository made in a temporary folder, which stands for this
-one: an origin/main, a branch for an issue, a change in the working tree, and verify's record for that tree. The
+one: an origin/main, a branch for an issue, a change in the working tree, and verify's record for that tree; where
+a test asks origin itself, as the push check does, origin is a bare repository in the same folder. The
 model runs, gh and the clock are stood in for. A stand-in reviewer opens the diff file its prompt names and reads
 the word on its last line, as a reviewer that read the diff does, and answers as its test scripts it. No model run
 is spent and no credential is used, and the review, the stamp, the logs and the diffs are all kept in the
@@ -21,6 +22,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -28,14 +30,18 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+TOOLS = Path(__file__).resolve().parents[1]
+# tools/check too, as review.py puts it: the push check is read there.
+sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
+import core  # noqa: E402
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
 import look  # noqa: E402
 import names  # noqa: E402
 import review  # noqa: E402
+import reviewed  # noqa: E402
 import verify  # noqa: E402
 
 DEV = "dev"
@@ -453,7 +459,7 @@ class Finding(Review):
 
 
 class Stamp(Review):
-    """A stamp record that lacks what review.py writes, or is for another tree, stands for no review."""
+    """A stamp record that lacks what review.py writes, or is for another tree or base, stands for no review."""
 
     def test_a_stamp_record_that_is_not_one_stands_for_no_review(self) -> None:
         self.change(AFTER)
@@ -467,7 +473,7 @@ class Stamp(Review):
         broken = {
             "not JSON": "stamped\n",
             "a list": "[]\n",
-            **{f"no {name}": json.dumps({**held, name: ""}) for name in ("key", "at", "review")},
+            **{f"no {name}": json.dumps({**held, name: ""}) for name in ("key", "base", "at", "review")},
             "no reviewer and no waiver": json.dumps({**held, "reviewers": [], "waived": []}),
             "one bug-reviewer of a change that is not prose": json.dumps({**held, "reviewers": one}),
         }
@@ -485,6 +491,121 @@ class Stamp(Review):
         path.write_text(json.dumps(held), encoding="utf-8")
         code, out = self.main("--status")
         self.assertEqual(code, 0, out)
+
+    def with_origin(self) -> None:
+        """Give the scratch repository an origin to push to and ask, and commit the change on the branch."""
+        origin = self.folder / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
+        self.git("remote", "add", "origin", origin.as_posix())
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.enterContext(mock.patch.object(core, "ROOT", self.root))
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop(reviewed.PUSHED, None)
+        self.addCleanup(reviewed.commits.origin_main.cache_clear)
+        self.put(AFTER)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Issue #{NUMBER}: give area() a docstring")
+        self.change({})
+
+    def pushed(self) -> list:
+        """The push check's hits for HEAD, origin asked afresh: a push asks it once, and keeps the answer."""
+        reviewed.commits.origin_main.cache_clear()
+        return list(reviewed.stamped())
+
+    def main_lands(self) -> str:
+        """Land a change on origin's main and return its commit; the branch is checked out again after."""
+        self.git("switch", "-q", "-c", "landed", "origin/main")
+        self.put({"tools/landed.py": "LANDED = True\n"})
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", "Sample: main lands a change")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.git("switch", "-q", BRANCH)
+        return self.git("rev-parse", "landed")
+
+    def test_a_stamp_is_stale_for_its_tree_measured_from_another_base(self) -> None:
+        # The case of issue #38: the branch is stamped, main lands a change, and the branch takes in main keeping
+        # its own side of every file. Its tree is the stamped one, and a push of it would undo what main landed.
+        self.with_origin()
+        first = self.git("rev-parse", "origin/main")
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual(held["base"], review.key_of(first))
+        self.assertEqual(self.pushed(), [])
+        landed = self.main_lands()
+        self.git("merge", "-q", "-s", "ours", "--no-edit", "origin/main")
+        self.assertEqual(review.key_of(self.git("rev-parse", "HEAD^{tree}")), held["key"])
+        code, out = self.main("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the stamp is stale: the stamp's review measured this tree from base", out)
+        hits = self.pushed()
+        self.assertEqual([hit.rule for hit in hits], ["review-stamp"], hits)
+        self.assertIn("measured this tree from base", hits[0].message)
+        self.assertNotIn("git fetch", hits[0].message)
+        # With this checkout's origin/main behind origin's, the review measures from the old base and finds its
+        # stamp, so the push's refusal says to fetch first.
+        with self.subTest(case="origin/main behind origin's"):
+            self.git("update-ref", "refs/remotes/origin/main", first)
+            code, out = self.main("--status")
+            self.assertEqual(code, 0, out)
+            hits = self.pushed()
+            self.assertEqual([hit.rule for hit in hits], ["review-stamp"], hits)
+            self.assertIn("`git fetch origin`", hits[0].message)
+        self.git("update-ref", "refs/remotes/origin/main", landed)
+        # The step reads the change afresh from the new base, and the diff now shows main's change undone.
+        calls = len(self.runs.calls)
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertIn("measured this tree from base", out)
+        fresh = self.runs.calls[calls:]
+        self.assertEqual(sorted(call["vendor"] for call in fresh), sorted(OTHERS))
+        for call in fresh:
+            diff = re.search(r"^The diff: `([^`]+)`", call["prompt"], re.MULTILINE)
+            self.assertIn("-LANDED = True", (self.root / diff[1]).read_text(encoding="utf-8"))
+        again = self.assert_stamped(out)
+        self.assertEqual(again["base"], review.key_of(landed))
+        self.assertEqual(self.pushed(), [])
+
+    def test_no_stamp_is_written_when_the_base_moved_while_the_change_was_read(self) -> None:
+        # The branch already holds origin's newer main, and this checkout's origin/main is behind it until a fetch
+        # moves it while the reviewers read: their readings measured the change from the old base.
+        self.with_origin()
+        first = self.git("rev-parse", "origin/main")
+        landed = self.main_lands()
+        self.git("merge", "-q", "-s", "ours", "--no-edit", landed)
+        self.git("update-ref", "refs/remotes/origin/main", first)
+        hits = self.pushed()
+        self.assertEqual([hit.rule for hit in hits], ["review-stamp"], hits)
+        self.assertIn("has no review stamp: `git fetch origin`", hits[0].message)
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        # The reviewers run side by side: the stand-in fetch moves the ref once, under a lock.
+        once = threading.Lock()
+        fetched: list[bool] = []
+
+        def fetch() -> None:
+            with once:
+                if not fetched:
+                    self.git("update-ref", "refs/remotes/origin/main", landed)
+                    fetched.append(True)
+
+        self.runs.during = fetch
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"no stamp: where the branch left {review.MAIN} moved while the change was read", out)
+        self.assert_unstamped()
+        self.runs.during = lambda: None
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step("--restart")
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual(held["base"], review.key_of(landed))
+        self.assertEqual(self.pushed(), [])
 
     def test_a_prose_change_is_stamped_by_one_reviewer_and_never_by_none(self) -> None:
         self.change({"README.md": "# Sample\n\nA rectangle's area.\n"})

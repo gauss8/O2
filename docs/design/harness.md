@@ -1050,21 +1050,33 @@ the gate was not tried.
   is tried once more. Past that is Tyler's word alone, given as `--without`, and the stamp names the vendor
   that was waived.
 - **The stamp.** The script writes it beside `verify`'s record once every reviewer owed has reported and
-  every finding is fixed or dismissed. It names the tree, the reviewers and each reading. Its key is the
-  hash of the tree with `docs/` left out, so an edit under `docs/` leaves it standing and any other edit
-  makes it stale.
+  every finding is fixed or dismissed. It names the tree, the base its review measured from, the reviewers
+  and each reading. Its key is the hash of the tree with `docs/` left out, so an edit under `docs/` leaves
+  it standing and any other edit makes it stale. The base is the key of the tree where the branch left
+  `origin/main`, with `docs/` left out the same way. A stamp for this tree measured from another base is
+  stale too (Tyler, 2026-12-09): one tree can be reached from two bases, and a branch that merges a newer
+  `main` keeping its own side of every file has the stamped tree while the push undoes what `main` landed.
+  A record with no base is no stamp, so a change stamped before this rule is reviewed again. With no base to
+  measure from, no stamp stands. A review whose base moved while its readers read writes no stamp, since a
+  fetch can move the base with the tree unchanged; `--restart` then reads the change from the new base.
+  The cost, which Tyler asked the design to state: a branch built on another branch's commits. When the
+  first lands and the second takes in `main`, its tree is unchanged and its base has moved, so its stamp
+  goes stale though both changes were read.
 - **What holds a push to it.** The `review-stamp` check in `tools/check/reviewed.py`, which `pre-push`
-  runs through `python tools/check --push`: a push whose tree has no stamp, or a stamp for another tree,
-  is refused, so the push agent merges only what was reviewed. It runs at a push alone, as the two git
+  runs through `python tools/check --push`: a push whose tree has no stamp, or a stamp for another tree, or
+  for this tree measured from another base, is refused, so the push agent merges only what was reviewed. It
+  runs at a push alone, as the two git
   checks there do, though it needs no network: the review comes after `verify`, so `verify` always runs
   on a tree with no stamp yet. It reads the commit git gave the hook, which the hook names in
   `O2_PUSHED`, and not whatever is checked out when it runs. It measures the change from the commit
   origin's `main` is at, which on a branch that holds it is where `tools/review.py` measures from. A
   branch that does not hold it gets no hit from this check: `main-held` refuses that push in the same
-  run. With no `main` at origin the whole tree is the change. Whether a stamp stands for a tree
-  is decided in one place, `review.standing()`, which the check, `tools/doctor.py` and
-  `review.py --status` all ask. A record without its review, its time and a reviewer or a waiver is no
-  stamp.
+  run. With no `main` at origin the whole tree is the change. Whether a stamp stands for a tree and its base
+  is decided in one place, `review.standing()`, which the check, `tools/doctor.py` and `review.py --status`
+  all ask. `stale_why()` says which of the two a stale stamp is for (another tree, or this tree from another
+  base), and the three print it. Where this checkout's `origin/main` is not where origin's `main` is, the
+  refusal says to run `git fetch origin` first and then `python tools/review.py`: the review measured from an
+  older base. A record without its review, its time, its base and a reviewer or a waiver is no stamp.
 - **What needs none.** A push that changes only files under `docs/`: the diff leaves that folder out, as
   the key does, so the tree's key is the key of `main`'s.
 - **What it does not hold.** The stamp is a file in the git directory, local as `verify`'s record is:
@@ -1448,9 +1460,9 @@ From the stack study, and accepted by Tyler:
   was read is kept as no reading, for either reviewer; a tree `verify` has not passed runs no reviewer. A finding
   holds the stamp until it is dismissed with a reason of three words or more, or marked fixed on a changed tree
   and read back; a malformed second reading earns no stamp. A stamp record that is not JSON, not an object, lacks
-  its key, time or review, or names no reviewer and no waiver reads as no stamp; a bug reviewer's for a change that
-  is not prose reads as no stamp, and one for another tree as stale. A prose change is stamped by one reviewer and
-  never by none.
+  its key, time, review or base, or names no reviewer and no waiver reads as no stamp; a bug reviewer's for a change
+  that is not prose reads as no stamp, one for another tree as stale, and one for this tree from another base as
+  stale too. A prose change is stamped by one reviewer and never by none.
   How the tests were tried: each was tripped in a scratch copy of `tools/` against a broken `tools/review.py`.
   Five breaks were tried: the diff word's check taken out, a missing `Unread:` line taken as `none`, words after
   the block allowed, the stamp's no-reviewer-and-no-waiver guard taken out, and the house reviewer's rulebook check
@@ -1460,6 +1472,21 @@ From the stack study, and accepted by Tyler:
   Not tried: a machine whose system gitattributes file, or per-user git ignore or attributes file, holds a pattern.
   The tests set `GIT_ATTR_NOSYSTEM` and point `core.excludesFile` and `core.attributesFile` at empty files for
   that, but no such file was planted.
+- Tried for the review stamp's base (#38): two tests in `tools/tests/test_review.py`, run offline in a throwaway
+  repository with a bare repository standing in for origin, and run by `verify`'s `tooltest` step. (1) The issue's
+  case: the branch is stamped, `main` lands a change, the branch merges `main` keeping its own side of every file
+  (`git merge -s ours`), so its tree is the stamped one. `--status` says the stamp is stale, the `review-stamp` push
+  check refuses it, and with this checkout's `origin/main` set behind origin's the refusal says to fetch first. The
+  next review reads the change from the new base, its diff shows `main`'s change undone, and the new stamp names that
+  base and passes the check. (2) A stand-in fetch moves `origin/main` while the readers read: no stamp is written, a
+  push of the unstamped tree with `origin/main` behind says to fetch first, and a restart stamps from the new base.
+  In a scratch clone with its own bare origin, the stamp written by `review.stamp()` with two stand-in readers: before
+  `main` moved, `--status` said the stamp stood and `check --push` had no hits; after, `--status` exited 1 saying the
+  review measured this tree from another base, and `check --push` refused with a `review-stamp` hit. Three breaks each
+  failed a test: the base comparison taken out of `review.standing()` (the issue's case), the moved-base check taken
+  out (the moved-base test), and the fetch advice taken out (the issue's case). `tools/doctor.py`'s two lines for an
+  unknown fork were each seen once in that clone. Not tried: a real push to GitHub refused for a stamp of another
+  base; a stacked branch landing for real.
 - Tried for the idle queue: `--stop` from a second process, against a stand-in program that sleeps. The batch
   ended 0.8 s after the stop, the program and its child were gone, and the row read `stopped`.
 - Tried for the idle queue: the three CLIs themselves, in six model runs, two issues on each, the first given a
