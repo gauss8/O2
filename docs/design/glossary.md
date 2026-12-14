@@ -62,6 +62,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **design-reviewer** — the worker under `harness/agents/design-reviewer.md`: read-only, on the large tier. The
   lead starts it before a build, with the issue, the tree and the proposal; it reports each case where the
   proposal would fail, and changes nothing.
+- **request-reader** — the worker under `harness/agents/request-reader.md`: read-only, on the large tier. The lead
+  starts two apart, before any proposal, with the issue and the tree; each reports the outcome it expects, what must
+  stay true and what it had to assume, and changes nothing.
 
 ## Rules and what holds them
 

@@ -440,7 +440,7 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   - `medium`: rule-checking, rendered-frame description and bounded routine builds (`house-reviewer`,
     `shot-reader`, small harness or wiring issues).
   - `large`: open-ended judgement, subtle defects and engine/GPU/physics work (`builder` for engine crates,
-    `design-reviewer`, `bug-reviewer`, and `tracer`, the brief the idle queue runs).
+    `design-reviewer`, `bug-reviewer`, `request-reader`, and `tracer`, the brief the idle queue runs).
 - **Axis 2 — vendor (enforced by `dispatch.py`):**
   - *Native-first for `small`*: Claude native subagents handle fast mechanical work to avoid CLI startup
     overhead.
@@ -734,6 +734,46 @@ in-person checks sit once they resume is not decided.
   and weighs repair against replacement by the cost to come, risk and fit, never by work already spent; it says
   what stays, what changes and why. A question from Tyler that corrects nothing changes nothing.
 - Its one trial is a scratch run on 2026-12-14; "Not checked" has what was not tried.
+
+**Before the build** (no ruling; the `work-issue` skill's step 4)
+
+- Before the first edit of a build, the lead sorts the issue. Routine work starts no worker here: the issue states
+  the behaviour it wants, nothing else relies on what it changes, or a wrong guess costs one edit to put right. A
+  docs or wording change, a new check whose cases the issue lists, and a fix that a failing test reproduces are
+  routine, unless one of the two cases below holds: a build that meets one is never routine.
+- The request comes first. A point the issue leaves to Tyler in its own words is asked before the build rests on
+  it, as choices, and starts no worker. A consequential ambiguity gets two `request-reader`s before the lead writes
+  a proposal or shows one: the issue, read two ways, would build two different things; the difference matters to
+  Tyler or to what is built on it; and neither the issue, the design files nor the rulings settle which.
+- Then the design. The lead gives a `design-reviewer` its proposal when the build changes what a caller, a gate, a
+  tool or a step of the workflow relies on today, or decides a limit, a count, an order, a retry or two things at
+  once: where a wrong design can pass `verify` and fail later. The high-leverage choices that "Three vendors under
+  one lead" sends to the other two vendors (architecture, the solver family, Vulkan synchronisation, `unsafe`) are
+  always among them.
+- Each runs once for an issue: a proposal that its findings changed is not sent again.
+- Blind. Each worker starts apart, in a fresh context. In Claude Code it is a native subagent, `general-purpose`,
+  never a fork, since a fork carries the lead's context; it runs on the session's model, since the Agent tool's
+  `model` names no model of the large tier's Claude row. The two `request-reader`s get one prompt, word for word:
+  the brief, then `Your reads` (Read, Glob, Grep), `The root` (the issue's worktree), `The tree` (the hash of the
+  tree the build starts from), `The file list` (a file under the worktree's `local/` that names every path of that
+  tree), `Repository instructions`, and the issue's title, body and comments as the dev's account wrote them, which
+  are public already: a comment that narrows the request is part of it. Neither is given the proposal, the conversation, the lead's notes or the other's report. The lead edits
+  nothing in the worktree until each has reported, so each reads the tree the build starts from; it then reads
+  `git status`, since nothing but the brief keeps a native subagent from writing. The `design-reviewer` gets
+  the same inputs and the proposal, once the request is settled.
+- Where the lead checks: once the reports are in, before the first edit. It lays the two `request-reader` reports
+  side by side: the `Outcome`, the `Keep` entries and the `Assumed` entries of each. A point both give is still held
+  to the request, a design file or a ruling: agreement alone does not make a requirement. Where they conflict, the
+  lead checks each against the request, the design files and the rulings, and sets aside the one they contradict,
+  with that line as its reason. What is still open and would change what is built goes to Tyler as choices, with
+  the concrete difference between the two outcomes and, where it helps, an `Unwanted` result and why. A conflict
+  that would build the same thing either way is the lead's own choice, named in the build report. Each
+  `design-reviewer` finding becomes a test or a change to the proposal before the build, or is dismissed with its
+  reason in the build report; each `Decision` goes to Tyler as above.
+- Not built: no tool runs either brief, so neither reaches the other two vendors that "Three vendors under one lead"
+  names; the trials #129 and #132 may add a runner. A lead in Codex or Antigravity has no form of either brief and
+  starts neither. A consequential ambiguity then goes to Tyler as choices, with the two builds it would give, before
+  the build rests on it; a design challenge it skips is named under "Not tried" in its build report.
 
 **How a named issue starts** (Tyler, 2026-12-13)
 
@@ -1388,11 +1428,14 @@ the root file, the register and the open questions), with the design principles'
 in-person check is recorded (#6) (Tyler, 2026-12-12).
 Of step 3, `dispatch.py` and `models.toml` exist in their smallest
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
-for Claude alone and medium and large for all three; and seven briefs, `issue-drafter`, `pr-writer`,
-`bug-reviewer`, `house-reviewer`, `doc-keeper`, `tracer` and `design-reviewer`, are written with no generated
+for Claude alone and medium and large for all three; and eight briefs, `issue-drafter`, `pr-writer`,
+`bug-reviewer`, `house-reviewer`, `doc-keeper`, `tracer`, `design-reviewer` and `request-reader`, are written with no generated
 form yet. The `design-reviewer` is read-only on the large tier: the lead starts it before a build, with the
 issue, the tree the build would start from and the proposal, and it reports each case where the proposal would
-fail. No tool runs it yet; its trials are #128 and #129 (#123).
+fail. No tool runs it yet; "Before the build" says when the lead starts it, and its trial is #129 (#123). The
+`request-reader` is read-only on the large tier; given the issue and the tree and no proposal, it reports the outcome
+it expects, what must stay true and what it had to assume. Two run blind for a consequential ambiguity, and their
+trial is #132 (#128).
 Step 5's gate is built: both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's
 comments on the pull request, built under #15 as "The landing gate" above has them. The lead's steps are
 built as the `work-issue` skill, under #20. Step 5 is not finished until #38 closes; #20 and #38 are
@@ -1427,6 +1470,8 @@ From the stack study, and accepted by Tyler:
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
 - Whether native subagents and headless runs of Codex and Antigravity load `AGENTS.md` (step 3's smoke
   test).
+- "Before the build", built under #128, has not been followed in a build. A `request-reader` has never run. The
+  trial of the `design-reviewer` is #129, and that of two blind `request-reader`s against one is #132.
 - `.codex/hooks.json` as Codex loads it, in an interactive session. Codex runs a project's hooks only in a
   folder Tyler has trusted and after he has reviewed each hook in its `/hooks` screen. A worker `dispatch.py`
   starts runs with the user's config ignored, which holds that review, and reads none of the project's `.codex/`
