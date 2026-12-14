@@ -1176,6 +1176,24 @@ the gate was not tried.
   for a filled slot is under "Skills and agents".
 - **What becomes of a finding.** The lead fixes it, or writes why it is dismissed. Tyler sees every
   dismissal in the build report, and his word to commit and push accepts them.
+- **Previews.** While the reviewers read side by side, the lead may read a reviewer's findings before the last
+  run ends. A run's report is previewed once that run has ended, if the report parses, its diff's last word is
+  there, a `house-reviewer` has read the rulebook, and the tree outside `docs/` is still the one it read: its
+  findings print under a `-- preview:` line while another reviewer still reads. The last run to end, and a review
+  with one reviewer, give no preview. A run that failed, or whose report does not count, prints
+  `-- VENDOR has ended and gives no preview: <why>`. Once the tree outside `docs/` is seen to have moved, no report
+  of the run counts and every preview of it is void, printed as `!! ... every preview of it is void`; a tree seen
+  to have moved at a preview voids the run even if it is moved back before the last run ends. A preview goes to
+  the command's output alone and to no file. It is provisional: nothing is saved until every run has ended, so no
+  preview can be closed (`--fixed`, `--dismiss`), waived (`--without`) or earn a stamp, and a second command still
+  waits on the review's lock. Findings are numbered in the order their reports came in, and a preview's number is
+  the one its finding keeps. `python tools/review.py --scratch` makes a scratch clone of the tree that `verify`
+  passed, under the system's temporary folder, `o2-scratch/`, outside the repository where the reviewers read; it
+  is refused when that folder is inside the repository, and for a tree `verify` has not passed. The clone shares
+  the repository's objects and holds the change staged over the branch's commit. It is made whole or not at all,
+  takes no lock, and is found again as it was left; the lead deletes it. The lead reproduces a finding there. An
+  edit to the worktree itself moves the tree and voids the run. The `Preview` class of
+  `tools/tests/test_review.py` shows each of these with stand-in reviewers.
 - **After fixes.** A reviewer with a finding marked fixed reads the diff since the tree it reviewed, once; one
   whose findings were all dismissed does not read again (Tyler, 2026-12-14). What is still open after that
   reading goes to Tyler: there is no third. A fix made after a reviewer's second reading is named when the stamp
@@ -1520,6 +1538,8 @@ From the stack study, and accepted by Tyler:
   `wgpu` engine is reported to have hit driver crashes on Windows that way: issue #23.
 - `tools/review.py` with Codex or Antigravity as the lead. Both sandboxes refuse a write into the git
   directory, which is where the open review and the stamp are kept.
+- A tree that is moved and moved back between two checks of it while the reviewers read is not caught, by a preview
+  or by the final check of the tree. It was not caught before the previews either.
 - Claude as a `bug-reviewer` on a change that landed, and `--author` there. Claude wrote each of the first
   four changes the gate read, issues #16 to #19, so ChatGPT and Gemini were the reviewers every time.
 - A waiver, a restart, a tree that moves while it is read, a run that fails and a reviewer that does not

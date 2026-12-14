@@ -181,7 +181,8 @@ class Reviewers:
     """A stand-in for dispatch.run: each vendor answers from its script, in order, and each call is recorded.
 
     A script's entry is a function of the word the diff file its prompt names ends on, which gives the answer,
-    or None for a run that timed out. `during` is called inside each run, before it answers.
+    or None for a run that timed out. `during` is called inside each run, before it answers; `held[vendor]`,
+    when there is one, inside that vendor's run alone, after `during`: a slow reviewer.
     """
 
     def __init__(self, root: Path) -> None:
@@ -189,6 +190,7 @@ class Reviewers:
         self.scripts: dict[str, list[Callable[[str], str | None]]] = {}
         self.calls: list[dict] = []
         self.during = lambda: None
+        self.held: dict[str, Callable[[], None]] = {}
 
     def script(self, vendor: str, *answers: Callable[[str], str | None]) -> None:
         self.scripts.setdefault(vendor, []).extend(answers)
@@ -199,6 +201,7 @@ class Reviewers:
         if not self.scripts.get(vendor):
             raise AssertionError(f"{vendor} was run, and the test did not expect it to be")
         self.during()
+        self.held.get(vendor, lambda: None)()
         path = re.search(r"^The diff: `([^`]+)`", prompt, re.MULTILINE)
         if path is None:
             raise AssertionError("the prompt names no diff file")
@@ -456,6 +459,214 @@ class Finding(Review):
         held = self.assert_stamped(out)
         self.assertEqual((held["fixed"], held["dismissed"], held["unread_back"]), (1, 0, []))
         self.assertEqual([call["vendor"] for call in self.runs.calls].count(OTHERS[1]), 1)
+
+
+def claim_of(vendor: str) -> str:
+    """The claim of the finding found_by() gives `vendor`: each reviewer's finding can be told apart."""
+    return f"{vendor} says area() takes the absolute value"
+
+
+def found_by(vendor: str) -> str:
+    """FOUND, its claim made claim_of(vendor)."""
+    return FOUND.replace("area() takes the absolute value", claim_of(vendor))
+
+
+class Preview(Review):
+    """A report that counts so far is shown to the lead while another reviewer still reads, and to nobody else.
+
+    The slow reviewer is a stand-in that waits, inside its run, until the review's output holds what the lead
+    is to read, then does what the lead may do before the last run ends, and only then answers.
+    """
+
+    # How long a slow stand-in waits for the output it is held for before the test fails.
+    WAIT = 30.0
+    FIX = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return w * h\n'}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(mock.patch.object(review, "scratch_home", return_value=self.folder / "scratch"))
+
+    def clone(self) -> Path:
+        """Where --scratch makes the clone of the working tree as it stands."""
+        found = list(review.scratch_home().glob(f"{self.root.name}-*-{verify.working_tree()[: review.FOLDER_KEY]}"))
+        self.assertEqual(len(found), 1, found)
+        return found[0]
+
+    def lead_reads(self, text: str) -> str:
+        """Inside a run: wait until the review's output holds `text`, and give what the lead can read by then."""
+        lead = sys.stdout
+        end = time.monotonic() + self.WAIT
+        while True:
+            out = lead.buffer.getvalue().decode("utf-8")
+            if text in out:
+                return out
+            if time.monotonic() > end:
+                raise AssertionError(f"the review printed no {text!r} while a run was held: {out}")
+            time.sleep(0.01)
+
+    def previewed(self, first: str, last: str) -> None:
+        """`first` ends while `last` still reads: the lead reads `first`'s report, and nothing it does then counts."""
+        self.change(AFTER)
+        for vendor in (first, last):
+            self.runs.script(vendor, scripted(found_by(vendor)))
+        key = review.key_of(verify.working_tree())
+        seen: dict[str, object] = {}
+
+        def slow() -> None:
+            seen["out"] = self.lead_reads(review.PROVISIONAL)
+            # The preview adds no file: not the open review, the review log, or one beside the diff. The run log,
+            # which holds each answer once its run ends, is dispatch.run's, and the stand-in writes none.
+            written = [path for path in self.folder.rglob("*") if path.is_file()]
+            seen["files"] = [path for path in written if claim_of(first).encode() in path.read_bytes()]
+            seen["status"] = self.main("--status")
+            seen["closing"] = [
+                self.main("--fixed", "1"),
+                self.main("--dismiss", "1", "the lead read it in the preview"),
+                self.main("--author", AUTHOR, "--without", last),
+            ]
+            # A scratch reproduction: the finding's case, then the fix, run in the clone and not in the worktree.
+            seen["scratch"] = self.main("--scratch")
+            clone = self.clone()
+            case = "import sample; print(sample.area(-2, 3))"
+            seen["before"] = subprocess.run(
+                [sys.executable, "-c", case], cwd=clone / "tools", capture_output=True, text=True, check=True
+            ).stdout.strip()
+            (clone / "tools/sample.py").write_text(self.FIX["tools/sample.py"], encoding="utf-8")
+            seen["after"] = subprocess.run(
+                [sys.executable, "-c", case], cwd=clone / "tools", capture_output=True, text=True, check=True
+            ).stdout.strip()
+            seen["key"] = review.key_of(verify.working_tree())
+
+        self.runs.held[last] = slow
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        # What the lead read before the last run ended: the first report, numbered as it is kept, and no other.
+        lead = seen["out"]
+        self.assertIn(f"-- preview: {first} {MODEL}, the {review.BUG}, read it in 1.0 s; 1 still read", lead)
+        self.assertIn(f"  1  {first}  tools/sample.py:3  provisional", lead)
+        self.assertIn(claim_of(first), lead)
+        self.assertNotIn(claim_of(last), lead)
+        self.assertEqual(seen["files"], [])
+        self.assertNotIn(claim_of(first), next(call for call in self.runs.calls if call["vendor"] == last)["prompt"])
+        # Nothing the lead did then closed, waived or stamped: the review was not saved, and a second command waits.
+        code, said = seen["status"]
+        self.assertEqual(code, 1, said)
+        self.assertIn("no review has been run here", said)
+        self.assertNotIn(claim_of(first), said)
+        for code, said in seen["closing"]:
+            self.assertEqual(code, 1, said)
+            self.assertIn("another review command is running", said)
+        # The reproduction ran in the clone: it showed the finding and its fix, and the tree under review is as it was.
+        self.assertEqual(seen["scratch"][0], 0, seen["scratch"][1])
+        self.assertEqual((seen["before"], seen["after"]), ("6", "-6"))
+        self.assertEqual(seen["key"], key)
+        # Each finding is kept once, numbered in the order its report came in: the preview's number is its own.
+        kept = [(found["n"], found["vendor"], found["claim"]) for found in review.load()["findings"]]
+        self.assertEqual([(n, vendor) for n, vendor, _ in kept], [(1, first), (2, last)])
+        self.assertEqual([claim.startswith(claim_of(vendor)) for _, vendor, claim in kept], [True, True])
+        self.assertIn(f"  1  {first}  tools/sample.py:3  open", out)
+        self.assertIn(f"  2  {last}  tools/sample.py:3  open", out)
+        self.assertNotIn(review.WAIVED, out)
+        self.assertEqual([entry["n"] for entry in self.logged() if entry["kind"] == "finding"], [1, 2])
+        self.assert_unstamped()
+        # The fix found in the clone is made in the worktree once the run has ended, and read back as ever.
+        self.change(self.FIX)
+        code, said = self.main("--fixed", "1", "2")
+        self.assertEqual(code, 0, said)
+        for vendor in (first, last):
+            self.runs.script(vendor, scripted(GOOD))
+        self.runs.held.clear()
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual((held["fixed"], held["dismissed"], held["unread_back"]), (2, 0, []))
+
+    def test_the_first_report_is_previewed_while_the_second_reviewer_reads(self) -> None:
+        self.previewed(OTHERS[0], OTHERS[1])
+
+    def test_the_first_report_is_previewed_when_the_reviewers_end_in_reverse_order(self) -> None:
+        self.previewed(OTHERS[1], OTHERS[0])
+
+    def test_a_failed_or_malformed_answer_gives_no_preview_and_still_holds_the_stamp(self) -> None:
+        self.change(AFTER)
+        for case in ("a run that never finished", "no unread line", "another word"):
+            with self.subTest(case=case):
+                self.runs.script(TESTED, MALFORMED[case][0])
+                self.runs.script(OTHERS[1], scripted(found_by(OTHERS[1])))
+                seen: list[str] = []
+                self.runs.held[OTHERS[1]] = lambda seen=seen: seen.append(self.lead_reads(f"-- {TESTED} has ended"))
+                # Both reviewers read afresh in each case: a preview is owed only while another still reads.
+                code, out = self.step(*(("--restart",) if review.load() else ()))
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"-- {TESTED} has ended and gives no preview: ", seen[0])
+                self.assertIn(MALFORMED[case][1], seen[0])
+                self.assertNotIn("-- preview:", out)
+                self.assertIn(f"no stamp: {TESTED} has not reported", out)
+                self.assert_unstamped()
+                # The other reviewer's finding is kept; it is closed so that the next case can start afresh.
+                code, said = self.main("--dismiss", "1", "a stand-in's finding, closed between cases")
+                self.assertEqual(code, 0, said)
+
+    def moved(self, answer: str) -> str:
+        """The first reviewer gives `answer` and is previewed; the lead then edits the worktree. The output."""
+        self.change(AFTER)
+        self.runs.script(OTHERS[0], scripted(answer))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+
+        def slow() -> None:
+            self.lead_reads(review.PROVISIONAL)
+            # The lead fixes the finding in the worktree itself, and not in a scratch clone.
+            self.put(self.FIX)
+
+        self.runs.held[OTHERS[1]] = slow
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"-- preview: {OTHERS[0]} {MODEL}", out)
+        self.assertIn(f"!! the tree outside docs/ changed while the reviewers read: {review.VOID}", out)
+        state = review.load()
+        self.assertEqual((state["findings"], [row["readings"] for row in state["reviewers"].values()]), ([], [[], []]))
+        self.assertIsNone(self.stamp())
+        return out
+
+    def test_a_tree_that_moves_while_the_reviewers_read_voids_every_preview(self) -> None:
+        self.assertIn(f"  1  {OTHERS[0]}  tools/sample.py:3  provisional", self.moved(found_by(OTHERS[0])))
+
+    def test_a_tree_that_moves_voids_a_preview_with_no_finding(self) -> None:
+        self.assertIn("   no finding", self.moved(GOOD))
+
+    def test_a_scratch_clone_holds_the_tree_verify_passed_and_no_other(self) -> None:
+        self.change(AFTER)
+        index = self.root / ".git" / "index"
+        held = index.read_bytes()
+        # A temporary folder inside the repository is refused: a reviewer could read the lead's edits there.
+        with mock.patch.object(review, "scratch_home", return_value=self.root / "local" / "tmp"):
+            code, out = self.main("--scratch")
+        self.assertEqual(code, 1, out)
+        self.assertIn("is inside the repository", out)
+        self.assertFalse((self.root / "local" / "tmp").exists())
+        # The index a caller's variable names is left alone, and the clone is made whole, with nothing left beside it.
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(index)}):
+            code, out = self.main("--scratch")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(index.read_bytes(), held)
+        clone = self.clone()
+        self.assertEqual([path.name for path in review.scratch_home().iterdir()], [clone.name])
+        self.assertFalse(clone.is_relative_to(self.root))
+        self.assertIn(str(clone), out)
+        self.assertEqual((clone / "tools/sample.py").read_text(encoding="utf-8"), AFTER["tools/sample.py"])
+        staged = subprocess.run(
+            ["git", "diff", "--cached", "--name-only"], cwd=clone, capture_output=True, text=True, check=True
+        )
+        self.assertEqual(staged.stdout.split(), ["tools/sample.py"])
+        (clone / "README.md").write_text("# Edited in the clone\n", encoding="utf-8")
+        code, out = self.main("--scratch")
+        self.assertEqual(code, 0, out)
+        self.assertIn("is there already, as it was left", out)
+        self.assertEqual((self.root / "README.md").read_text(encoding="utf-8"), BEFORE["README.md"])
+        self.put({"README.md": "# Edited after verify\n"})
+        code, out = self.main("--scratch")
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify has not passed this tree", out)
 
 
 class Stamp(Review):

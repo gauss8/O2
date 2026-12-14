@@ -183,6 +183,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **names list** — the file a `bug-reviewer` is given for one reading: a row `name path:line` for each use, in a
   Python file of that tree, of a name the diff changes. `tools/review.py` makes it from the reading of the tree's
   Python that the name lookup does. The same reviewer is also given the names folder of that tree.
+- **preview** — a reviewer's findings, printed under `-- preview:` once its run has ended while another reviewer
+  still reads. Provisional: nothing is saved, and no preview can be closed, waived or stamped.
 - **finding** — one defect a reviewer reports: the file, the line, the claim and how it fails. The lead
   fixes it or dismisses it.
 - **dismissal** — the lead's written reason for leaving a finding unfixed. Tyler sees each one.
@@ -194,7 +196,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   not a model: it opens the pull request, posts the review, merges and clears.
 - **land** — a change lands when its pull request is merged into `main` by squash.
 - **scratch clone** — a throwaway clone where a gate is tripped or a tool is tried, so that nothing
-  reaches this repository's records.
+  reaches this repository's records. `python tools/review.py --scratch` makes one of the tree a review reads,
+  for the lead to reproduce a finding in.
 - **stand-in** — a fake put in place of `gh` or of a model run, for a trial.
 - **pop-up** — a Windows notification that `tools/notify.py` raises for Tyler at one of four moments: an issue
   built, a push landed, a push or a landing failed, or a question waiting for him. It is headed "O2".

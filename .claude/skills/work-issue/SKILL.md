@@ -61,8 +61,8 @@ Done when it passes.
 
 ## 6. Review
 
-Run `python tools/review.py`, and again after each thing it asks for. What is still open after a second
-reading goes to Tyler, as does `--without`.
+Run `python tools/review.py`, reading previews, and again after each thing it asks for. What a second reading
+leaves open goes to Tyler, as does `--without`.
 
 Done when `python tools/review.py --status` says the stamp stands, or no review is owed; a later edit outside
 `docs/` goes back to step 5.
