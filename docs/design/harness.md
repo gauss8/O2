@@ -477,8 +477,11 @@ Built: the gates by issue #31, and what a session does between them by issue #32
   of this repository that holds the session's working folder, as the CLI's event gives that folder, or an empty
   string when the folder is in no worktree of the repository. When Antigravity's `cwd` is empty, the folder the
   hook adapter was started in stands in. A tool call's record that is aimed at a path also carries
-  `target_worktree`: the worktree of this repository that holds the path, when one does. A relative path is
-  taken from the working folder. The two fields differ for a lead that works by path in its issue's worktree,
+  `target_worktree`: the worktree of this repository that holds the path, when one does. A relative path, in a
+  target or in `target_worktree`, is taken from the working folder the event names; when the event names none, it
+  is taken from the root of the checkout the hook adapter belongs to, not from the folder the adapter runs in. A path
+  outside the repository is kept as given when it is absolute, and a relative one as the full path it was taken to be.
+  The two fields differ for a lead that works by path in its issue's worktree,
   while its session's folder stays where the session began. In Claude Code that lead is a native subagent, and
   each command it runs starts in the folder the main agent's session began in. A worktree is found from the
   files git keeps, with no process started. Both fields are absolute paths, and both are in the session log,
@@ -486,9 +489,12 @@ Built: the gates by issue #31, and what a session does between them by issue #32
 - **A tool call**: its name, what it was aimed at — a path, the start of a command, a name — and how it
   ended. It names the native subagent that made it, if one did, and a worker's `dispatch_id`. A file's
   content and a command's output are not kept. Every tool call's record says whether its target was cut to
-  its first 120 characters. A read or a search keeps what it asked for, as numbers: its bounds. Its end keeps
-  what came back the same way: line counts, counts of files and matches, lengths in characters and a truncated
-  flag, under the CLI's own field names. These are sizes of what reached the hook: not tokens, and not what the model took in.
+  its first 120 characters. A search that names a path as well as a pattern also keeps the pattern: its first
+  120 characters, in `pattern`, with `pattern_cut` saying whether it was cut. A search that names no path is
+  aimed at its pattern alone and has no `pattern` field. A read or a search keeps what it asked for, as numbers:
+  its bounds. Its end keeps what came back the same way: line counts, counts of files and matches, lengths in
+  characters and a truncated flag, under the CLI's own field names. These are sizes of what reached the hook:
+  not tokens, and not what the model took in.
 - **A skill load**: by the CLI's own skill call, typed as a command, or by a read of its `SKILL.md`.
 - **A native subagent's start and end**, with its type. So every worker run is recorded, whichever way it
   was started (Tyler, 2026-12-09): `dispatch.py` records the runs it starts, and the hook adapter records a
@@ -563,9 +569,9 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
   aimed at, the attempts after a file's first, and the other tool calls. An attempt whose target was cut
   short, or had none, counts under no file.
 - With an id, the start of a `dispatch_id`: one run in full. It shows each file the prompt names, each
-  tool call with how it ended, each file read with the bounds each attempt asked for and the size its end
-  reported, the seconds, the tokens the CLI reported, and each file the answer names with the line numbers
-  the answer gave.
+  tool call with how it ended, with a search's pattern beside its target, each file read with the bounds each
+  attempt asked for and the size its end reported, the seconds, the tokens the CLI reported, and each file the
+  answer names with the line numbers the answer gave.
 - With `--expect FILE` and an id: a part that holds a person's judgement. `FILE` is TOML with a `required`
   list and an `unrelated` list of paths, and each path is shown with the calls aimed at it. The report
   judges nothing.
@@ -575,7 +581,8 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 - It starts no model and reads no vendor's transcript. Its output names paths, search patterns and the
   starts of commands: it is for the terminal, not for a tracked file or an issue.
 - Shown as unknown, in place of a count: the reads of a run with no id; the reads of a run none of whose
-  hooks reported; what a search or a shell command read.
+  hooks reported; what a search or a shell command read. In one run's view (`--reads ID`), the not-known part also
+  counts each search pattern the hook shortened, on its own line.
 
 **What a tool call waits**, measured on Tyler's PC, 25 runs each
 
@@ -623,9 +630,8 @@ warm-up run that was not counted
 - A spool in a worktree that was removed before a run could move it.
 - The reads of a Codex worker, by file. Its hooks run as `dispatch.py` starts it (2026-12-13), so its tool calls
   carry its run's `dispatch_id`; but a Codex worker reads with shell commands, and no record says which file a shell
-  command read (issue #96 is about search patterns and paths).
+  command read (issue #96 changed a search's record, not a shell command's).
 - Whether a session lost context to compaction: no hook reports one.
-- The pattern of a search that names a folder: the folder is recorded and the pattern is lost (issue #96).
 - A session's end in Antigravity, which has no hook for one.
 - The end of a session that was killed: no end is recorded for it, so it shows until its ten minutes are up.
 - Which worktree a shell command changed: a shell command names no path, so no record says where it wrote.
@@ -1319,10 +1325,12 @@ From the stack study, and accepted by Tyler:
   120 characters, with `target_cut` set when it is longer; its end reads `ended`, since Codex gives no exit status,
   and `returned` holds `chars`.
 - `returned` on a Claude Code tool call other than `Read` and `Grep`, in a live run.
-- A relative path in a hook event is resolved from the folder the hook adapter runs in. For Antigravity's
-  wiring that is `.agents/`, so the call would be recorded under that folder. No record has shown a CLI send
-  a relative path (issue #96). For `target_worktree`, a relative path is taken from the session's working folder
-  instead, and no live event has shown that either.
+- A relative path in a live event of any CLI. The adapter takes it from the working folder the event names, or from
+  the checkout's root when the event names none (issue #96). That was tried with made-up events in a scratch clone;
+  no live event has shown a CLI send a relative path.
+- A live search in Antigravity or Codex, with its pattern beside a path. Antigravity's search tools' argument names
+  are not known here, and a Codex worker searches with shell commands. Claude Code's `Grep` with a pattern beside a
+  path was tried with a made-up event in a scratch clone (issue #96).
 - Whether GPU tests run headless on the AMD driver. Nothing in the loader requires a window.
 - Whether GPU tests may each open a device side by side on that driver, as nextest would run them. One
   `wgpu` engine is reported to have hit driver crashes on Windows that way: issue #23.

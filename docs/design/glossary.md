@@ -74,6 +74,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **tool** — a script under `tools/`, run from the repository root. A CLI is never called a tool.
 - **tool call** — one use by a model of what its CLI lets it act with: a file read, a shell command. A
   brief's `tools` line lists the ones its worker may make.
+- **search pattern** — what a search tool call is given to find, kept in its record as `pattern`: its first 120
+  characters, with `pattern_cut` set when it was longer. Kept only when the search also names a path.
 - **lookup** — `tools/look.py`, a worker's own way to list the repository's files, find a word in them and, by its `name` verb, print where a Python name is defined and used. It only reads.
 - **name lookup** — `tools/names.py`, which prints where a Python name of the working tree is defined and each place a Python file may use it, traced where it can be. The `name` verb of the lookup prints the same rows.
 - **names record** — `local/names/facts.json`, what the name lookup keeps of each Python file's definitions and uses, by the hash of the file's content. It is never committed.
