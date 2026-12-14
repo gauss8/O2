@@ -6,6 +6,7 @@ Usage, from the repo root:
 The steps, each a gate with no exceptions:
     pins      every tool is installed and at its pinned version (tools/pins.py)
     tools     the harness's own Python is lint-clean (ruff)
+    tooltest  the harness's own tests pass (tools/tests, through unittest)
     fmt       cargo fmt --check
     clippy    cargo clippy, every target, warnings as errors
     docs      cargo doc for the workspace, private items in and dependencies out: rustdoc's lints run here alone
@@ -52,6 +53,7 @@ RECORD = "o2-verified-tree"
 
 STEPS: list[tuple[str, list[list[str]]]] = [
     ("tools", [[PYTHON, "-m", "ruff", "check", "tools"]]),
+    ("tooltest", [[PYTHON, "-m", "unittest", "discover", "-s", "tools/tests"]]),
     ("fmt", [["cargo", "fmt", "--all", "--check"]]),
     ("clippy", [["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]]),
     ("docs", [["cargo", "doc", "--workspace", "--no-deps", "--document-private-items", "--locked"]]),

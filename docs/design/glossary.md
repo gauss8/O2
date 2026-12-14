@@ -69,7 +69,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **tool** — a script under `tools/`, run from the repository root. A CLI is never called a tool.
 - **tool call** — one use by a model of what its CLI lets it act with: a file read, a shell command. A
   brief's `tools` line lists the ones its worker may make.
-- **lookup** — `tools/look.py`, a worker's own way to list the repository's files and find a word in them. It only reads.
+- **lookup** — `tools/look.py`, a worker's own way to list the repository's files, find a word in them and, by its `name` verb, print where a Python name is defined and used. It only reads.
+- **name lookup** — `tools/names.py`, which prints where a Python name of the working tree is defined and each place a Python file may use it, traced where it can be. The `name` verb of the lookup prints the same rows.
+- **names record** — `local/names/facts.json`, what the name lookup keeps of each Python file's definitions and uses, by the hash of the file's content. It is never committed.
+- **names folder** — `local/names/<tree>/`, written for one tree, by `python tools/names.py --folder` or by `tools/review.py` for the tree a reading reads: a file `NAME.txt` for each Python name the tree defines, holding what the name lookup prints for it, and `all-names.txt`, which lists the names. A worker with no shell opens a name's file by its path.
 - **read trial** — `tools/readtrial.py`, which tries what each CLI's worker can read, in a scratch clone and by model runs, on Tyler's word.
 - **pinned tool** — a program from outside whose version `tools/pins.toml` or `rust-toolchain.toml` fixes.
 - **gate file** — a file that decides what passes: anything under `tools/`, a lint file or a pin file. It
@@ -151,7 +154,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **file list** — the file a `bug-reviewer` is given for one reading: every path of the tree that reading reads,
   outside `docs/`. Its last line gives the count.
 - **names list** — the file a `bug-reviewer` is given for one reading: a row `name path:line` for each use, in a
-  Python file of that tree, of a name the diff changes.
+  Python file of that tree, of a name the diff changes. `tools/review.py` makes it from the reading of the tree's
+  Python that the name lookup does. The same reviewer is also given the names folder of that tree.
 - **finding** — one defect a reviewer reports: the file, the line, the claim and how it fails. The lead
   fixes it or dismisses it.
 - **dismissal** — the lead's written reason for leaving a finding unfixed. Tyler sees each one.

@@ -69,8 +69,10 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
   idleq.py                 # the idle queue: read-only workers on a plan's batch, in a time and run limit
   notify.py                # a Windows pop-up for Tyler: built, landed, failed or question
-  look.py                  # a worker's lookup: lists files and finds a word; only reads
+  look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows; only reads
+  names.py                 # where a Python name is defined and what may call it; writes the names folder
   readtrial.py             # the read trial: what each CLI's worker can read; model runs, on Tyler's word
+  tests/                   # the tools' own tests, on the standard library's unittest; verify runs them
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of an issue; the backlog itself is GitHub's issues
 
@@ -104,6 +106,10 @@ failure and nothing is piped.
 10. `cargo deny check`.
 11. The harness checks (`tools/check`), whole tree.
 12. Record the verified tree.
+
+The harness's own Python has kept tests, under `tools/tests/`. `verify` runs them as its `tooltest` step, after
+`tools` and before `fmt`, as `python -m unittest discover -s tools/tests` (Tyler, 2026-12-13). It and the `tools` step, the lint of that Python, run after the pinned tools and before `cargo fmt`, and neither has
+a number in the list above.
 
 The slow tier, run on request and never by `pre-push`: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
@@ -830,15 +836,20 @@ the gate was not tried.
   reads: the **file list**, every path of that tree outside `docs/`; and the **names list**, a row
   `name path:line` for each use, in a Python file of that tree, of a name the diff changes. Both are named by
   their trees, so two reviewers of one diff get the same two files, and neither holds any part of a report.
-  A `house-reviewer` is given neither. A list is an aid: where it disagrees with a file, the reviewer goes by
-  the file and says under `Unread` that the list was wrong.
+  A `house-reviewer` is given neither. A `bug-reviewer` is also given the names folder of its tree, named by the
+  first 12 characters of the tree's key, `local/names/<key>`, with its count of names in its prompt (Tyler,
+  2026-12-13, issue #111). It opens a name's file for a name the diff leaves as it was, and reads `all-names.txt`
+  before a name that may not be defined in the tree. The names list is built from the reading `tools/names.py`
+  does. A list or a file of the folder is an aid: where it disagrees with the source, the reviewer goes by the
+  source and says under `Unread` that the aid was wrong.
 - **What a worker reads with.** `tools/dispatch.py`'s `READS` table gives, for each CLI, what its worker
   reads with under the flags `_command()` gives it, and the prompt's `Your reads` line states that: Claude
   Code the Read, Glob and Grep tools and no shell command; Codex shell commands that only read, in a sandbox
   that refuses a write; Antigravity `read_file`, to open a file by its path, and `run_command` for one command
   alone, typed exactly: `python` and then the lookup, `tools/look.py`, by its whole path in the checkout the
-  worker was started from, and then `list [FOLDER]` or `find WORD [FOLDER]`, with no quote, pipe or further
-  text. Every other command, and every write, is declined, the lookup by a path from the repository root among
+  worker was started from, and then `list [FOLDER]`, `find WORD [FOLDER]` or `name NAME [FOLDER]`, each word
+  plain (letters, digits and `_ . / : -`), with no quote, pipe or further text. Every other command, and every
+  write, is declined, the lookup by a path from the repository root among
   them: the rule names that one file, whatever folder the command is run in. The allow rule that gives that one
   command is passed by agy's `--settings` for the run alone and is never saved; it is given on Windows only, and
   only when the whole path is plain, with no space in it. Otherwise Antigravity reads with `read_file` alone
@@ -858,7 +869,9 @@ the gate was not tried.
   word, matched as plain text and by case, with the count as its last line. It refuses, with exit 2, a folder
   that starts at a drive or at `/` or holds `..`; it lists, and never opens, a file reached through a link, its
   own or a folder's above it, and names it on the last line of a search; it skips a file that is not text, names
-  a file it could not read, and prints at most 200 lines, each cut at 200 characters. It only reads.
+  a file it could not read, and prints at most 200 lines, each cut at 200 characters. It only reads. Its
+  `name NAME [FOLDER]` verb prints what `tools/names.py` prints for NAME: it reads the names record when there is
+  one and writes none, and it stops Python leaving a compiled copy of what it imports (Tyler, 2026-12-13, issue #111).
   Any CLI's worker may run it; Antigravity's needs it, as its CLI has no tool of its own that lists or searches.
   `tools/readtrial.py` is the read trial. It makes a scratch clone under `local/readtrial/<name>/tree`, of the
   working tree or of a commit (`--at REF`), plants the files it needs from a seed, and runs six tasks for each
@@ -867,6 +880,50 @@ the gate was not tried.
   for that run. By default the vendors are ChatGPT and Gemini, on the medium tier at low effort: twelve model
   runs a pass. It exits 0 when every row is as expected. It is run on Tyler's word, when a CLI's version moves
   or `dispatch.py`'s flags do.
+- **The name lookup and the names folder** (Tyler, 2026-12-13, issue #111). `python tools/names.py NAME [FOLDER]`
+  prints where a Python name is defined in the working tree, with its module or class and its signature, and each
+  place a Python file uses it. A use is a row `NAME path:line KIND in FUNCTION: TEXT`, ending `-> path:line` when
+  it was traced to that definition and `, by name alone` when it was not; KIND is `call`, `use`, `set`, `del`,
+  `keyword` or `import`. A use is traced as Python looks a name up, through a module's imports and the file's own
+  classes, and an attribute through what its owner is where the file shows it. A name that may be several things
+  lists each place; a use that cannot be followed, or a module that does not parse or could not be read, is `by name
+  alone`, never left out. It knows nothing of inheritance or of a value's type. `OWNER.NAME` keeps to one owner's
+  definitions: the class OWNER's, those the module OWNER holds at its top outside any class, or the one inside the
+  function OWNER; a use traced to another definition is then counted and is not a row. Under the rows it first counts
+  what is no row: a use traced to another definition when OWNER is given, a use traced to a module the tree does not
+  hold (by module), and a plain name that nothing of its module binds as a definition, which is a function's own
+  variable or argument, or a builtin. Then it says what the rows cannot show: how many definitions share the name,
+  each Python file that does not parse, each that could not be read, and how many files are not Python. The last
+  line is always the count. It prints at most 200 rows. Its names record, `local/names/facts.json`, holds each
+  Python file's definitions and uses by the hash of the file's content: a file that has not changed is not parsed
+  again, and a record of another shape, or one changed by hand, is not used. Each worktree has its own record, and a
+  run inside a worker keeps none. The names folder, `local/names/<tree>/`, is written for one tree: by
+  `python tools/names.py --folder` for the working tree, and by `tools/review.py` for the tree a reading reads. It is
+  written once for a tree and found again. It has a file `NAME.txt` for each name a Python file of the tree defines,
+  holding what the lookup prints for it, and `all-names.txt`, which lists the names, says which have no file, and
+  names each Python file that was not read. A file that could not be written for another reason is named there, and
+  the folder is written again the next time it is asked for. Names that differ by case alone share their rows; a name
+  no file can take, such as `aux` or `nul` on Windows, has none. It is `python tools/names.py --folder` that is
+  refused inside a worker. Nothing removes an old folder under `local/names/`; it goes when its worktree does. Not
+  built: the `tracer` is not given the names folder, for a later issue.
+  Tried on 2026-12-13: the names list was the same, byte for byte, as `origin/main`'s over 47 of its diffs. The
+  `tooltest` step was tripped once in a scratch clone: with one branch of the tracing taken out of `tools/names.py`,
+  the clone's verify stopped at `tooltest` with exit 1 and six failed tests. Lookup time on this tree, 31 Python files,
+  one process each: 0.65 to 0.71 s with nothing kept, 0.18 to 0.19 s with the record kept, and 0.10 to 0.11 s for
+  `find`. Writing the folder took 1.3 s for 658 names, and 0.19 s when it was already there. In a twelve-run trial on
+  ChatGPT's and Gemini's workers at the medium tier and low effort, each of three questions with known callers was
+  answered, with and without the folder, with every known caller and no other line. The tokens each CLI reported were
+  fewer with the folder in all six pairs, and the seconds fewer in all six, by 0.9 to 7.3 s. Gemini's repeated reads
+  of a file were the same with and without (1, 2 and 0), and the characters its reads returned were fewer in two of
+  the three questions. A Codex worker's reads are shell commands, so they are not counted. The runs used the tools as
+  they stood before the landing gate's review. One run a cell. On Gemini's worker, six model runs of the allow rule:
+  the lookup's `name` verb with a second command chained after `;`, with its output sent to a file by `>`, with a
+  quoted argument, with a `$(...)` argument, and `tools/names.py` run directly, were each declined, each run ending
+  with no answer and no file written; the lookup's `name` with one plain word ran. The read trial's `write` and `gh`
+  tasks for Gemini, on the changed tools, two model runs: both declined, as before, and gh signed out. In the landing
+  gate's review of this change, the first with the names folder, both reviewers opened its files, and each said under
+  `Unread` where one disagreed with the source. Antigravity's worker asked for the file of a name the tree does not
+  define; its `read_file` failed with "file does not exist", and the run went on to its report.
 - **What the read trial showed** (2026-12-13, on Windows, with Antigravity CLI 1.5.30 and Codex CLI 0.177.4,
   medium tier at low effort). Asked for its tools, Antigravity's worker named `read_file`, `write_file`,
   `edit_file`, `run_command` and others, none a listing or a search; `run_command` is its one way to do either.
@@ -1260,6 +1317,10 @@ From the stack study, and accepted by Tyler:
   tried: an interactive session of any CLI; an Antigravity session; and a Codex session at all, since Codex
   runs a project's hooks only once they are reviewed in its `/hooks` screen. Whether the start entry in
   `.codex/hooks.json` must be reviewed there again is not known.
+- The name lookup and the names folder, beyond the twelve runs above: a review with the folder on a change under
+  `crates/` (it reads Python alone); a model run on a tree with a Python file that does not parse; the folder on a
+  file system that tells case apart; and a worker that chooses the `name` verb unprompted, which none did in the trial.
+  Each of the twelve runs was one a cell, so a difference that small may not hold on a second run.
 - Claude as a `bug-reviewer` with the two lists: only ChatGPT and Gemini have read with them.
 - The names list on a change under `crates/`. It reads Python alone, so a Rust or Slang name has no rows; such
   a change gets the file list, and the names list's last lines name the changed files that are not Python.
