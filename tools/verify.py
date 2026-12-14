@@ -6,7 +6,7 @@ Usage, from the repo root:
 The steps, each a gate with no exceptions:
     pins      every tool is installed and at its pinned version (tools/pins.py)
     tools     the harness's own Python is lint-clean (ruff)
-    tooltest  the harness's own tests pass (tools/tests, through unittest)
+    tooltest  the harness's own tests pass (tools/tests, through unittest), and it found a test
     fmt       cargo fmt --check
     clippy    cargo clippy, every target, warnings as errors
     docs      cargo doc for the workspace, private items in and dependencies out: rustdoc's lints run here alone
@@ -18,6 +18,11 @@ The steps, each a gate with no exceptions:
 Every run, passed or failed, also leaves a record in the gate log (tools/gatelog.py): the tree, the branch,
 the tool that ran it, each step's result and seconds, and the step it stopped at. That record is for the
 tally. It decides nothing, and a run whose record cannot be written passes or fails all the same.
+
+The tools' tests are found, not listed: `python -m unittest discover -s tools/tests`, from the repo root, runs
+every TestCase in a file there named `test*.py` and ends `Ran N tests`. A run that finds none fails, as unittest
+has had it since Python 3.12 (exit 5); the step refuses an older Python, whose unittest passes such a run. A test
+that is skipped is found: a run whose every test is skipped passes, with its skips counted on its last line.
 
 Nothing is piped and nothing is filtered: a step's own output is what you read. The pre-push hook runs this
 script, so a push carries only a tree that passed. Exit code: 0 passed, otherwise the failing step's code.
@@ -50,10 +55,13 @@ import pins  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
 RECORD = "o2-verified-tree"
+TOOLTEST = "tooltest"
+NO_TESTS_RAN = 5  # unittest's exit code when it found no test, from Python 3.12
+FINDS_NONE = (3, 12)  # the first Python whose unittest fails a run that found no test
 
 STEPS: list[tuple[str, list[list[str]]]] = [
     ("tools", [[PYTHON, "-m", "ruff", "check", "tools"]]),
-    ("tooltest", [[PYTHON, "-m", "unittest", "discover", "-s", "tools/tests"]]),
+    (TOOLTEST, [[PYTHON, "-m", "unittest", "discover", "-s", "tools/tests"]]),
     ("fmt", [["cargo", "fmt", "--all", "--check"]]),
     ("clippy", [["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]]),
     ("docs", [["cargo", "doc", "--workspace", "--no-deps", "--document-private-items", "--locked"]]),
@@ -128,10 +136,16 @@ def _pins() -> int:
 
 
 def _commands(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
+    if name == TOOLTEST and sys.version_info < FINDS_NONE:
+        found = ".".join(map(str, sys.version_info[:3]))
+        print(f"FAILED: {name}: Python {found} is older than 3.12, and its unittest passes a run that found no test")
+        return 1
     for command in commands:
         code = subprocess.run(pins.resolved(command, env), cwd=ROOT, env=env).returncode
         if code != 0:
             print(f"FAILED: {name} (exit {code}): {' '.join(command)}")
+            if name == TOOLTEST and code == NO_TESTS_RAN:
+                print("  it found no test: unittest runs a TestCase's test* methods, in tools/tests/test*.py")
             return code
     return 0
 

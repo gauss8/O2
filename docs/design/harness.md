@@ -108,8 +108,25 @@ failure and nothing is piped.
 12. Record the verified tree.
 
 The harness's own Python has kept tests, under `tools/tests/`. `verify` runs them as its `tooltest` step, after
-`tools` and before `fmt`, as `python -m unittest discover -s tools/tests` (Tyler, 2026-12-13). It and the `tools` step, the lint of that Python, run after the pinned tools and before `cargo fmt`, and neither has
+`tools` and before `fmt`, as `python -m unittest discover -s tools/tests` (Tyler, 2026-12-13). unittest finds each
+file named `test*.py` there, so a new test file needs no list. A run that finds no test fails the step: unittest
+exits 5 on it from Python 3.12, and verify prints a line that says no test was found and where unittest looks. The
+step refuses a Python older than 3.12 before it runs, because that unittest passes a run that found no test. A test
+that is skipped counts as found: a run whose every test is skipped passes, with its skips counted on its last line.
+It and the `tools` step, the lint of that Python, run after the pinned tools and before `cargo fmt`, and neither has
 a number in the list above.
+
+A case tried once in a scratch clone becomes a kept test: a method in the tool's `test_<tool>.py`, or in a new file
+named `test*.py`, where nothing else is edited. The test calls the tool's own functions or its `main()`, never a copy
+of its logic. `gh`, a vendor's model run (`dispatch.run`), the clock and the network are replaced by `unittest.mock`
+stand-ins, and the files and git repositories it needs are made in `tempfile.TemporaryDirectory`, never in the
+checkout. Before it is kept, the case is tripped: the tool is broken in a scratch copy as the reproduction broke it,
+the test is seen to fail and to name itself in verify's output, and the break is undone and the test is seen to pass.
+One file runs alone with `python -m unittest discover -s tools/tests -p test_<tool>.py`. Tried on 2026-12-14 in a
+scratch clone: with no file under `tools/tests` matching `test*.py`, verify stopped at `tooltest` with exit 5,
+unittest's `NO TESTS RAN` and verify's line; with the ready view's `--limit` taken out of `tools/issue.py`, verify
+stopped at `tooltest` with exit 1 and named the three failing tests of `test_issue.Ready`, and with the break undone
+it passed.
 
 The slow tier, run on request and never by `pre-push`: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
@@ -1293,6 +1310,10 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
+- `verify` itself on a Python older than 3.12, where the `tooltest` step refuses to run. None on this PC can run it:
+  3.10 lacks `tomllib`, which `tools/pins.py` imports, and 3.11 is not installed. The refusal was tried only by the
+  test in `tools/tests/test_verify.py` that raises the floor above the running Python, with a stand-in for
+  `subprocess.run`.
 - Whether ast-grep parses Slang, and whether `cargo shear`, `cargo careful`, `loom` and `shuttle` run on
   Windows; none was installed or run.
 - Whether the Antigravity CLI can run `gh` inside its sandbox at all. Codex's was probed once, as a worker
