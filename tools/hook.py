@@ -17,7 +17,11 @@ A record goes to the session log, which tools/gatelog.py owns and tallies: `pyth
                SKILL.md
     subagent   a native subagent started or ended, with its type
 
-A target is a path, the start of a command, or a name. A file's content and a command's output are never
+A target is a path, the start of a command, or a name. A relative path is taken from the working folder the
+event names, or from the root of this checkout when the event names none, and is kept as the repo names it
+when it lies inside the repo, or else as the full path it was taken to be. A search given a path as well as
+a pattern, as Claude Code's Grep and Glob are, is aimed at the path, and its `pattern` is kept beside it,
+shortened as a target is and marked by `pattern_cut`. A file's content and a command's output are never
 kept. `target_cut` marks a target shortened here. `requested` holds numeric read or search bounds;
 `returned` holds counts and truncation flags from the response, using the CLI's field names. A text
 response contributes its length in characters (`chars`). These measure what reached the hook, not tokens
@@ -60,12 +64,19 @@ NAMES = ("command", "CommandLine", "skill", "subagent_type", "TypeName", "task_n
 BOUNDS = ("offset", "limit", "head_limit", "StartLine", "EndLine", "ByteOffset")
 
 
-def _path(given: str) -> tuple[str, bool]:
-    """A path as the repo names it, when it is inside the repo."""
+def _path(given: str, base: str) -> tuple[str, bool]:
+    """A path as the repo names it, when it is inside the repo. A relative one is taken from the folder `base`.
+
+    A path outside the repo is kept as it was given, but a relative one as the full path it was taken to be,
+    since the folder it was taken from is not kept.
+    """
+    kept = given
     try:
-        return Path(given).resolve().relative_to(ROOT).as_posix(), False
-    except (ValueError, OSError):
-        return given[:CUT], len(given) > CUT
+        full = (Path(base) / given).resolve()
+        kept = given if Path(given).is_absolute() else str(full)
+        return full.relative_to(ROOT).as_posix(), False
+    except (ValueError, OSError, RuntimeError):
+        return kept[:CUT], len(kept) > CUT
 
 
 def _worktree(place: str, base: str = "") -> str:
@@ -86,17 +97,20 @@ def _worktree(place: str, base: str = "") -> str:
     return ""
 
 
-def _target(name: str, given: object) -> tuple[str, str, bool, str]:
-    """What a call was aimed at, the text a skill's path would be found in, and the path it names, as given."""
+def _target(name: str, given: object, base: str) -> tuple[str, str, bool, str]:
+    """What a call was aimed at, the text a skill's path would be found in, and the path it names, as given.
+
+    A relative path is taken from the folder `base`.
+    """
     if not isinstance(given, dict):
         return "", "", False, ""
     if name == "apply_patch":
         files = PATCHED.findall(str(given.get("command", "")))
-        target, cut = _path(files[0].strip()) if files else ("", False)
+        target, cut = _path(files[0].strip(), base) if files else ("", False)
         return target, "", cut, files[0].strip() if files else ""
     for key in PATHS:
         if isinstance(given.get(key), str):
-            target, cut = _path(given[key])
+            target, cut = _path(given[key], base)
             return target, given[key], cut, given[key]
     for key in NAMES:
         if isinstance(given.get(key), str):
@@ -131,11 +145,17 @@ def _call(
 ) -> list:
     """A tool call's record, and beside its end a skill's record when the call loaded one.
 
-    `cwd` is the session's working folder, which a relative target is taken from to find its worktree.
+    `cwd` is the session's working folder, which a relative path is taken from. When the event gives none, the
+    root of this checkout stands in, since the adapter may run in a folder below it, as Antigravity's does.
     """
-    target, text, cut, path = _target(name, given)
+    base = cwd if isinstance(cwd, str) and cwd else str(ROOT)
+    target, text, cut, path = _target(name, given, base)
     event = {"kind": "tool", "phase": phase, "call": call, "name": name, "target": target, "target_cut": cut}
     made = [event]
+    named = isinstance(given, dict) and any(isinstance(given.get(key), str) for key in PATHS)
+    if named and isinstance(given.get("pattern"), str):
+        # A search given a folder is aimed at the folder, and what it sought would be lost without this.
+        event |= {"pattern": given["pattern"][:CUT], "pattern_cut": len(given["pattern"]) > CUT}
     if isinstance(given, dict) and name in ("Read", "read_file", "Grep"):
         if requested := _counts(given, BOUNDS):
             event["requested"] = requested
@@ -150,7 +170,7 @@ def _call(
             made.append({"kind": "skill", "name": target, "how": "tool"})
         elif read and result != "failed":
             made.append({"kind": "skill", "name": read[1], "how": "read"})
-    if aimed := _worktree(path, cwd if isinstance(cwd, str) else ""):
+    if aimed := _worktree(path, base):
         event["target_worktree"] = aimed
     return made
 

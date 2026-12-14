@@ -49,8 +49,9 @@ an issue. What it measures:
     given      the prompt's size, and each file it names by its path, as the checkout this runs from
                holds that file now
     observed   each tool call, a start and an end with one session, agent and call id making one call:
-               its name, its target and how it ended. A file read is a call of FILE_READS; its attempts
-               are counted by file, with the bounds each asked for and the size its end reported
+               its name, its target, a search's pattern when the hook kept one beside a folder, and how
+               it ended. A file read is a call of FILE_READS; its attempts are counted by file, with the
+               bounds each asked for and the size its end reported
     cited      each file the answer names by its path, with the line numbers given after it
     time       the run's seconds, and the tokens as its CLI reported them
 
@@ -525,11 +526,13 @@ def _calls(records: list[dict]) -> list[dict]:
                 queue.append(call)
         if not call:
             call |= {"name": "", "agent": "", "target": "", "cut": False, "requested": {}, "returned": {}}
-            call["outcome"] = NO_END
+            call |= {"pattern": None, "pattern_cut": False, "outcome": NO_END}
             calls.append(call)
         call |= {key: record[key] for key in ("name", "agent", "requested") if record.get(key)}
         if record.get("target"):
             call |= {"target": record["target"], "cut": bool(record.get("target_cut"))}
+        if isinstance(record.get("pattern"), str):
+            call |= {"pattern": record["pattern"], "pattern_cut": bool(record.get("pattern_cut"))}
         if ended:
             call |= {"outcome": record.get("result") or "ended", "returned": record.get("returned") or {}}
             call["seconds"] = record.get("seconds")
@@ -627,8 +630,13 @@ def _attempt_said(call: dict) -> str:
 
 
 def _shown(call: dict) -> str:
-    """A call's target on one line, marked when the hook shortened it."""
-    return (" ".join(call["target"].split()) or "(no target)") + (" [cut]" if call["cut"] else "")
+    """A call's target on one line, and a search's pattern after it, each marked when the hook shortened it."""
+    shown = (" ".join(call["target"].split()) or "(no target)") + (" [cut]" if call["cut"] else "")
+    if call["pattern"] is not None:
+        # Quoted as JSON, so that two patterns that sought different text are never shown alike.
+        sought = json.dumps(call["pattern"])  # in ASCII, so that no character in it can break the line
+        shown += f", pattern {sought}" + (" [cut]" if call["pattern_cut"] else "")
+    return shown
 
 
 def _read_said(study: dict, path: str) -> str:
@@ -679,11 +687,15 @@ def _one(run: dict, records: list[dict]) -> dict:
             print(f"    {len(study['unfiled'])} at a target that was shortened or missing, so at no file that is known")
         for call in study["unfiled"]:
             print(f"    {_shown(call)}: {_attempt_said(call)}")
+        # Whether a pattern was kept is part of the key, as a search given no folder can seek text that reads
+        # like a folder and its pattern.
         others = Counter(
-            (call["name"], _shown(call), call["outcome"]) for call in calls if call["name"] not in FILE_READS
+            (call["name"], _shown(call), call["pattern"] is not None, call["outcome"])
+            for call in calls
+            if call["name"] not in FILE_READS
         )
         print(f"  other calls: {sum(others.values())}" + (", and what each read is not known" if others else ""))
-        for (name, target, how), count in sorted(others.items()):
+        for (name, target, _, how), count in sorted(others.items()):
             print(f"    {name} x{count}, {how}: {target}")
         loaded = [record for record in records if record.get("kind") == "skill"]
         skills = sorted({f"{record.get('name', '')} ({record.get('how', '')})" for record in loaded})
@@ -706,8 +718,10 @@ def _one(run: dict, records: list[dict]) -> dict:
 
     print("\nnot known")
     cut = sum(1 for call in calls if call["cut"])
+    sought = sum(1 for call in calls if call["pattern_cut"])
     for line in (
         f"the rest of {cut} target(s) that the hook shortened, and which file a read of one opened" if cut else "",
+        f"the rest of {sought} search pattern(s) that the hook shortened" if sought else "",
         *NEVER_KNOWN,
     ):
         if line:
