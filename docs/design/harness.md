@@ -835,9 +835,10 @@ no rows: the lead picks the issues.
   `tools/land.py`. The landing is `landed` only when the pull request was merged at the commit pushed. A change is tried
   once a period.
 - **Pick.** `--candidates` applies the script's part of the test: labelled `harness` and not `engine`; no sub-issue; one to
-  five open Done-when boxes; no gate file named in its body that the period was not given; no branch or worktree yet; not
-  tried in this period. It then prints the tests no script holds, which the lead holds the issue to before `--next`: a
-  clear scope; each box shown by a file, a command or a run, never by the dev's judgement or an in-person check; no choice
+  five open Done-when boxes; no gate file its body says it changes that the period was not given; no branch or worktree
+  yet; not tried in this period. A gate file the body only names, quotes, reads or runs does not count: `changed_gates`
+  in `tools/idleq.py` holds the rule, and its docstring gives it in full. It then prints the tests no script holds,
+  which the lead holds the issue to before `--next`: a clear scope; each box shown by a file, a command or a run, never by the dev's judgement or an in-person check; no choice
   left to the dev; no model run only the dev may ask for, a model trial a filed issue asks for among them (Tyler,
   2026-12-14); and no gate file the period was not given. A gate file is a file
   under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
