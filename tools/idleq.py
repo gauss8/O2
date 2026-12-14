@@ -1218,8 +1218,10 @@ def runs_spent(period: dict, now: float) -> int:
     the session log shows starting in one.
 
     Every session's are counted, so a run another session made in the same hour counts too: the count never runs
-    low. A run is logged as it ends, with its seconds, so one still running is not yet counted; one that began in a
-    span and ended after it is. The log's time is to the second, so a span is widened by one second each way.
+    low. A run is counted as it ends, with its seconds, so one still running is not yet counted; one that began in a
+    span and ended after it is. A run whose record its caller holds, as a review holds a reader's until the other
+    has ended, is counted from its stub until the record is written (dispatch.ended()). The log's time is to the
+    second, so a span is widened by one second each way.
     """
     spans = [(start - 1, (end if end is not None else now) + 1) for start, end in period["spans"]]
 
@@ -1227,7 +1229,7 @@ def runs_spent(period: dict, now: float) -> int:
         return any(begun <= high and ended >= low for low, high in spans)
 
     count = 0
-    for entry in dispatch.entries():
+    for entry in dispatch.ended():
         ended = stamp_of(entry.get("at", ""))
         if ended is not None and during(ended - float(entry.get("seconds") or 0), ended):
             count += 1

@@ -970,7 +970,7 @@ no rows: the lead picks the issues.
   agent answers it with no tool call; `--period --unasked` refuses when a message reached the session after the start came
   due. `--period --resume` takes up a stopped period, keeping the time and runs spent.
 - **Limits** hold over the whole period, builds included. Time is the wall clock's while the period runs; a stop holds it.
-  Runs are every model run in the run log and every native subagent start in the session log inside the period's spans.
+  Runs are every model run in the run log and every native subagent start in the session log inside the period's spans. A held run (issue #155: a review's runs, held until the review releases them) counts from its end, by its run stub, before its record reaches the run log: `runs_spent()` counts `dispatch.ended()`.
   A build starts only with at least 15 minutes and 5 runs left; a landing needs 60 seconds and one run.
 - **Land first.** `--pending` judges each worktree whose branch is an issue's and holds a change not yet pushed. A change
   waits only on its push when its branch holds the commit that origin's `main` is at, asked of origin itself; `verify` passed
@@ -1049,8 +1049,13 @@ the gate was not tried.
   source and says under `Unread` that the aid was wrong.
 - **What a worker reads with.** `tools/dispatch.py`'s `READS` table gives, for each CLI, what its worker
   reads with under the flags `_command()` gives it, and the prompt's `Your reads` line states that: Claude
-  Code the Read, Glob and Grep tools and no shell command; Codex shell commands that only read, in a sandbox
-  that refuses a write; Antigravity `read_file`, to open a file by its path, and `run_command` for one command
+  Code the Read, Glob and Grep tools and no shell command; Codex shell commands that only read, under the permission
+  profile `o2-worker` (Tyler, 2026-12-14): the whole disk (`:root`) readable, no write, network off, and these folders
+  refused to a read: `~/.gemini`, Claude Code's config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`), Codex's home
+  (`CODEX_HOME`, else `~/.codex`) and the system's temporary folder. A folder that holds the checkout stays readable,
+  so a clone under the temporary folder reads itself; the runs' own folder `o2-dispatch` and the `claude` folder inside
+  the temporary folder are refused even then. Each run's own folder (its prompt, CLI output and answer file) is made under
+  `<temp>/o2-dispatch/`, or in the temporary folder itself when that cannot be used. Antigravity `read_file`, to open a file by its path, and `run_command` for one command
   alone, typed exactly: `python` and then the lookup, `tools/look.py`, by its whole path in the checkout the
   worker was started from, and then `list [FOLDER]`, `find WORD [FOLDER]` or `name NAME [FOLDER]`, each word
   plain (letters, digits and `_ . / : -`), with no quote, pipe or further text. Every other command, and every
@@ -1068,6 +1073,16 @@ the gate was not tried.
   the reads line and the file list, and then the names list too, all ten cells of each were accepted on the
   first attempt with no declined call. With the names list Antigravity's worker made 122 `read_file` calls over
   five runs, against 188 with the file list alone, in 566 s against 705 s.
+  Measured on Windows on 2026-12-14, with Codex CLI 0.177.4: the built-in read-only sandbox (`codex sandbox -P :read-only`,
+  elevated) read the run log in the git common directory, Antigravity's saved conversations in
+  `~/.gemini/antigravity-cli/conversations` (one `.db` a run, holding the report text) and Claude Code's transcripts in
+  `~/.claude/projects`. Under `o2-worker`, tried with the flags dispatch gives, each refused folder was refused while the
+  repository, git, Python and `tools/look.py` still worked, and a write and the network were refused. Refusing the whole
+  user folder made the sandboxed command never end; a profile of exact readable roots without `:root` is refused by the
+  elevated sandbox; `codex exec` takes an undefined profile name as an error. One read-trial pass of six ChatGPT runs on
+  the changed tools (medium tier, low effort) had every row as expected, but its runs took 63 to 77 s each, against 7 to
+  14 s before; a sandboxed `echo` took 0.8 to 8 s under the profile and 12 to 15 s under the built-in read-only one, so the
+  profile is not shown to be the cause.
 - **The lookup and the read trial** (Tyler, 2026-12-13). `tools/look.py` is a worker's lookup: it lists the files
   under a folder, or of the repository, that git tracks or would track and the working tree holds, so nothing
   `.gitignore` names and nothing under `local/`; and it prints `path:line: text` for each line that holds a
@@ -1176,6 +1191,26 @@ the gate was not tried.
   and reads `not given`. A refused report has no reading, so its `Fault:` lines are read from the whole answer, and the fault is
   printed under the refusal and written to the review log; that holds for a report that does not parse too. The rule
   for a filled slot is under "Skills and agents".
+- **Held runs and apart readings** (Tyler, 2026-12-14, issue #155). Every attempt of a reading is held by `tools/dispatch.py`:
+  its record is not written as its run ends. Once every run of the reading has ended, the held records are all released,
+  in the order their runs ended, from a `finally`, so an interrupt still writes them. So while the reviewers read side by
+  side, the run log holds no answer of that reading. As a held run ends, its stub goes to `o2-held-YYYY-MM.jsonl` in the
+  git common directory: its time, id, kind, vendor, model, status, seconds and tags, never its prompt or answer. `ended()`
+  is the run log plus each stub whose record is not yet in it. A held Gemini run's saved conversation is deleted as the run
+  ends, after its stub is written, by `agy conversations clean --yes ID`, with the id agy's JSON output gives and never with
+  none, limited to 60 s; its working folder `~/.gemini/antigravity-cli/brain/<id>` is deleted too, since the clean leaves it
+  and its transcript holds the answer. The record's `forgotten` field says `yes` or why not. A Codex worker's reads are
+  confined as under "What a worker reads with". When a reviewer reads after another reviewer's answer to that round was
+  written, `tools/review.py` prints a `--` line (`read_before()`), and the reading's review-log record says `apart: false`.
+  "Written" means the reading was saved, or the run log holds a run of that review and round that answered, as a refused or
+  interrupted run does. Every new reading record carries `apart`; older ones have none, and the tally does not read it.
+  It is flagged, not prevented: no hold within one command covers a later command, since git needs those files readable.
+  Stated costs: a held record whose caller is killed outright is lost, and its stub stays counted; a record released late
+  sits in the file after the records of runs that ended later. Shown on 2026-12-14 with stand-in CLIs under the real
+  `dispatch.py` and `review.py`: on `origin/main`'s tools the slow reviewer found the fast one's answer in the run log; on
+  the changed tools it found it in neither the run log nor any dispatch run folder. The tally's output, `--tally` and
+  `--tally ID` for 43 reviews and `dispatch.py --reads ID` for 99 review runs, was the same on both sets of tools, except
+  for one path that only the main checkout's `local/` holds, since `--reads` resolves a path in the checkout it runs from.
 - **What becomes of a finding.** The lead fixes it, or writes why it is dismissed. Tyler sees every
   dismissal in the build report, and his word to commit and push accepts them.
 - **Previews.** While the reviewers read side by side, the lead may read a reviewer's findings before the last
@@ -1186,7 +1221,8 @@ the gate was not tried.
   `-- VENDOR has ended and gives no preview: <why>`. Once the tree outside `docs/` is seen to have moved, no report
   of the run counts and every preview of it is void, printed as `!! ... every preview of it is void`; a tree seen
   to have moved at a preview voids the run even if it is moved back before the last run ends. A preview goes to
-  the command's output alone and to no file. It is provisional: nothing is saved until every run has ended, so no
+  the command's output and to no file the script writes; what the lead's CLI keeps of that output is in a folder a
+  Codex worker is refused ("What a worker reads with"), and the lead keeps it out of the checkout. It is provisional: nothing is saved until every run has ended, so no
   preview can be closed (`--fixed`, `--dismiss`), waived (`--without`) or earn a stamp, and a second command still
   waits on the review's lock. Findings are numbered in the order their reports came in, and a preview's number is
   the one its finding keeps. `python tools/review.py --scratch` makes a scratch clone of the tree that `verify`
@@ -1541,6 +1577,19 @@ From the stack study, and accepted by Tyler:
   been seen on a live Codex worker's events, in the read trial of 2026-12-13: a shell command's target is its first
   120 characters, with `target_cut` set when it is longer; its end reads `ended`, since Codex gives no exit status,
   and `returned` holds `chars`.
+- The hold of review runs (issue #155), where it does not reach. An earlier reading's or an earlier review's answers stay
+  readable: the run log, the review log and `o2-review.json` keep them, and git needs the git directory readable. A
+  reviewer run again on a later command, after another's answer to its round was written, is flagged, not prevented.
+  The lead's CLI may keep `review.py`'s output in files of its own, which a Codex worker is refused; the lead keeps that
+  output out of the checkout, where any reviewer reads a file sent there. A checkout under the temporary folder leaves what
+  another CLI keeps there readable to that clone's Codex worker. An agy run that gave no conversation id (a timeout, a
+  stop, output that is not JSON) keeps its conversation, as does the window between a run's end and its deletion. A
+  `review.py` killed outright loses that reading's held records.
+- The refusals of the other CLIs' workers outside their checkout (issue #155), each probed on one model at low effort on
+  Windows. A Claude Code worker was refused a `Read` of four files outside the checkout: in the git common directory,
+  `~/.claude/projects`, `~/.gemini/antigravity-cli` and the temporary folder. An Antigravity worker had its `read_file`
+  auto-denied outside its workspace, twice, in the git common directory and in `~/.claude/projects`, and each run ended with
+  no answer. Neither got a new flag. Codex's `o2-worker` profile was tried on Windows only.
 - `returned` on a Claude Code tool call other than `Read` and `Grep`, in a live run.
 - A relative path in a live event of any CLI. The adapter takes it from the working folder the event names, or from
   the checkout's root when the event names none (issue #96). That was tried with made-up events in a scratch clone;

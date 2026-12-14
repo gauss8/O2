@@ -32,6 +32,10 @@ The next step is the first of these that applies:
        report, and each vendor has one brief in a review.
     2. A reviewer has not reported. It is run again. A run that failed is tried once more by itself; a
        vendor whose CLI is missing, that ran out of time, or whose report cannot be parsed has not reviewed.
+       Run again after another reviewer's answer to the round was written (its reading saved, or its report
+       refused), it does not read apart from that answer, which it may open: a `--` line says so, and its
+       reading's record in the review log has `apart: false`, which the tally does not read. A reading's
+       record made before `apart` was kept has none.
     3. A finding is neither fixed nor dismissed. Nothing runs: the findings print, numbered.
     4. The tree has changed since a reviewer read it. Each reviewer with a finding marked fixed reads the
        diff since the tree it read, once; one whose findings were all dismissed does not read again. There
@@ -41,9 +45,10 @@ The next step is the first of these that applies:
 While reviewers read side by side, each report is previewed as it comes in: once its run has ended, its
 report parses, and the tree outside docs/ is still the one they read, its findings print under a `-- preview:`
 line while another reviewer still reads, so the lead can reproduce one before the last run ends. A preview
-goes to this command's output alone and to no file: it adds nothing a reviewer could read, though the run
-log beside the review log holds each answer whole once its run ends, as tools/dispatch.py has always written
-it. It is provisional: nothing
+goes to this command's output and to no file this script writes; the lead's own CLI may keep that output in
+its session's files, which a Codex worker is refused (tools/dispatch.py, `_unread()`). Every attempt of a
+reading is held (dispatch.run's `held`): its record, answer and all, reaches the run log only once every run
+of the reading has ended, so a reviewer still reading finds no other's answer there. It is provisional: nothing
 is saved until every run has ended, so no preview can be closed, waive a reviewer or earn a stamp, and a
 second command waits for the run as ever. Findings are numbered in the order their reports came in, and a
 number a preview gives is the one its finding keeps. A run that failed, or whose report does not count, gives
@@ -135,7 +140,8 @@ Where things are kept, none of it committed:
                            fault and the ids of its attempts, each finding and each outcome under the reviewer's
                            vendor, model and brief, each waiver, and the lead's records; each names the review's
                            issue and branch
-    each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round
+    each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round,
+                           written once every run of its reading has ended; its stub, as it ends
 
 The tally, --tally, reads the review log and tools/dispatch.py's run log, starts no model and writes nothing. It
 prints a row for each review in the review log, then one for each reviewer, a vendor and its brief, and model;
@@ -226,6 +232,11 @@ PROVISIONAL = (
     "   in the clone `python tools/review.py --scratch` makes: an edit to this worktree voids every reading."
 )
 VOID = "no report of this run counts, and every preview of it is void"
+# What the review says of a reviewer that reads a round after another's reading of it was saved.
+ALONE = (
+    "That answer is where this reviewer may open it, so the reading is not apart, and its record in the review "
+    "log says `apart: false`. The tally does not read it: weigh a finding both give there yourself."
+)
 # The top-level folder a review leaves out, and so the stamp's key does too.
 UNREVIEWED = "docs"
 # What standing() answers.
@@ -729,6 +740,37 @@ def unread_back(state: dict) -> list[dict]:
     return [found for found in fixed if len(state["reviewers"][found["vendor"]]["readings"]) == found["seen"]]
 
 
+def read_before(state: dict, vendor: str) -> list[str]:
+    """The other reviewers whose answer for the round `vendor` is about to read was written already.
+
+    That is each whose reading of the round was saved, and each with a run of the round in the run log that
+    answered: a report refused as unparsed or read on a tree that moved, and one whose command was interrupted
+    before its reading was kept, were all released there, which a reviewer may open, as it may the review log
+    and the open review. So `vendor` does not read that round apart from them. A reviewer whose round 1 timed
+    out, was refused or failed twice reads it so on a later command, and so does each reviewer of a reading
+    that is read again after a refusal. A run log that cannot be read is said, and the open review alone then
+    decides.
+    """
+    turn = len(state["reviewers"][vendor]["readings"]) + 1
+    try:
+        runs = dispatch.entries()
+    except OSError as error:
+        why = type(error).__name__
+        print(f"-- the run log could not be read ({why}): the open review alone says whether {vendor} reads apart")
+        runs = []
+    answered = {
+        run.get("vendor")
+        for run in runs
+        if (run.get("tags") or {}).get("review") == state["id"]
+        and (run.get("tags") or {}).get("round") == str(turn)
+        and run.get("status") == "ok"
+    }
+    saved = {
+        other for other, them in state["reviewers"].items() if any(made["round"] == turn for made in them["readings"])
+    }
+    return sorted((answered | saved) - {vendor, None})
+
+
 def judged(reviewer: dict, done: dispatch.Run, word: str) -> tuple[tuple[list[dict], str, str] | str, str]:
     """A finished run's report, or why it does not count, and the fault its answer names.
 
@@ -750,7 +792,9 @@ def judged(reviewer: dict, done: dispatch.Run, word: str) -> tuple[tuple[list[di
 def preview(reviewer: dict, vendor: str, done: dispatch.Run, report: tuple, first: int, left: int) -> None:
     """Print a report that counts so far, while `left` reviewers still read: its findings numbered from `first`.
 
-    It goes to this command's output alone, never to a file: it adds nothing a reviewer still reading could open.
+    It goes to this command's output, never to a file this script writes: what the lead's CLI keeps of that output
+    is in a folder a Codex worker is refused (tools/dispatch.py, `_unread()`), and Claude Code's and agy's workers
+    were refused every path outside the checkout when tried (docs/design/harness.md, "The landing gate").
     """
     found, unread, fault = report
     print(f"-- preview: {vendor} {done.model}, the {role(reviewer)}, read it in {done.seconds} s; {left} still read")
@@ -794,15 +838,31 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         aids = "" if within else aids_for(state["id"], vendor, start, key, folder)
         prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part, aids)
 
+    # Each attempt of every reviewer, in the order it ended. Each is held: its record, answer and all, reaches the
+    # run log only once every run of the reading has ended, so no reviewer still reading can open another's there.
+    finished: list[dispatch.Run] = []
+
+    def attempt(vendor: str, reviewer: dict, tags: dict[str, str]) -> dispatch.Run:
+        done = dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout, held=True)
+        finished.append(done)
+        return done
+
     def one(vendor: str) -> list[dispatch.Run]:
         """Every attempt of one reviewer's reading, in order: the last is the one that is judged."""
         reviewer = state["reviewers"][vendor]
         tags = {"review": state["id"], "round": str(len(reviewer["readings"]) + 1), "brief": role(reviewer)}
-        tried = [dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout)]
+        tried = [attempt(vendor, reviewer, tags)]
         if tried[-1].status == "failed":
             # Once more: agy returns no answer at all when one of its tool calls is denied.
-            tried.append(dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout))
+            tried.append(attempt(vendor, reviewer, tags))
         return tried
+
+    alone = {vendor: read_before(state, vendor) for vendor in prompts}
+    for vendor, others in alone.items():
+        if others:
+            turn = len(state["reviewers"][vendor]["readings"]) + 1
+            saved = f"{', '.join(others)}'s answer to it was written before"
+            print(f"-- {vendor} reads round {turn} alone: {saved}. {ALONE}")
 
     # Each run in the order it ended, with its report or why that does not count: what a preview showed, in
     # the order it showed it, is what is kept. Beside it, the id of each attempt, for the reading's record.
@@ -810,28 +870,33 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
     attempts: dict[str, list[str]] = {}
     # How many findings the previews numbered, and how many previews printed: one may have no finding.
     shown, previews, void = 0, 0, False
-    with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
-        running = {pool.submit(one, vendor): vendor for vendor in prompts}
-        for ended in as_completed(running):
-            vendor = running[ended]
-            tried = ended.result()
-            done = tried[-1]
-            attempts[vendor] = [made.dispatch_id for made in tried]
-            report, fault = judged(state["reviewers"][vendor], done, words[vendor])
-            runs[vendor] = done, report, fault
-            left = len(prompts) - len(runs)
-            if not left or void:
-                continue  # the last report is shown with the rest; a void run shows none
-            if isinstance(report, str):
-                print(f"-- {vendor} has ended and gives no preview: {report}", flush=True)
-                continue
-            # The tree is asked again before each preview: a preview of a tree that moved would be void.
-            if key_of(verify.working_tree()) != key:
-                void = True
-                print(f"!! the tree outside {UNREVIEWED}/ changed while the reviewers read: {VOID}", flush=True)
-                continue
-            preview(state["reviewers"][vendor], vendor, done, report, len(state["findings"]) + shown + 1, left)
-            shown, previews = shown + len(report[0]), previews + 1
+    try:
+        with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
+            running = {pool.submit(one, vendor): vendor for vendor in prompts}
+            for ended in as_completed(running):
+                vendor = running[ended]
+                tried = ended.result()
+                done = tried[-1]
+                attempts[vendor] = [made.dispatch_id for made in tried]
+                report, fault = judged(state["reviewers"][vendor], done, words[vendor])
+                runs[vendor] = done, report, fault
+                left = len(prompts) - len(runs)
+                if not left or void:
+                    continue  # the last report is shown with the rest; a void run shows none
+                if isinstance(report, str):
+                    print(f"-- {vendor} has ended and gives no preview: {report}", flush=True)
+                    continue
+                # The tree is asked again before each preview: a preview of a tree that moved would be void.
+                if key_of(verify.working_tree()) != key:
+                    void = True
+                    print(f"!! the tree outside {UNREVIEWED}/ changed while the reviewers read: {VOID}", flush=True)
+                    continue
+                preview(state["reviewers"][vendor], vendor, done, report, len(state["findings"]) + shown + 1, left)
+                shown, previews = shown + len(report[0]), previews + 1
+    finally:
+        # The pool has waited for every run, so none still reads: each held record is written, in the order its
+        # run ended, and so it is when something above raised, an interrupt from the keyboard among them.
+        dispatch.release(finished)
     # A reviewer opens the files around the diff as they stand, so a tree that moved was read by nobody: and one
     # that moved back was not one tree to a reviewer that read while it had moved.
     moved = void or key_of(verify.working_tree()) != key
@@ -843,9 +908,10 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         if moved and not isinstance(report, str):
             report = f"the tree outside {UNREVIEWED}/ changed while it read, so what it read is not one tree"
         facts = {"vendor": vendor, "model": done.model, "brief": role(reviewer), "round": turn, "seconds": done.seconds}
+        apart = not alone[vendor]
         if isinstance(report, str):
             status = ("moved" if moved else "unparsed") if done.status == "ok" else done.status
-            log("reading", state, **facts, status=status, findings=0, fault=fault, runs=attempts[vendor])
+            log("reading", state, **facts, status=status, findings=0, fault=fault, runs=attempts[vendor], apart=apart)
             print(f"!! {vendor} {done.model}, the {role(reviewer)}, has not reviewed: {report}")
             if met(fault):
                 print(f"-- {vendor}, the {role(reviewer)}, met a fault in that run: {fault}\n   {FAULT_NEXT}")
@@ -855,7 +921,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         reviewer["readings"].append({**reading, "seconds": done.seconds, "unread": unread, "fault": fault})
         state["read"] = key
         said = {"findings": len(found), "unread": unread, "fault": fault, "runs": attempts[vendor]}
-        log("reading", state, **facts, status="ok", **said)
+        log("reading", state, **facts, status="ok", **said, apart=apart)
         for entry in found:
             number = len(state["findings"]) + 1
             raised = {"n": number, "vendor": vendor, "model": done.model, "round": turn, "key": key}

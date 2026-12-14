@@ -44,6 +44,8 @@ import review  # noqa: E402
 import reviewed  # noqa: E402
 import verify  # noqa: E402
 
+# dispatch's own run(), kept before any test stands in for it: the class Apart runs it.
+REAL_RUN = dispatch.run
 DEV = "dev"
 AUTHOR = "claude"
 NUMBER = 501
@@ -535,8 +537,8 @@ class Preview(Review):
 
         def slow() -> None:
             seen["out"] = self.lead_reads(review.PROVISIONAL)
-            # The preview adds no file: not the open review, the review log, or one beside the diff. The run log,
-            # which holds each answer once its run ends, is dispatch.run's, and the stand-in writes none.
+            # The preview adds no file: not the open review, the review log, or one beside the diff. The run log is
+            # dispatch.run's, and the stand-in writes none: the class Apart shows it holds no answer while one reads.
             written = [path for path in self.folder.rglob("*") if path.is_file()]
             seen["files"] = [path for path in written if claim_of(first).encode() in path.read_bytes()]
             seen["status"] = self.main("--status")
@@ -688,6 +690,142 @@ class Preview(Review):
         code, out = self.main("--scratch")
         self.assertEqual(code, 1, out)
         self.assertIn("verify has not passed this tree", out)
+
+
+class Apart(Review):
+    """A reviewer still reading finds no other reviewer's answer by its path, and a reading made alone says so.
+
+    Here dispatch.run is dispatch's own, and the CLI alone is stood in for, at `_attempt`: the run folder, the
+    record, its stub and the log are the ones a review writes. The fast reviewer leaves its answer where codex
+    leaves one, in its run's folder; the slow one waits until the fast one's run has ended, then looks for that
+    answer there and in every file under the scratch folder, which holds the repository and the logs.
+    """
+
+    WAIT = 30.0
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(mock.patch.object(dispatch, "run", REAL_RUN))
+        self.enterContext(mock.patch.object(dispatch, "_attempt", side_effect=self.attempt))
+        self.enterContext(mock.patch.object(dispatch, "_version", return_value="stand-in 1.0"))
+        self.enterContext(mock.patch.object(dispatch, "_forget", return_value="no: a stand-in gives no conversation"))
+        self.fast, self.slow = OTHERS
+        self.ended = threading.Event()
+        self.seen: dict[str, object] = {}
+
+    def attempt(self, vendor: str, _model: str, _effort: str, prompt: str, folder: Path, *_: object) -> tuple:
+        path = re.search(r"^The diff: `([^`]+)`", prompt, re.MULTILINE)[1]
+        last = (self.root / path).read_text(encoding="utf-8").splitlines()[-1]
+        word = last.removeprefix(review.ENDING.format(word=""))
+        if vendor == self.fast:
+            answer = found_by(vendor).format(word=word)
+            (folder / "answer.txt").write_text(answer, encoding="utf-8")
+            self.seen["folder"] = folder
+            self.ended.set()
+            return "ok", answer, "", {}, ""
+        self.assertTrue(self.ended.wait(self.WAIT), "the fast reviewer never answered")
+        # Until the fast run's stub is written, its run has not returned: then its record would be in the log.
+        stubs, end = [], time.monotonic() + self.WAIT
+        while not stubs and time.monotonic() < end:
+            stubs = [stub for stub in dispatch.ended() if stub["vendor"] == self.fast]
+            time.sleep(0.01)
+        self.seen["stub"] = stubs
+        claim = claim_of(self.fast).encode()
+        files = [path for path in self.folder.rglob("*") if path.is_file()]
+        self.seen["holding"] = [path for path in files if claim in path.read_bytes()]
+        self.seen["answer file"] = (self.seen["folder"] / "answer.txt").exists()
+        self.seen["logged"] = [entry for entry in dispatch.entries() if entry["vendor"] == self.fast]
+        return "ok", GOOD.format(word=word), "", {}, ""
+
+    def test_the_slow_reviewer_finds_no_answer_of_the_fast_one_and_the_log_holds_both_after(self) -> None:
+        self.change(AFTER)
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(self.seen["stub"]), 1, "the fast run ended and its stub was written")
+        self.assertNotIn(claim_of(self.fast).encode(), json.dumps(self.seen["stub"]).encode())
+        self.assertEqual(self.seen["holding"], [])
+        self.assertFalse(self.seen["answer file"])
+        self.assertEqual(self.seen["logged"], [])
+        # Once the reading has ended, the run log holds each answer whole, the fast one's first, as it ended first.
+        logged = [entry for entry in dispatch.entries() if entry["kind"] == review.KIND]
+        self.assertEqual([entry["vendor"] for entry in logged], [self.fast, self.slow])
+        self.assertIn(claim_of(self.fast), logged[0]["output"])
+        self.assertIn("Findings: none", logged[1]["output"])
+        readings = [entry for entry in self.logged() if entry["kind"] == "reading"]
+        self.assertEqual([entry["runs"] for entry in readings], [[entry["dispatch_id"]] for entry in logged])
+        self.assertEqual([entry["apart"] for entry in readings], [True, True])
+        self.assertNotIn(" alone:", out)
+
+
+class Alone(Review):
+    """A reviewer run on a later command, after another's answer to its round was written, reads that round alone.
+
+    dispatch.run is dispatch's own here, so each answer reaches the run log as a review releases it; the CLI is
+    the scripted stand-in, reached through `_attempt`.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(mock.patch.object(dispatch, "run", REAL_RUN))
+        self.enterContext(mock.patch.object(dispatch, "_attempt", side_effect=self.attempt))
+        self.enterContext(mock.patch.object(dispatch, "_version", return_value="stand-in 1.0"))
+        self.enterContext(mock.patch.object(dispatch, "_forget", return_value="no: a stand-in gives no conversation"))
+
+    def attempt(self, vendor: str, _model: str, _effort: str, prompt: str, *_: object) -> tuple:
+        done = self.runs(vendor, "", prompt)
+        return done.status, done.output, done.error, {}, ""
+
+    def test_an_answer_in_the_run_log_with_no_reading_kept_still_counts_and_a_log_unread_is_said(self) -> None:
+        self.change(AFTER)
+        first, late = OTHERS
+        self.runs.script(first, scripted(GOOD))
+        self.runs.script(late, MALFORMED["a run that never finished"][0])
+        self.assertEqual(self.step()[0], 1)
+        state = review.load()
+        # As a command interrupted after the run was released and before its reading was kept would leave it.
+        state["reviewers"][first]["readings"] = []
+        self.assertEqual(review.read_before(state, late), [first])
+        self.assertEqual(review.read_before(state, first), [])
+        said = io.StringIO()
+        with mock.patch.object(dispatch, "entries", side_effect=PermissionError), contextlib.redirect_stdout(said):
+            self.assertEqual(review.read_before(state, late), [])
+        self.assertIn("the run log could not be read (PermissionError)", said.getvalue())
+
+    def test_a_reviewer_that_timed_out_reads_round_one_alone_and_its_record_says_so(self) -> None:
+        self.change(AFTER)
+        first, late = OTHERS
+        self.runs.script(first, scripted(found_by(first)))
+        self.runs.script(late, MALFORMED["a run that never finished"][0])
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertNotIn(" alone:", out)
+        self.runs.script(late, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"-- {late} reads round 1 alone: {first}'s answer to it was written before. {review.ALONE}", out)
+        readings = [entry for entry in self.logged() if entry["kind"] == "reading"]
+        said = sorted((entry["vendor"], entry["status"], entry["apart"]) for entry in readings)
+        self.assertEqual(said, sorted([(first, "ok", True), (late, "timeout", True), (late, "ok", False)]))
+        # The reviewer that read first is not run again for round 1, and reads no round alone.
+        self.assertEqual(sorted(call["vendor"] for call in self.runs.calls), sorted([first, late, late]))
+
+    def test_a_refused_answer_was_written_too_so_the_next_reader_of_its_round_reads_alone(self) -> None:
+        self.change(AFTER)
+        refused, late = OTHERS
+        self.runs.script(refused, MALFORMED["another word"][0])
+        self.runs.script(late, MALFORMED["a run that never finished"][0])
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertNotIn(" alone:", out)
+        # Both read round 1 again: the late one could open the refused answer, and the refused one had none to open.
+        self.runs.script(refused, scripted(GOOD))
+        self.runs.script(late, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"-- {late} reads round 1 alone: {refused}'s answer to it was written before.", out)
+        self.assertNotIn(f"-- {refused} reads round 1 alone", out)
+        again = [entry for entry in self.logged() if entry["kind"] == "reading" and entry["status"] == "ok"]
+        self.assertEqual({entry["vendor"]: entry["apart"] for entry in again}, {refused: True, late: False})
 
 
 class Stamp(Review):

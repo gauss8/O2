@@ -15,10 +15,12 @@ model did. tools/council.py is its first caller.
 
 The three CLIs, each unmodified and signed in with its own plan:
     claude    claude -p     the prompt on stdin; only the Read, Glob and Grep tools; no MCP servers
-    chatgpt   codex exec    the prompt on stdin; the read-only sandbox; the user's config.toml ignored,
-                            so on Windows the sandbox is named here, or codex refuses every read; and
-                            its hooks given here as flags, with the flag that runs a hook nobody has
-                            reviewed in codex: CODEX_HOOKS has why, and what that flag reaches
+    chatgpt   codex exec    the prompt on stdin; a permission profile that reads, writes nothing and has
+                            no network, and refuses the folders the CLIs keep their own files in and the
+                            temporary folder (`_unread()`); the user's config.toml ignored, so on Windows
+                            the sandbox is named here, or codex refuses every read; and its hooks given
+                            here as flags, with the flag that runs a hook nobody has reviewed in codex:
+                            CODEX_HOOKS has why, and what that flag reaches
     gemini    agy -p        the prompt as an argument, which is what caps a prompt's length; plan mode,
                             because agy's docs say a run with no mode named picks auto, which
                             approves edits; on Windows one allow rule, for this run alone, which
@@ -40,6 +42,17 @@ the CLI reported, the prompt, the output and the error. A status is `ok`, `faile
 CLI is not installed), `refused` or `stopped` (the caller's `stop` said to end the run, and its CLI was killed).
 Each run also has a `dispatch_id` of its own, put in its worker's environment, and tools/gatelog.py writes
 it on that worker's hook and gate records.
+
+A run is logged as it ends, unless its caller holds it (`held`): a run whose answer another worker, still
+running, must not reach, as one reviewer's is from another's while they read side by side. A held run's record
+is made as it ends, with the end's time, and written only when its caller calls `release()`; the record is the
+same, and an agy run's has `forgotten` besides, which says whether the conversation agy saved for it was
+deleted. As the run ends, a stub of it (its time, id, kind, vendor, model, status, seconds and tags, and
+never its prompt or its answer) goes to a file of its own beside the log, `o2-held-YYYY-MM.jsonl`, which a
+worker may read. `ended()` is the log and each stub whose record is not in it yet, so a count of the runs
+spent is never short while one is held, as the idle period's run limit counts them. A held record a killed
+caller never released is lost, its stub left alone in the count; and a record released late sits in the file
+after the records of runs that ended later.
 
 `--reads` lays a run's record beside the hook records that carry its id, and judges nothing. It starts no
 model, reads no vendor's transcript, and never prints a prompt or an answer. One run's view does print
@@ -83,7 +96,7 @@ import time
 import tomllib
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import gatelog
@@ -93,6 +106,23 @@ MODELS = ROOT / "harness" / "models.toml"
 NAME = "o2-runs-{month}.jsonl"
 # The one file the log was before it had a file each month. It is still read, first.
 FIRST = "o2-runs.jsonl"
+# Beside the run log: a stub for each held run, written as it ends, with no prompt and no answer. A stub whose
+# run is not yet in the run log is a run that ended and is still held: `ended()` counts it.
+STUBS = "o2-held-{month}.jsonl"
+# What a stub keeps of its run's record.
+STUB_KEYS = ("at", "dispatch_id", "kind", "vendor", "model", "status", "seconds", "tags")
+# The permission profile a Codex worker runs under, and the folders it refuses: `_unread()` has why.
+PROFILE = "o2-worker"
+# A conversation id as agy gives one. `agy conversations clean` is never run with anything else: with no id it
+# could match every saved conversation.
+CONVERSATION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# How long `agy conversations clean` may take, as `_version()` allows its own call.
+CLEAN_TIMEOUT = 60
+# The folder, in the system's temporary folder, that holds each run's own folder while it runs: its prompt, and
+# the CLI's output and answer as it ends.
+RUNS = "o2-dispatch"
+# Where agy keeps its own files: a conversation's working folder is `brain/<id>` there, which its clean leaves.
+AGY_HOME = (".gemini", "antigravity-cli")
 CLI = {"claude": "claude", "chatgpt": "codex", "gemini": "agy"}
 # Windows caps a command line at 32,767 characters and agy takes its prompt as an argument. The cap holds
 # for every vendor, so the same prompt can always go to all three.
@@ -130,7 +160,8 @@ READS = {
     ),
     "chatgpt": (
         "shell commands that only read, in a sandbox that refuses a write: print a file, list a folder, "
-        "search the repository."
+        "search the repository. The folders the three CLIs keep their own files in, and the system's "
+        "temporary folder, are refused to a read as well."
     ),
     "gemini": (
         "`read_file`: open a file by its path. And `run_command` for one command alone, typed exactly as "
@@ -193,7 +224,10 @@ NEVER_KNOWN = (
 
 @dataclass(frozen=True)
 class Run:
-    """One finished run. `output` is empty unless `status` is ok. `dispatch_id` is the id its record carries."""
+    """One finished run. `output` is empty unless `status` is ok. `dispatch_id` is the id its record carries.
+
+    `record` is the record of a held run, which `release()` writes; a run not held was logged as it ended.
+    """
 
     vendor: str
     model: str
@@ -203,6 +237,7 @@ class Run:
     error: str
     seconds: float
     dispatch_id: str = ""
+    record: dict | None = field(default=None, compare=False, repr=False)
 
 
 @functools.cache
@@ -225,6 +260,17 @@ def entries() -> list[dict]:
     """Every recorded run, oldest first. It only reads: a line that is no JSON object is passed over, said on stderr."""
     folder = gatelog.log_dir()
     return records([folder / FIRST, *sorted(folder.glob(NAME.format(month="*")))])
+
+
+def ended() -> list[dict]:
+    """Every run that has ended: each recorded run, then the stub of each held run whose record is not written yet.
+
+    A stub has no prompt and no answer. This is the count of runs spent, which a held run must not leave short.
+    """
+    logged = entries()
+    written = {entry.get("dispatch_id") for entry in logged}
+    stubs = records(sorted(gatelog.log_dir().glob(STUBS.format(month="*"))))
+    return logged + [stub for stub in stubs if stub.get("dispatch_id") not in written]
 
 
 def records(paths: list[Path]) -> list[dict]:
@@ -265,12 +311,18 @@ def run(
     tags: dict[str, str] | None = None,
     timeout: int = TIMEOUT,
     stop: Callable[[], bool] | None = None,
+    held: bool = False,
 ) -> Run:
     """Run `vendor`'s model `name`, a row of harness/models.toml, on the prompt; record the run and return it.
 
     `effort` is one of EFFORTS, or empty for the vendor's default. `kind` names the caller's task and `tags`
     are the caller's own labels; both go into the record unread. `stop` is asked before the CLI is started
     and every POLL seconds while it runs, and the run ends `stopped` once it answers true.
+    A `held` run is one whose answer another worker still running must not reach. Its record is made as it
+    ends, its time the end's, and is not written: it rides on the Run, and the caller writes it with
+    `release()` once the workers it is held from have ended. A stub of it, with no prompt and no answer, is
+    written at once, so that `ended()` counts it. An agy run's saved conversation is deleted as it ends, and
+    its record's `forgotten` says whether it was.
     Never raises for a run that went wrong: the status says how it ended. What does pass through is an
     interrupt from the keyboard, and the CLI is killed before it does.
     """
@@ -279,12 +331,40 @@ def run(
     effort = effort or table["effort"][vendor]
     dispatch_id = os.urandom(16).hex()
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="o2-dispatch-", ignore_cleanup_errors=True) as folder:
-        status, output, error, usage = _attempt(vendor, model, effort, prompt, Path(folder), timeout, stop, dispatch_id)
+    with tempfile.TemporaryDirectory(prefix="o2-dispatch-", dir=_runs_home(), ignore_cleanup_errors=True) as folder:
+        status, output, error, usage, saved = _attempt(
+            vendor, model, effort, prompt, Path(folder), timeout, stop, dispatch_id
+        )
     output = output.strip() if status == "ok" else ""
     done = Run(vendor, model, effort, status, output, error, _since(started), dispatch_id)
-    _record(done, kind, tags or {}, prompt, usage, dispatch_id)
-    return done
+    entry = _entry(done, kind, tags or {}, prompt, usage)
+    if not held:
+        _append(NAME, entry)
+        return done
+    # The stub first: the run has ended, and a count of the runs spent must not wait on agy's clean.
+    _append(STUBS, {key: entry[key] for key in STUB_KEYS})
+    if vendor == "gemini":
+        entry["forgotten"] = _forget(saved)
+    return Run(vendor, model, effort, status, output, error, done.seconds, dispatch_id, entry)
+
+
+def release(runs: list[Run]) -> None:
+    """Write the record of each held run, in the order given. Never raises, as a run's own record never does."""
+    for done in runs:
+        if done.record is not None:
+            _append(NAME, done.record)
+
+
+def _runs_home() -> Path | None:
+    """The folder each run's own folder is made in: RUNS in the system's temporary folder, or that folder itself
+    when RUNS cannot be made. `_unread()` refuses RUNS to a Codex worker even where it leaves the rest readable."""
+    home = Path(tempfile.gettempdir()) / RUNS
+    try:
+        home.mkdir(exist_ok=True)
+    except OSError:
+        return None
+    # One made by another user, or a file of that name, would refuse the run's folder: the run is never lost to it.
+    return home if home.is_dir() and os.access(home, os.W_OK | os.X_OK) else None
 
 
 def _since(started: float) -> float:
@@ -294,17 +374,18 @@ def _since(started: float) -> float:
 def _attempt(
     vendor: str, model: str, effort: str, prompt: str, folder: Path, timeout: int,
     stop: Callable[[], bool] | None, dispatch_id: str,
-) -> tuple[str, str, str, dict]:
-    """Start the CLI and wait for it. Returns the status, the output, the error and the token counts."""
+) -> tuple[str, str, str, dict, str]:
+    """Start the CLI and wait for it. Returns the status, the output, the error, the token counts, and the id of
+    the conversation agy saved for the run, or nothing when there is none or its output gave none."""
     if os.environ.get(INSIDE):
-        return "refused", "", "a dispatched worker cannot dispatch", {}
+        return "refused", "", "a dispatched worker cannot dispatch", {}, ""
     program = shutil.which(CLI[vendor])
     if program is None:
-        return "missing", "", f"{CLI[vendor]} is not on PATH", {}
+        return "missing", "", f"{CLI[vendor]} is not on PATH", {}, ""
     if len(prompt) > MAX_PROMPT:
-        return "failed", "", f"the prompt is {len(prompt):,} characters; the cap is {MAX_PROMPT:,}", {}
+        return "failed", "", f"the prompt is {len(prompt):,} characters; the cap is {MAX_PROMPT:,}", {}, ""
     if stop is not None and stop():
-        return "stopped", "", "its caller ended the run before its CLI was started", {}
+        return "stopped", "", "its caller ended the run before its CLI was started", {}, ""
     answer = folder / "answer.txt"
     arguments, piped = _command(vendor, model, effort, prompt, answer)
     env = worker_env(vendor, folder, dispatch_id)
@@ -322,19 +403,66 @@ def _attempt(
             _stop(process)
             raise
     if code is None:
-        return "timeout", "", f"no answer in {timeout} s", {}
+        return "timeout", "", f"no answer in {timeout} s", {}, ""
     if code == STOPPED:
-        return "stopped", "", "its caller ended the run", {}
+        return "stopped", "", "its caller ended the run", {}, ""
     stdout = (folder / "out.txt").read_text(encoding="utf-8", errors="replace")
     stderr = (folder / "err.txt").read_text(encoding="utf-8", errors="replace")
+    saved = _conversation(stdout) if vendor == "gemini" else ""
     try:
         output, usage, fault = READERS[vendor](stdout, stderr, answer)
     except (ValueError, OSError) as error:
         output, usage, fault = "", {}, f"its output could not be read ({type(error).__name__})"
     counts = {key: value for key, value in usage.items() if isinstance(value, int)}
     if code != 0 or fault or not output.strip():
-        return "failed", "", f"exit {code}; {fault or 'no answer'}; {stderr.strip()[-600:]}", counts
-    return "ok", output, "", counts
+        return "failed", "", f"exit {code}; {fault or 'no answer'}; {stderr.strip()[-600:]}", counts, saved
+    return "ok", output, "", counts, saved
+
+
+def _conversation(stdout: str) -> str:
+    """The id of the conversation agy's JSON output names, or nothing when it names none or is not JSON."""
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return ""
+    found = data.get("conversation_id") if isinstance(data, dict) else None
+    return found if isinstance(found, str) else ""
+
+
+def _forget(conversation: str) -> str:
+    """Delete the conversation agy saved for a run, by its id alone. `yes`, or why it was not deleted.
+
+    agy saves every run, a headless one too, with no flag to keep it from doing so, and the saved conversation
+    holds the answer. A run that gave no id (it ran out of time, was stopped, or its output was not JSON) leaves
+    its conversation where agy put it.
+    """
+    if not CONVERSATION.fullmatch(conversation):
+        return "no: its output gave no conversation id"
+    program = shutil.which(CLI["gemini"])
+    if program is None:
+        return f"no: {CLI['gemini']} is not on PATH"
+    try:
+        done = subprocess.run(
+            [program, "conversations", "clean", "--yes", conversation],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=CLEAN_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"no: `agy conversations clean` did not finish ({type(error).__name__})"
+    if done.returncode != 0:
+        return f"no: `agy conversations clean` exited {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}"
+    # The clean deletes the conversation and leaves its working folder, whose logs hold the whole transcript, the
+    # answer included (seen 2026-12-14, agy 1.5.30). That folder goes too, by the same id.
+    left = Path.home().joinpath(*AGY_HOME, "brain", conversation)
+    shutil.rmtree(left, ignore_errors=True)
+    if left.exists():
+        return f"no: the conversation was deleted and its folder brain/{conversation} was not"
+    return "yes"
 
 
 def worker_env(vendor: str, folder: Path, dispatch_id: str) -> dict[str, str]:
@@ -388,7 +516,7 @@ def _command(vendor: str, model: str, effort: str, prompt: str, answer: Path) ->
             call = f'{{type = "command", command = "python tools/hook.py chatgpt {event}", {wait}}}'
             quiet += ["-c", f"hooks.{event}=[{{hooks = [{call}]}}]"]
         quiet += ["--dangerously-bypass-hook-trust"]
-        ask = ["exec", "-s", "read-only", "-m", model, "-c", f"model_reasoning_effort={effort}"]
+        ask = ["exec", *_profile(), "-m", model, "-c", f"model_reasoning_effort={effort}"]
         return [*ask, *quiet, "-o", str(answer), "-"], prompt
     # agy has no effort setting of its own for a model: the effort is the end of the model's name.
     ask = ["--model", f"{model}-{effort}", "--output-format", "json", "--mode", "plan"]
@@ -396,6 +524,55 @@ def _command(vendor: str, model: str, effort: str, prompt: str, answer: Path) ->
         # agy's help says of `--settings`: for this session only, never saved.
         ask += ["--settings", json.dumps({"permissions": {"allow": [f"command(regex:{LOOKUP})"]}})]
     return [*ask, f"-p={prompt}"], ""
+
+
+def _unread() -> list[Path]:
+    """The folders a Codex worker's reads are refused: where the three CLIs keep their own files, and the system's
+    temporary folder.
+
+    Codex's read-only sandbox reads the whole disk (its core README: on Windows, legacy read-only means full read;
+    tried with `codex sandbox -P :read-only`, 2026-12-14). Agy keeps each run's conversation, answer and all, under
+    ~/.gemini; Claude Code keeps a session's transcript, what a lead's commands printed included, under its config
+    folder; Codex keeps its sessions under its home; and the temporary folder holds each run's own folder while it
+    runs, Claude Code's saved outputs and review.py's scratch clones. The whole user folder is not refused: under
+    that, the sandboxed command never ended. A folder that holds this checkout is left readable, so a clone made
+    under the temporary folder still reads itself; the runs' own folder, RUNS, and Claude Code's are refused all
+    the same. What another CLI keeps in the temporary folder is then readable to that clone's worker.
+    """
+    home = Path.home()
+    temporary = Path(tempfile.gettempdir())
+    folders = [
+        home / AGY_HOME[0],
+        Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude"),
+        Path(os.environ.get("CODEX_HOME") or home / ".codex"),
+        temporary,
+        temporary / RUNS,
+        # Claude Code's own temporary folder, where it keeps a command's saved output: a lead's previews among it.
+        temporary / "claude",
+    ]
+    kept: list[Path] = []
+    for folder in folders:
+        folder = folder.resolve()
+        if not ROOT.is_relative_to(folder) and not any(folder.is_relative_to(above) for above in kept):
+            kept.append(folder)
+    return kept
+
+
+def _profile() -> list[str]:
+    """Codex's flags for PROFILE: read anything but the folders `_unread()` names, write nothing, no network.
+
+    Given in place of `-s read-only`, whose reads reach every folder. A folder mapped to `none` was refused on the
+    elevated Windows sandbox when tried; a profile of exact readable roots without `:root` is refused there.
+    """
+    refused = "".join(f', {json.dumps(folder.as_posix())} = "none"' for folder in _unread())
+    return [
+        "-c",
+        f'default_permissions="{PROFILE}"',
+        "-c",
+        f'permissions.{PROFILE}.filesystem={{":root" = "read"{refused}}}',
+        "-c",
+        f"permissions.{PROFILE}.network.enabled=false",
+    ]
 
 
 def _read_claude(stdout: str, _stderr: str, _answer: Path) -> tuple[str, dict, str]:
@@ -442,11 +619,11 @@ def _version(vendor: str) -> str:
     return (done.stdout.strip().splitlines() or [""])[0]
 
 
-def _record(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict, dispatch_id: str) -> None:
-    """Append the run to the log. Never raises: a run's result must not depend on whether it was logged."""
-    entry = {
+def _entry(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict) -> dict:
+    """The run's record, made as it ends: its time is the end's, whenever the record is written."""
+    return {
         "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "dispatch_id": dispatch_id,
+        "dispatch_id": done.dispatch_id,
         "kind": kind,
         "vendor": done.vendor,
         "model": done.model,
@@ -460,8 +637,16 @@ def _record(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict
         "output": done.output,
         "error": done.error,
     }
+
+
+def _append(name: str, entry: dict) -> None:
+    """Append one record to the file `name` gives for the month the record's run ended in, NAME or STUBS.
+
+    Never raises: a run's result must not depend on whether it was logged, nor on where the log is.
+    """
     try:
-        with _WRITING, log_path().open("a", encoding="utf-8") as log:
+        path = gatelog.log_dir() / name.format(month=entry["at"][:7])
+        with _WRITING, path.open("a", encoding="utf-8") as log:
             log.write(json.dumps(entry) + "\n")
     except Exception as error:  # noqa: BLE001 - see the docstring
         print(f"dispatch: the run was not recorded ({type(error).__name__}: {error})", file=sys.stderr)

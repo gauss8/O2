@@ -17,6 +17,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -280,6 +281,32 @@ class Wait(unittest.TestCase):
         call = {"kind": "tool", "phase": "end", "session": self.SESSION, "t": self.START}
         prompt = {"kind": "prompt", "session": "another", "agent": "", "t": self.START + 20 * 60}
         self.assertEqual(self.due_at([call, prompt]), self.START + idleq.IDLE_AFTER)
+
+
+class Spent(unittest.TestCase):
+    """The period's run limit counts a run that ended and is held, from its stub, and counts it once released."""
+
+    def test_a_held_run_counts_as_it_ends_and_once_after_its_record_is_written(self) -> None:
+        logs = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, logs, True)
+        start = 1_800_000_000.0
+        period = {"spans": [(start, None)]}
+        at = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(start + 60))
+        stub = {"at": at, "dispatch_id": "held-1", "kind": "review", "vendor": "chatgpt", "seconds": 30.0}
+        before = {**stub, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(start - 3600))}
+        with (
+            mock.patch.object(idleq.gatelog, "log_dir", return_value=logs),
+            mock.patch.object(idleq.gatelog, "entries", lambda *_: []),
+        ):
+            self.assertEqual(idleq.runs_spent(period, start + 120), 0)
+            held = logs / dispatch.STUBS.format(month="2027-01")
+            lines = [json.dumps(stub), json.dumps({**before, "dispatch_id": "earlier"})]
+            held.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.assertEqual(idleq.runs_spent(period, start + 120), 1)
+            # Released: its record is in the run log, with the same id and time, and the run is counted once.
+            record = json.dumps({**stub, "output": "it"}) + "\n"
+            (logs / dispatch.NAME.format(month="2027-01")).write_text(record, encoding="utf-8")
+            self.assertEqual(idleq.runs_spent(period, start + 120), 1)
 
 
 if __name__ == "__main__":
