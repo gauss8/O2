@@ -1021,7 +1021,8 @@ the gate was not tried.
 - **What it returns.** Findings in its brief's fixed block — the file, the line, the claim and how it
   fails — and what it left unread. It reports; it does not pass or fail the change. A report the script
   cannot parse is not a review, and neither is one without the word its diff file ends on, which is what
-  shows that the reviewer read the diff.
+  shows that the reviewer read the diff. The parser's cases and the stamp's rules are kept as tests,
+  `tools/tests/test_review.py` (#122), under "Not checked".
 - **What a reviewer's fault is.** Each reading ends on a `Fault:` line, which the script keeps on the reading, in
   the open review, in the stamp and in the review log, and prints beside `unread:`. A filled one is printed again on
   a `--` line of its own, under `--status` and when the stamp is written, with the words "It is a lead and stops no
@@ -1429,6 +1430,36 @@ From the stack study, and accepted by Tyler:
   cut short while a run was active, and a launch that raises are kept as six tests in
   `tools/tests/test_idleq.py` (#121), which `verify` runs as its `tooltest` step; they drive `tools/idleq.py`
   with stand-ins for the clock, the model runs and `gh`, in a temporary folder.
+- Tried for the review gate (#122): the parser, the stamp's rules and the reviewers' owed readings, kept as ten
+  tests in `tools/tests/test_review.py`, which `verify` runs as its `tooltest` step. They run `tools/review.py`'s
+  `main()` in a throwaway git repository in a temporary folder: an origin with `main`, a branch for an issue, a
+  change in the working tree, and `verify`'s record for that tree. The stand-ins are for `dispatch.run` (a reviewer
+  opens the diff file its prompt names and gives back the diff word on its last line, as a reviewer that read the
+  diff does), for `gh` and for the clock. No model run is spent and no credential is used; the open review, the
+  stamp, the review log and the diffs are kept in the temporary folder. The cases: a report in the bug reviewer's
+  brief's shape earns the stamp, and so do the other shapes the parser allows (bold and bulleted fields, a fence of
+  tildes, an `Unread:` line naming a file). Eighteen malformed reports each earn no stamp and leave their reviewer
+  owed a reading, each refused for its own reason: no report block, a block cut short, words after the block,
+  another word of the diff word's shape, no `Diff end`, the brief's template unfilled, no `Unread:` line, two of
+  them, an empty one, one as the brief has it, neither a finding nor `Findings: none`, a `Findings:` line that
+  says more, `Findings: none` beside a finding, a finding without its line, one without how it fails, a claim left
+  as the brief has it, a claim of no finding, and a run that never finished. A report that counts earns the stamp.
+  A house reviewer whose `Unread:` line names the rulebook earns no stamp. A report on a tree that moved while it
+  was read is kept as no reading, for either reviewer; a tree `verify` has not passed runs no reviewer. A finding
+  holds the stamp until it is dismissed with a reason of three words or more, or marked fixed on a changed tree
+  and read back; a malformed second reading earns no stamp. A stamp record that is not JSON, not an object, lacks
+  its key, time or review, or names no reviewer and no waiver reads as no stamp; a bug reviewer's for a change that
+  is not prose reads as no stamp, and one for another tree as stale. A prose change is stamped by one reviewer and
+  never by none.
+  How the tests were tried: each was tripped in a scratch copy of `tools/` against a broken `tools/review.py`.
+  Five breaks were tried: the diff word's check taken out, a missing `Unread:` line taken as `none`, words after
+  the block allowed, the stamp's no-reviewer-and-no-waiver guard taken out, and the house reviewer's rulebook check
+  taken out. Each made at least one test fail. A sixth break, a check of the diff word's shape alone, was tried
+  after the review and also failed a test. Two consecutive runs gave the same results, and the real stamp, review
+  log, run logs, idle queue files and working tree were byte-for-byte unchanged.
+  Not tried: a machine whose system gitattributes file, or per-user git ignore or attributes file, holds a pattern.
+  The tests set `GIT_ATTR_NOSYSTEM` and point `core.excludesFile` and `core.attributesFile` at empty files for
+  that, but no such file was planted.
 - Tried for the idle queue: `--stop` from a second process, against a stand-in program that sleeps. The batch
   ended 0.8 s after the stop, the program and its child were gone, and the row read `stopped`.
 - Tried for the idle queue: the three CLIs themselves, in six model runs, two issues on each, the first given a
