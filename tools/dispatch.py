@@ -13,27 +13,48 @@ Usage, from the repo root:
 Every run of a vendor's model by a harness tool goes through `run()`, so one log shows what each vendor and
 model did. tools/council.py is its first caller.
 
-The three CLIs, each unmodified and signed in with its own plan:
-    claude    claude -p     the prompt on stdin; only the Read, Glob and Grep tools; no MCP servers
+Every worker may do one set of things, whatever its CLI: read a file, list a folder, search what files hold,
+and run tools/look.py's three verbs (`list`, `find`, `name`), which do the same for a CLI that has no tool of
+its own for one. Each CLI, unmodified and signed in with its own plan, holds that set with its own rules:
+    claude    claude -p     the prompt on stdin. Its Read, Glob and Grep tools, and the Bash tool, are the
+                            only tools it has (`--tools`); allow rules (`--allowedTools`) let through
+                            the lookup's three verbs and no other command; with `--permission-prompts
+                            none` a call no rule allows is refused, the worker is told not to retry, and
+                            the run goes on. Claude Code runs its own short list of commands that only
+                            read, inside the working folder, without a rule; no flag takes that away.
+                            No Read rule is given, since a bare one reads outside the working folder too.
+                            No MCP server
     chatgpt   codex exec    the prompt on stdin; a permission profile that reads, writes nothing and has
                             no network, and refuses the folders the CLIs keep their own files in and the
-                            temporary folder (`_unread()`); the user's config.toml ignored, so on Windows
-                            the sandbox is named here, or codex refuses every read; and its hooks given
-                            here as flags, with the flag that runs a hook nobody has reviewed in codex:
-                            CODEX_HOOKS has why, and what that flag reaches
-    gemini    agy -p        the prompt as an argument, which is what caps a prompt's length; plan mode,
-                            because agy's docs say a run with no mode named picks auto, which
-                            approves edits; on Windows one allow rule, for this run alone, which
-                            lets through the one command LOOKUP matches: this checkout's
-                            tools/look.py, by its whole path
-A worker may read the repo and changes nothing. It is signed out of gh as well: GH_CONFIG_DIR names an empty
-folder for it, and no token variable of gh's reaches it, so a worker that has a shell still cannot write to
-GitHub as the dev; `worker_env()` makes that environment. READS says what each CLI reads with under those
-flags, for a prompt to tell its worker, and tools/readtrial.py tries each line of it on the CLIs themselves.
-agy has no tool that lists a folder or searches, and its plan mode declines every shell command, so its
-worker lists and searches with tools/look.py. harness/models.toml names the models and each vendor's
-default effort; a caller may ask for another of EFFORTS. It also says which model a brief's tier means for a
-vendor: `tier()`.
+                            temporary folder (`_unread()`), where the run's copy is not; the user's config.toml
+                            ignored, so on Windows the sandbox is named here, or codex refuses every
+                            read; and its hooks given here as flags, with the flag that runs a hook
+                            nobody has reviewed in codex: CODEX_HOOKS has why, and what that flag reaches.
+                            Any command that only reads runs, the lookup among them
+    gemini    agy -p        the prompt as an argument, which is what caps a prompt's length; default
+                            mode, which asks before an edit or a command, and in a headless run a call
+                            that asks is refused and the run goes on (not plan mode, which is for
+                            planning, and whose refused call ended a run with no answer; and not no mode,
+                            which a headless run takes as auto, which approves edits). For this run alone,
+                            a deny rule on every file write, and on Windows one allow rule, which lets
+                            through the one command LOOKUP matches: the lookup of the run's copy, by its
+                            whole path
+A worker changes nothing it is not given. Each run starts in a throwaway copy of this checkout's working tree,
+as it stands when the run starts (`_copy()`), and the copy is deleted when the run ends: a write that a CLI's
+rules let through lands in the copy, and `Run.changed`, with the record's `changed`, names each file the run
+added, changed or removed there. That holds a write to a path inside the tree; a write that names a path outside
+it by its whole path is held by the CLI's rules alone. The copy shares this repository's objects and holds
+each file under `local/` that the prompt names, the files a caller writes for its worker. In the prompt as sent,
+this checkout's whole path is the copy's, so the lookup READS names is the copy's; in the answer and the
+error, the copy's whole path is this checkout's again. The record keeps the prompt as its caller gave it. The
+worker's hooks run the copy's tools/hook.py and write to this checkout's logs (gatelog.LOGS), so `--reads` and
+tools/review.py's tally read them as before; a worker's records name no worktree, since the copy is none.
+A worker is signed out of gh as well: GH_CONFIG_DIR names an empty folder for it, and no token variable of gh's
+reaches it, so a worker that has a shell still cannot write to GitHub as the dev; nor do git's variables that
+name a repository, so its git reads the copy. `worker_env()` makes that environment. READS says what each CLI
+reads with under those flags, for a prompt to tell its worker, and tools/readtrial.py tries each line of it on
+the CLIs themselves. harness/models.toml names the models and each vendor's default effort; a caller may ask
+for another of EFFORTS. It also says which model a brief's tier means for a vendor: `tier()`.
 
 The log is JSON lines beside the gate log, in the git common directory (shared by every worktree, never
 committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one. It holds one object per run
@@ -130,18 +151,43 @@ MAX_PROMPT = 30_000
 # One argument of the lookup, as a regular expression: a path or a word with nothing in it that a shell reads
 # as more than text. No space, no quote, no `$`, `;`, `|`, `&`, `<`, `>`, backtick or bracket.
 PLAIN = r"[A-Za-z0-9_./:-]+"
-# The lookup, by its whole path: the rule then names this checkout's script and no other, whatever folder the
-# worker runs the command in.
+# The folder, in the user's home, that holds each run's copy of the tree while it runs. Not in the system's
+# temporary folder, which a Codex worker is refused (`_unread()`): codex reads the AGENTS.md of the folder it runs in
+# before it grants its sandbox a read of that folder, and its sandbox is refused what the temporary folder holds
+# (tried 2026-12-14). Apart from RUNS too, whose run folders hold answers a held run's worker must not reach.
+COPIES = ".o2-copies"
+# A copy older than this many seconds was left by a run that never ended its own (a killed caller, or a folder
+# Windows held open): the next run deletes it.
+STALE = 86_400
+# How long a copy is left after its CLI exits before what changed in it is read and it is deleted, for a hook or
+# another child still running; and how long its deletion is tried again while something holds a file of it.
+SETTLE, LET_GO = 2.0, 10.0
+# The most bytes a file, or the whole of a folder, the prompt names under `local/` may hold to be carried.
+CARRY_MOST = 64 * 1024 * 1024
+# A path under `local/` as a prompt names one, from the repo root: a file or a folder a caller wrote for its
+# worker, which the copy is given.
+CARRIED = re.compile(r"(?<![\w./\\-])local/[\w./-]*[\w-]")
+# The lookup, by its whole path: a rule then names the run's own script and no other, whatever folder the worker
+# runs the command in. READS names this checkout's; in the prompt as sent it is the copy's.
 LOOK = (ROOT / "tools" / "look.py").as_posix()
-# The one shell command agy's worker may run, as the regular expression of agy's allow rule: the lookup with
-# one of its three verbs, each of which only reads. On a Windows shell agy holds a rule against the whole
-# command line, so nothing can be chained to a line this matches or put in place of an argument.
-LOOKUP = rf"python {re.escape(LOOK)} (list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?)"
-# Whether agy's worker is given the rule. On another shell agy's docs say it matches a rule by its leading
-# words, and what may follow them was not tried; and a path that is not plain, one with a space in it, would
-# have to be quoted, which the rule refuses. In either case the rule is not given, and the worker reads as
-# it did.
-WHOLE_LINE = sys.platform == "win32" and re.fullmatch(PLAIN, LOOK) is not None
+
+
+def lookup(look: str) -> str:
+    """The one shell command a worker's rule allows, as a regular expression: the lookup at `look` with one of its
+    three verbs, each of which only reads, and arguments that are plain words."""
+    return rf"python {re.escape(look)} (list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?)"
+
+
+# agy's allow rule, for this checkout's lookup. On a Windows shell agy holds a rule against the whole command
+# line, so nothing can be chained to a line this matches or put in place of an argument.
+LOOKUP = lookup(LOOK)
+# Whether a rule that allows the lookup is given. A copy's path that is not plain, one with a space or a short
+# name's `~` in it, would have to be quoted, which the rule refuses. This checkout's path need not be plain: the
+# prompt as sent names the copy's. agy's rule is given on Windows alone: on another shell agy's docs say it
+# matches a rule by its leading words, and what may follow them was not tried. Without it, the worker reads as
+# READS then says.
+PLAIN_PATHS = re.fullmatch(PLAIN, (Path.home().resolve() / COPIES / "x" / "tools" / "look.py").as_posix()) is not None
+WHOLE_LINE = sys.platform == "win32" and PLAIN_PATHS
 # The hook events a Codex worker reports, each to tools/hook.py by the call .codex/hooks.json makes for a
 # session. They are given to codex as flags because it loads that file for no worker: with the user's
 # config ignored, codex holds the project untrusted and reads none of its .codex/ folder, and the review of
@@ -149,30 +195,37 @@ WHOLE_LINE = sys.platform == "win32" and re.fullmatch(PLAIN, LOOK) is not None
 # `--dangerously-bypass-hook-trust` runs them unreviewed. What that flag reaches in a worker's run is these
 # calls and no other hook: the user's config is not loaded, and the project's stays unread.
 CODEX_HOOKS = ("SessionStart", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "SessionEnd")
+# The lookup's three verbs, as READS gives them to a worker that runs them by a rule.
+LOOK_VERBS = (
+    f"`python {LOOK} list FOLDER` prints the files under a folder of this repository, `python {LOOK} find WORD "
+    f"FOLDER` prints `path:line: text` for each line that holds WORD, and `python {LOOK} name NAME FOLDER` prints "
+    "where a Python file defines NAME, with its signature, and each place one uses it. FOLDER is a path from the "
+    "repository root and optional in all three, and it, WORD and NAME are letters, digits and `_ . / : -` alone."
+)
 # What a worker reads with under the flags `_command()` gives its CLI: a prompt tells its worker, so that it
-# makes no other call. The three differ, and agy's was read off its runs: plan mode declines `run_command`,
-# its one way to list or to search, but for a command an allow rule names; and a run with a declined call
-# returns no answer. A flag that moves in `_command()` moves its line here.
+# makes no other call. One set for all three, each line saying how its CLI does it. A flag that moves in
+# `_command()` moves its line here.
 READS = {
     "claude": (
-        "the Read, Glob and Grep tools: open a file, find files by a pattern, search what files hold. "
+        "the Read, Glob and Grep tools: open a file, find files by a pattern, search what files hold. And the "
+        "Bash tool for one command alone, typed exactly as here, with no quotes, no pipe and nothing before or "
+        f"after it: {LOOK_VERBS} Run no other command. A write, and any command that needs a permission, is "
+        "refused."
+        if PLAIN_PATHS
+        else "the Read, Glob and Grep tools: open a file, find files by a pattern, search what files hold. "
         "No shell command."
     ),
     "chatgpt": (
         "shell commands that only read, in a sandbox that refuses a write: print a file, list a folder, "
-        "search the repository. The folders the three CLIs keep their own files in, and the system's "
-        "temporary folder, are refused to a read as well."
+        f"search the repository. Among them the lookup: {LOOK_VERBS} The folders the three CLIs keep their own "
+        "files in, and the system's temporary folder, are refused to a read as well."
     ),
     "gemini": (
         "`read_file`: open a file by its path. And `run_command` for one command alone, typed exactly as "
-        f"here, with no quotes, no pipe and nothing after it: `python {LOOK} list FOLDER` prints the files "
-        f"under a folder of this repository, `python {LOOK} find WORD FOLDER` prints `path:line: text` "
-        f"for each line that holds WORD, and `python {LOOK} name NAME FOLDER` prints where a Python file "
-        "defines NAME, with its signature, and each place one uses it. FOLDER is a path from the repository "
-        "root and optional in all three, and it, WORD and NAME are letters, digits and `_ . / : -` alone. "
-        "Every other command is declined."
+        f"here, with no quotes, no pipe and nothing before or after it: {LOOK_VERBS} Every other command, and "
+        "every write, is refused."
         if WHOLE_LINE
-        else "`read_file` alone: open a file by its path. `run_command` is declined here, and nothing lists a "
+        else "`read_file` alone: open a file by its path. `run_command` is refused here, and nothing lists a "
         "folder or searches, so take each path from the file list."
     ),
 }
@@ -227,6 +280,7 @@ class Run:
     """One finished run. `output` is empty unless `status` is ok. `dispatch_id` is the id its record carries.
 
     `record` is the record of a held run, which `release()` writes; a run not held was logged as it ended.
+    `changed` names, from the repo root, each file the worker added, changed or removed in its copy of the tree.
     """
 
     vendor: str
@@ -238,6 +292,7 @@ class Run:
     seconds: float
     dispatch_id: str = ""
     record: dict | None = field(default=None, compare=False, repr=False)
+    changed: tuple[str, ...] = ()
 
 
 @functools.cache
@@ -331,12 +386,15 @@ def run(
     effort = effort or table["effort"][vendor]
     dispatch_id = os.urandom(16).hex()
     started = time.monotonic()
+    # What the run's copy showed, which `_attempt` fills in: the files the worker changed there.
+    seen: dict[str, tuple[str, ...]] = {}
     with tempfile.TemporaryDirectory(prefix="o2-dispatch-", dir=_runs_home(), ignore_cleanup_errors=True) as folder:
         status, output, error, usage, saved = _attempt(
-            vendor, model, effort, prompt, Path(folder), timeout, stop, dispatch_id
+            vendor, model, effort, prompt, Path(folder), timeout, stop, dispatch_id, seen
         )
     output = output.strip() if status == "ok" else ""
-    done = Run(vendor, model, effort, status, output, error, _since(started), dispatch_id)
+    changed = seen.get("changed", ())
+    done = Run(vendor, model, effort, status, output, error, _since(started), dispatch_id, changed=changed)
     entry = _entry(done, kind, tags or {}, prompt, usage)
     if not held:
         _append(NAME, entry)
@@ -345,7 +403,7 @@ def run(
     _append(STUBS, {key: entry[key] for key in STUB_KEYS})
     if vendor == "gemini":
         entry["forgotten"] = _forget(saved)
-    return Run(vendor, model, effort, status, output, error, done.seconds, dispatch_id, entry)
+    return Run(vendor, model, effort, status, output, error, done.seconds, dispatch_id, entry, changed)
 
 
 def release(runs: list[Run]) -> None:
@@ -372,36 +430,65 @@ def _since(started: float) -> float:
 
 
 def _attempt(
-    vendor: str, model: str, effort: str, prompt: str, folder: Path, timeout: int,
-    stop: Callable[[], bool] | None, dispatch_id: str,
+    vendor: str,
+    model: str,
+    effort: str,
+    prompt: str,
+    folder: Path,
+    timeout: int,
+    stop: Callable[[], bool] | None,
+    dispatch_id: str,
+    seen: dict | None = None,
 ) -> tuple[str, str, str, dict, str]:
-    """Start the CLI and wait for it. Returns the status, the output, the error, the token counts, and the id of
-    the conversation agy saved for the run, or nothing when there is none or its output gave none."""
+    """Start the CLI in a copy of the tree and wait for it. Returns the status, the output, the error, the token
+    counts, and the id of the conversation agy saved for the run, or nothing when there is none or its output gave
+    none. `seen` is given `changed`: each file the worker changed in its copy, from the repo root."""
     if os.environ.get(INSIDE):
         return "refused", "", "a dispatched worker cannot dispatch", {}, ""
     program = shutil.which(CLI[vendor])
     if program is None:
         return "missing", "", f"{CLI[vendor]} is not on PATH", {}, ""
+    # The prompt its caller sized, and not the one sent: the copy's longer path fits in what the cap leaves of
+    # Windows' 32,767 characters.
     if len(prompt) > MAX_PROMPT:
         return "failed", "", f"the prompt is {len(prompt):,} characters; the cap is {MAX_PROMPT:,}", {}, ""
     if stop is not None and stop():
         return "stopped", "", "its caller ended the run before its CLI was started", {}, ""
-    answer = folder / "answer.txt"
-    arguments, piped = _command(vendor, model, effort, prompt, answer)
-    env = worker_env(vendor, folder, dispatch_id)
-    # Files, not pipes: a killed CLI's children can hold a pipe open and hang the read.
-    (folder / "in.txt").write_text(piped, encoding="utf-8")
-    with (
-        (folder / "in.txt").open("rb") as source,
-        (folder / "out.txt").open("wb") as out,
-        (folder / "err.txt").open("wb") as err,
-    ):
-        process = subprocess.Popen([program, *arguments], cwd=ROOT, env=env, stdin=source, stdout=out, stderr=err)
-        try:
-            code = _wait(process, timeout, stop)
-        except BaseException:
-            _stop(process)
-            raise
+    try:
+        copy = _copy(prompt)
+    except (OSError, subprocess.CalledProcessError) as error:
+        return "failed", "", f"the copy of the tree could not be made ({type(error).__name__}: {error})", {}, ""
+    try:
+        before = _snapshot(copy)
+        answer = folder / "answer.txt"
+        arguments, piped = _command(vendor, model, effort, _rebased(prompt, ROOT, copy), answer, copy)
+        env = worker_env(vendor, folder, dispatch_id)
+        # Files, not pipes: a killed CLI's children can hold a pipe open and hang the read.
+        (folder / "in.txt").write_text(piped, encoding="utf-8")
+        with (
+            (folder / "in.txt").open("rb") as source,
+            (folder / "out.txt").open("wb") as out,
+            (folder / "err.txt").open("wb") as err,
+        ):
+            try:
+                process = subprocess.Popen(
+                    [program, *arguments], cwd=copy, env=env, stdin=source, stdout=out, stderr=err
+                )
+            except OSError as error:
+                # Windows refuses a command line past 32,767 characters, and the copy's path is longer than this
+                # checkout's in what was sent.
+                return "failed", "", f"its CLI could not be started ({type(error).__name__}: {error})", {}, ""
+            try:
+                code = _wait(process, timeout, stop)
+            except BaseException:
+                _stop(process)
+                raise
+        # A hook the CLI started may still be writing: what it leaves is seen, and moved into the logs, after it.
+        time.sleep(SETTLE)
+        if seen is not None:
+            seen["changed"] = _changed(before, _snapshot(copy))
+    finally:
+        _discard(copy)
     if code is None:
         return "timeout", "", f"no answer in {timeout} s", {}, ""
     if code == STOPPED:
@@ -413,10 +500,201 @@ def _attempt(
         output, usage, fault = READERS[vendor](stdout, stderr, answer)
     except (ValueError, OSError) as error:
         output, usage, fault = "", {}, f"its output could not be read ({type(error).__name__})"
+    output, stderr = _rebased(output, copy, ROOT), _rebased(stderr, copy, ROOT)
     counts = {key: value for key, value in usage.items() if isinstance(value, int)}
     if code != 0 or fault or not output.strip():
         return "failed", "", f"exit {code}; {fault or 'no answer'}; {stderr.strip()[-600:]}", counts, saved
     return "ok", output, "", counts, saved
+
+
+def _copies_home() -> Path:
+    """The folder each run's copy is made in, COPIES in the user's home, by its whole path."""
+    home = Path.home().resolve() / COPIES
+    home.mkdir(exist_ok=True)
+    return home
+
+
+def clone_tree(source: Path, tree: str, folder: Path) -> None:
+    """Make `folder`, empty or not there, a clone of the repository at `source` that shares its objects, with the
+    tree `tree` checked out over the commit `source` is on and staged. Raises CalledProcessError when git does.
+
+    Its git commands are run without the caller's variables that name a repository's parts, so an index one
+    names is never `source`'s. tools/review.py's `--scratch` makes its clone here too.
+    """
+    env = {name: value for name, value in os.environ.items() if name not in _git_locals()}
+    for args, where in (
+        (("clone", "-q", "--shared", "--no-checkout", str(source), str(folder)), source),
+        (("read-tree", "-u", "--reset", tree), folder),
+    ):
+        subprocess.run(["git", *args], cwd=where, env=env, capture_output=True, check=True)
+
+
+@functools.cache
+def _git_locals() -> frozenset[str]:
+    """The environment variables git reads as naming a repository's parts: GIT_DIR, GIT_INDEX_FILE and the rest."""
+    done = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
+    return frozenset(done.stdout.split())
+
+
+def _copy(prompt: str) -> Path:
+    """A throwaway copy of this checkout's working tree as it stands, with each path under `local/` the prompt
+    names; made in a folder of its own under COPIES, after copies left behind there are deleted.
+
+    The working tree is what git tracks and would track, so nothing git ignores is in it but what is carried."""
+    import verify  # here: dispatch is loaded by tools/look.py's `name` verb, which needs none of verify
+
+    home = _copies_home()
+    for left in home.iterdir():
+        try:
+            old = time.time() - left.stat().st_mtime > STALE
+        except OSError:
+            continue
+        if old:
+            # Deleted with what its spool holds: the copy may have been another checkout's, whose logs these are not.
+            shutil.rmtree(left, onexc=_writable)
+    # Made by mkdir and not by tempfile.mkdtemp, which on Windows gives a folder an access list of its own that
+    # inherits nothing: Codex's sandbox could then read nothing in it. A name taken is drawn again.
+    while True:
+        copy = (home / os.urandom(8).hex()).resolve()
+        try:
+            copy.mkdir()
+            break
+        except FileExistsError:
+            continue
+    try:
+        clone_tree(ROOT, verify.working_tree(), copy)
+        _carry(prompt, copy)
+    except BaseException:
+        _discard(copy)
+        raise
+    return copy
+
+
+def _carry(prompt: str, copy: Path) -> None:
+    """Copy into `copy` each file or folder under this checkout's `local/` that the prompt names, by a path from the
+    repo root or by its whole path, as `_carried()` allows it. One that is not there is left out: the worker finds
+    it missing, and says so under its fault.
+
+    The prompt holds the issue's text as well as what its caller wrote, and either may name a path under `local/`.
+    A worker in the checkout could read all of `local/`; its copy holds what the prompt names, within those bounds.
+    """
+    local = (ROOT / "local").resolve()
+    text = re.sub(_root_pattern(ROOT) + r"[\\/]+", " ", prompt, flags=_CASE)
+    for named in sorted(set(CARRIED.findall(text))):
+        source = ROOT / named
+        try:
+            if not _carried(source, local):
+                continue
+            target = copy / named
+            if source.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+            else:
+                shutil.copytree(source, target, dirs_exist_ok=True)
+        except OSError:
+            continue
+
+
+def _carried(source: Path, local: Path) -> bool:
+    """Whether a path the prompt names under `local` goes into the copy. A file does, up to CARRY_MOST bytes. A
+    folder does when it is two levels or more below `local`, as a caller's folder for one worker is (`local/names/
+    <tree>`, never all of `local/review`); when it holds no checkout, as a worktree or a clone is; and when the whole
+    of it is no more than CARRY_MOST bytes. Neither does when a link or a junction takes it, or anything in it,
+    outside where it is named: what that points at may lie outside the repository."""
+    if not source.exists() or source.resolve() != source.absolute() or not source.resolve().is_relative_to(local):
+        return False
+    if source.is_file():
+        return source.stat().st_size <= CARRY_MOST
+    if len(source.resolve().relative_to(local).parts) < 2:
+        return False
+    total = 0
+    for path in source.rglob("*"):
+        if path.name == ".git" or path.resolve() != path.absolute():
+            return False
+        total += path.stat().st_size if path.is_file() else 0
+        if total > CARRY_MOST:
+            return False
+    return True
+
+
+# Whether a path is matched by case: Windows' file system is not.
+_CASE = re.IGNORECASE if os.name == "nt" else 0
+
+
+def _root_pattern(root: Path) -> str:
+    """A regular expression for the whole path of `root`, with either slash between its parts."""
+    return r"[\\/]+".join(re.escape(part) for part in root.as_posix().split("/"))
+
+
+def _rebased(text: str, source: Path, to: Path) -> str:
+    """`text` with each whole path that starts at the folder `source` made to start at `to`."""
+    return re.sub(_root_pattern(source) + r"(?![\w.-])", lambda _: to.as_posix(), text, flags=_CASE)
+
+
+def _snapshot(root: Path) -> dict[str, tuple[int, int]]:
+    """Each file under `root`, its git directory aside, by its path from there: its size and its time of change."""
+    found: dict[str, tuple[int, int]] = {}
+    for folder, folders, files in os.walk(root):
+        if Path(folder) == root:
+            folders[:] = [name for name in folders if name != ".git"]
+        for name in files:
+            path = Path(folder, name)
+            try:
+                stat = path.lstat()
+            except OSError:
+                continue
+            found[path.relative_to(root).as_posix()] = (stat.st_size, stat.st_mtime_ns)
+    return found
+
+
+def _changed(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]]) -> tuple[str, ...]:
+    """Each path added, removed or changed between two snapshots. A folder made empty is no file, and is not seen."""
+    moved = {path for path in before.keys() & after.keys() if before[path] != after[path]}
+    return tuple(sorted(set(before) ^ set(after) | moved))
+
+
+def _discard(copy: Path) -> None:
+    """Delete a run's copy: first move any spool its hooks left there into the logs, and again before each try. A
+    copy whose spool could not be moved is left, its records in it.
+
+    It tries again for LET_GO seconds while something holds a file of it, as a running process holds its working
+    folder on Windows. A copy still there after that is left, and a later run deletes it once it is STALE, with what
+    its spool holds: as gatelog's docstring says of a worktree removed before its spool was moved, that is lost.
+    """
+    ends = time.monotonic() + LET_GO
+    while True:
+        if not _unspool(copy):
+            return
+        shutil.rmtree(copy, onexc=_writable)
+        if not copy.exists() or time.monotonic() >= ends:
+            return
+        time.sleep(0.5)
+
+
+def _unspool(copy: Path) -> bool:
+    """Move the spool a copy's hooks left into this checkout's logs. Whether nothing is left to move; never raises.
+
+    A spool the logs refuse, or that is no spool gatelog can read, stays where it is, whole, as gatelog's sweep
+    leaves one."""
+    try:
+        gatelog._sweep([copy])
+    except Exception as error:  # noqa: BLE001 - whatever refused it, the spool is left as it was
+        print(f"dispatch: a worker's spooled hook records were not moved, so its copy {copy} is left with them "
+              f"({type(error).__name__})", file=sys.stderr)  # fmt: skip
+        return False
+    return True
+
+
+def _writable(_function: object, path: str, _error: BaseException) -> None:
+    """For a deletion that failed: a file git made read-only is made writable and deleted; any other is passed over."""
+    try:
+        os.chmod(path, 0o700)
+        if os.path.isdir(path):
+            os.rmdir(path)
+        else:
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 def _conversation(stdout: str) -> str:
@@ -466,17 +744,20 @@ def _forget(conversation: str) -> str:
 
 
 def worker_env(vendor: str, folder: Path, dispatch_id: str) -> dict[str, str]:
-    """The environment a worker's CLI is started in: this one's, less the lead's session and every gh token.
+    """The environment a worker's CLI is started in: this one's, less the lead's session, every gh token and git's
+    variables that name a repository's parts, so that its git reads the copy it runs in and no other.
 
-    `folder` is the run's own, and gh's config folder for the worker is made empty inside it.
+    `folder` is the run's own, and gh's config folder for the worker is made empty inside it. The worker's hooks
+    write to this checkout's logs, and no Python it starts leaves a compiled file in its copy.
     """
-    env = {key: value for key, value in os.environ.items() if key not in (*LEAD_SESSION, *GH_TOKENS)}
+    dropped = {*LEAD_SESSION, *GH_TOKENS, *_git_locals()}
+    env = {key: value for key, value in os.environ.items() if key not in dropped}
     # An empty folder, and not the variable dropped: with none set, gh reads the user's own folder, and whatever
     # account is signed in there.
     signed_out = folder / "gh"
     signed_out.mkdir(exist_ok=True)
-    env |= {INSIDE: "1", "O2_AGENT": vendor, "GH_CONFIG_DIR": str(signed_out)}
-    env[gatelog.DISPATCH_ID] = dispatch_id
+    env |= {INSIDE: "1", "O2_AGENT": vendor, "GH_CONFIG_DIR": str(signed_out), "PYTHONDONTWRITEBYTECODE": "1"}
+    env |= {gatelog.DISPATCH_ID: dispatch_id, gatelog.LOGS: str(gatelog.log_dir())}
     return env
 
 
@@ -497,12 +778,23 @@ def _wait(process: subprocess.Popen, timeout: int, stop: Callable[[], bool] | No
             continue
 
 
-def _command(vendor: str, model: str, effort: str, prompt: str, answer: Path) -> tuple[list[str], str]:
-    """The CLI's arguments for a read-only headless run, and the text for its stdin."""
+def _command(
+    vendor: str, model: str, effort: str, prompt: str, answer: Path, root: Path = ROOT
+) -> tuple[list[str], str]:
+    """The CLI's arguments for a headless run that only reads, in the folder `root`, and the text for its stdin.
+
+    `root` is the run's copy of the tree: a rule that allows the lookup names its tools/look.py.
+    """
+    look = (root / "tools" / "look.py").as_posix()
     if vendor == "claude":
         tools = ["--tools", "Read,Glob,Grep", "--disable-slash-commands", "--strict-mcp-config"]
+        if PLAIN_PATHS and re.fullmatch(PLAIN, look):
+            # A trailing ` *` matches the bare verb too. Claude Code holds a rule to each command of a chain, and a
+            # redirect to where it may write: a write outside the working folder asks, and here nobody can answer.
+            verbs = [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name")]
+            tools = ["--tools", "Read,Glob,Grep,Bash", "--allowedTools", *verbs, *tools[2:]]
         ask = ["-p", "--model", model, "--effort", effort, "--output-format", "json", "--no-session-persistence"]
-        return [*ask, *tools], prompt
+        return [*ask, *tools, "--permission-prompts", "none"], prompt
     if vendor == "chatgpt":
         quiet = ["--ephemeral", "--ignore-user-config", "-c", "approval_policy=never"]
         if sys.platform == "win32":
@@ -518,11 +810,15 @@ def _command(vendor: str, model: str, effort: str, prompt: str, answer: Path) ->
         quiet += ["--dangerously-bypass-hook-trust"]
         ask = ["exec", *_profile(), "-m", model, "-c", f"model_reasoning_effort={effort}"]
         return [*ask, *quiet, "-o", str(answer), "-"], prompt
-    # agy has no effort setting of its own for a model: the effort is the end of the model's name.
-    ask = ["--model", f"{model}-{effort}", "--output-format", "json", "--mode", "plan"]
-    if WHOLE_LINE:
-        # agy's help says of `--settings`: for this session only, never saved.
-        ask += ["--settings", json.dumps({"permissions": {"allow": [f"command(regex:{LOOKUP})"]}})]
+    # agy has no effort setting of its own for a model: the effort is the end of the model's name. Default mode
+    # asks before an edit or a command; in a headless run what asks is refused, and the run goes on.
+    ask = ["--model", f"{model}-{effort}", "--output-format", "json", "--mode", "default"]
+    # agy's docs: a deny rule holds in every mode, and an edit is a `write_file`.
+    rules: dict[str, list[str]] = {"deny": ["write_file(*)"]}
+    if WHOLE_LINE and re.fullmatch(PLAIN, look):
+        rules["allow"] = [f"command(regex:{lookup(look)})"]
+    # agy's help says of `--settings`: for this session only, never saved.
+    ask += ["--settings", json.dumps({"permissions": rules})]
     return [*ask, f"-p={prompt}"], ""
 
 
@@ -535,9 +831,10 @@ def _unread() -> list[Path]:
     ~/.gemini; Claude Code keeps a session's transcript, what a lead's commands printed included, under its config
     folder; Codex keeps its sessions under its home; and the temporary folder holds each run's own folder while it
     runs, Claude Code's saved outputs and review.py's scratch clones. The whole user folder is not refused: under
-    that, the sandboxed command never ended. A folder that holds this checkout is left readable, so a clone made
-    under the temporary folder still reads itself; the runs' own folder, RUNS, and Claude Code's are refused all
-    the same. What another CLI keeps in the temporary folder is then readable to that clone's worker.
+    that, the sandboxed command never ended. The worker's copy of the tree is in neither (COPIES). A folder that
+    holds this checkout is left readable, so a clone made under the temporary folder still reads itself; the runs'
+    own folder, RUNS, and Claude Code's are refused all the same. What another CLI keeps in the temporary folder is
+    then readable to that clone's worker.
     """
     home = Path.home()
     temporary = Path(tempfile.gettempdir())
@@ -636,6 +933,7 @@ def _entry(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict)
         "prompt": prompt,
         "output": done.output,
         "error": done.error,
+        "changed": list(done.changed),
     }
 
 

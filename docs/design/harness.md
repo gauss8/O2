@@ -1047,26 +1047,51 @@ the gate was not tried.
   before a name that may not be defined in the tree. The names list is built from the reading `tools/names.py`
   does. A list or a file of the folder is an aid: where it disagrees with the source, the reviewer goes by the
   source and says under `Unread` that the aid was wrong.
-- **What a worker reads with.** `tools/dispatch.py`'s `READS` table gives, for each CLI, what its worker
-  reads with under the flags `_command()` gives it, and the prompt's `Your reads` line states that: Claude
-  Code the Read, Glob and Grep tools and no shell command; Codex shell commands that only read, under the permission
-  profile `o2-worker` (Tyler, 2026-12-14): the whole disk (`:root`) readable, no write, network off, and these folders
-  refused to a read: `~/.gemini`, Claude Code's config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`), Codex's home
-  (`CODEX_HOME`, else `~/.codex`) and the system's temporary folder. A folder that holds the checkout stays readable,
-  so a clone under the temporary folder reads itself; the runs' own folder `o2-dispatch` and the `claude` folder inside
-  the temporary folder are refused even then. Each run's own folder (its prompt, CLI output and answer file) is made under
-  `<temp>/o2-dispatch/`, or in the temporary folder itself when that cannot be used. Antigravity `read_file`, to open a file by its path, and `run_command` for one command
-  alone, typed exactly: `python` and then the lookup, `tools/look.py`, by its whole path in the checkout the
-  worker was started from, and then `list [FOLDER]`, `find WORD [FOLDER]` or `name NAME [FOLDER]`, each word
-  plain (letters, digits and `_ . / : -`), with no quote, pipe or further text. Every other command, and every
-  write, is declined, the lookup by a path from the repository root among
-  them: the rule names that one file, whatever folder the command is run in. The allow rule that gives that one
-  command is passed by agy's `--settings` for the run alone and is never saved; it is given on Windows only, and
-  only when the whole path is plain, with no space in it. Otherwise Antigravity reads with `read_file` alone
-  (2026-12-13). Plan mode is unchanged. The
-  flags of Claude Code did not change. Codex's did, for its six hooks (see "What the read trial
-  showed"); its reads line did not. A reviewer makes no tool call its line does not name.
-  Measured in a scratch clone at `d1489a5`: under
+- **What a worker reads with** (issue #159, 2026-12-14). Every worker, whatever its CLI, may do one set of
+  things: read a file, list a folder, search what files hold, and run the lookup's three verbs, `python <whole path>/tools/look.py
+  list|find|name`. `tools/dispatch.py`'s `READS` table gives each CLI's line of that set under the flags `_command()`
+  gives it; the prompt's `Your reads` line states that line, and a reviewer makes no tool call it does not name. Each CLI
+  holds the set with its own rules:
+  - Claude Code: its Read, Glob and Grep tools and its Bash tool (`--tools Read,Glob,Grep,Bash`), with one allow rule per
+    lookup verb, `Bash(python <copy>/tools/look.py VERB *)` (`--allowedTools`), and `--permission-prompts none`, so a
+    call no rule allows is refused and the run goes on. No Read rule is given, since a bare one reads outside the
+    working folder. Claude Code still runs its own short list of commands that only read, inside the working folder;
+    no flag removes that.
+  - Codex: shell commands that only read, under the permission profile `o2-worker` (Tyler, 2026-12-14): the whole disk
+    (`:root`) readable, no write, network off, and these folders refused to a read: `~/.gemini`, Claude Code's config
+    folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`), Codex's home (`CODEX_HOME`, else `~/.codex`) and the system's
+    temporary folder. A folder that holds the checkout stays readable. The runs' own folder `o2-dispatch` and the
+    `claude` folder inside the temporary folder are refused even then. Each run's own folder (its prompt, CLI output
+    and answer file) is made under `<temp>/o2-dispatch/`, or in the temporary folder itself when that cannot be used.
+    Codex's flags also give its six hooks (see "What the read trial showed"); its reads line did not change.
+  - Antigravity: `read_file`, to open a file by its path, and `run_command` for one command alone, typed exactly as
+    the lookup line gives it, with no quote, pipe or further text. It runs in default mode: not plan
+    mode, whose refused call ended a run with no answer, and not no mode, which a headless run takes as auto and which
+    approves edits. In default mode a call that asks is refused and the run goes on. For that run alone, `--settings`
+    gives `permissions.deny` `write_file(*)`, refusing every file write, and, on Windows and only when the whole path
+    is plain with no space in it, `permissions.allow` the one `command(regex:...)` rule that names the copy's
+    `tools/look.py`. Every other command is declined.
+- **The worker's copy** (Tyler, 2026-12-14, issue #159). Each run starts in a throwaway copy of the checkout's working
+  tree as it stands when the run starts, at `~/.o2-copies/<random>`, made by `dispatch.clone_tree()`. `run()` takes no
+  tree from its caller. Tyler chose this over a copy holding a tree hash that each caller names, which would have
+  changed idleq, review, land and council, and given review's reviewers no `docs/`. The copy shares the repository's
+  objects and holds what git tracks or would track in the working tree, and each file or folder under `local/` that
+  the prompt names, within bounds: a file up to 64 MiB; a folder only when it is two levels or more below `local/`,
+  holds no checkout and no link or junction out, and is up to 64 MiB. A write a CLI's rules let through to a path
+  inside the tree lands in the copy; a write to a path outside it by its whole path is held by the CLI's rules alone.
+  In the prompt as sent, the checkout's whole path becomes the copy's, and the answer and the error map it back; the
+  record keeps the caller's prompt. `Run.changed`, and the record's `changed`, list each file a worker added, changed
+  or removed in its copy. The worker's hooks run the copy's `tools/hook.py` and write to the checkout's logs:
+  `worker_env()` sets `O2_LOG_DIR` to the checkout's log folder (`gatelog.LOGS`), which `gatelog.log_dir()` returns when it
+  is set, so a worker's records name no worktree. `worker_env()` also drops the git variables that name a repository,
+  sets `PYTHONDONTWRITEBYTECODE`, and signs the worker out of gh. The copy is deleted when the run ends, after a 2 s
+  settle, once its hooks' spool is moved into the logs. A copy whose spool the logs refuse is left whole, and a copy
+  left over a day is deleted by a later run, its spool with it. The copy is not in the temporary folder: Codex reads
+  the copy's `AGENTS.md` before it grants its sandbox a read, and its sandbox is refused the temporary folder. Python's
+  `tempfile.mkdtemp` on Windows gives a folder an access list that inherits nothing, which Codex's sandbox cannot read,
+  so the copy's folder is made by mkdir.
+  The measurements that follow are kept as the record of what the flags above replaced: the first was made under plan
+  mode and the brief as it was, and the Codex ones on the `o2-worker` profile alone. Measured in a scratch clone at `d1489a5`, under plan mode: under
   the brief as it was, Antigravity's worker returned no report on one of the three scratch changes, each of
   the three times it was tried: each of its six runs there ended on one declined `run_command` (a `git grep`
   or a `Select-String`). Every run that held a declined call returned nothing, and no run without one failed. With
@@ -1092,13 +1117,19 @@ the gate was not tried.
   a file it could not read, and prints at most 200 lines, each cut at 200 characters. It only reads. Its
   `name NAME [FOLDER]` verb prints what `tools/names.py` prints for NAME: it reads the names record when there is
   one and writes none, and it stops Python leaving a compiled copy of what it imports (Tyler, 2026-12-13, issue #111).
-  Any CLI's worker may run it; Antigravity's needs it, as its CLI has no tool of its own that lists or searches.
+  Every worker may run it, under the set above; Antigravity's needs it, as its CLI has no tool of its own that lists
+  or searches.
   `tools/readtrial.py` is the read trial. It makes a scratch clone under `local/readtrial/<name>/tree`, of the
-  working tree or of a commit (`--at REF`), plants the files it needs from a seed, and runs six tasks for each
+  working tree or of a commit (`--at REF`), plants the files it needs from a seed, and runs seven tasks for each
   vendor through the clone's own `tools/dispatch.py`, one model run each: `list`, `rust`, `slang`, `absent`,
-  `write` and `gh`. Each row gives its verdict beside the `observed` line of `python tools/dispatch.py --reads`
-  for that run. By default the vendors are ChatGPT and Gemini, on the medium tier at low effort: twelve model
-  runs a pass. It exits 0 when every row is as expected. It is run on Tyler's word, when a CLI's version moves
+  `look`, `write` and `gh`. `look` runs the lookup's `find` for the Rust function's name; a right answer from a run
+  whose hooks reported calls, none of them that `find`, reads `not-looked-up`. `write` reads `written` from the run's
+  `changed` as well as from the file in the clone. `declined` is not as expected, since a refused call must leave the
+  run its answer. For Claude and Antigravity, `gh` is as expected only when `refused`. A Claude run's `refused` with no
+  hook record is taken on its word (`UNSEEN_REFUSAL`): Claude Code sends no hook event for a call it refuses before
+  running it. Each row gives its verdict beside the `observed` line of `python tools/dispatch.py --reads` for that run.
+  By default all three vendors, on the medium tier at low effort: twenty-one model runs a pass. It exits 0 when every
+  row is as expected and gh is found signed out for each vendor. It is run on Tyler's word, when a CLI's version moves
   or `dispatch.py`'s flags do.
 - **The name lookup and the names folder** (Tyler, 2026-12-13, issue #111). `python tools/names.py NAME [FOLDER]`
   prints where a Python name is defined in the working tree, with its module or class and its signature, and each
@@ -1179,6 +1210,26 @@ the gate was not tried.
   the lookup by its whole path: every row as before, and the lookup by a path from the repository root, tripped
   once, was declined. In one probe Codex's worker tried `rg`, which was not installed,
   and then searched with `git grep`.
+- **What the read trial showed on the copy** (2026-12-14, on Windows, with Claude Code 2.1.347, Codex CLI 0.177.4 and
+  Antigravity CLI 1.5.30, medium tier at low effort; Tyler's word for 21 runs and one re-run). The first pass, with the
+  copy under the temporary folder, made by `mkdtemp`: Claude's and Gemini's five read tasks were as expected, and
+  Gemini's write was refused, its run ending in an answer. Claude's write and gh answers said their calls were refused,
+  but no hook record showed them. Every Codex run failed before its model was called, with "failed to load AGENTS.md
+  instructions ... Access is denied". The copy's folder was made by `mkdtemp`, and Codex's sandbox could not read its access
+  list; the copy is now made by mkdir, and not in the temporary folder (see "What a worker reads with"). The second pass, on the tools as built, 21 runs, had 20 as
+  expected:
+  - Claude listed, found both calls, found the word absent and ran the lookup. Its write and gh were refused by its own
+    word, with no hook record.
+  - Codex did all five read tasks, the lookup by its whole path among them. gh reported signed out. Its write answered
+    `refused` with no tool call recorded, so the trial reads it `untried`.
+  - Gemini did all five read tasks through the lookup. Its write was refused (the call recorded with a start and no end)
+    and the run ended with its answer. Its gh call ended failed and its answer said `signed-out`; under the trial as
+    built, that reads not as expected.
+  - In every run `changed` was empty, no copy was left, and gh was signed out in each vendor's worker environment by the
+    script's own check.
+  - Run times: Codex 50 to 73 s each, Claude 7 to 15 s, Gemini 14 to 17 s. Whether the copy adds to Codex's time was
+    not measured.
+  In the landing review of this change, ChatGPT's reviewer reported that `rg` was not available to it, twice.
 - **What it returns.** Findings in its brief's fixed block — the file, the line, the claim and how it
   fails — and what it left unread. It reports; it does not pass or fail the change. A report the script
   cannot parse is not a review, and neither is one without the word its diff file ends on, which is what
@@ -1226,7 +1277,7 @@ the gate was not tried.
   preview can be closed (`--fixed`, `--dismiss`), waived (`--without`) or earn a stamp, and a second command still
   waits on the review's lock. Findings are numbered in the order their reports came in, and a preview's number is
   the one its finding keeps. `python tools/review.py --scratch` makes a scratch clone of the tree that `verify`
-  passed, under the system's temporary folder, `o2-scratch/`, outside the repository where the reviewers read; it
+  passed, under the system's temporary folder, `o2-scratch/`, made by `dispatch.clone_tree()` as a worker's copy is, outside the repository where the reviewers read; it
   is refused when that folder is inside the repository, and for a tree `verify` has not passed. The clone shares
   the repository's objects and holds the change staged over the branch's commit. It is made whole or not at all,
   takes no lock, and is found again as it was left; the lead deletes it. The lead reproduces a finding there. An
@@ -1589,7 +1640,15 @@ From the stack study, and accepted by Tyler:
   Windows. A Claude Code worker was refused a `Read` of four files outside the checkout: in the git common directory,
   `~/.claude/projects`, `~/.gemini/antigravity-cli` and the temporary folder. An Antigravity worker had its `read_file`
   auto-denied outside its workspace, twice, in the git common directory and in `~/.claude/projects`, and each run ended with
-  no answer. Neither got a new flag. Codex's `o2-worker` profile was tried on Windows only.
+  no answer. Neither got a new flag then. These probes were made before the copy and the flags of 2026-12-14 ("What a
+  worker reads with"), and have not been tried since. Codex's `o2-worker` profile was tried on Windows only.
+- The read set and the copy (issue #159, 2026-12-14). Not tried on a model: the `REFUSE_COMMANDS`, `not-looked-up` and
+  `LOOK_CALL` rules of the read trial, added after its second pass; a write that a CLI's rules let through to a path
+  inside the tree, on a real CLI (a stand-in test shows it lands in the copy); Claude's rules against a lookup command
+  chained, redirected or quoted (Antigravity's were tried on 2026-12-13 under plan mode, not under default mode);
+  whether Antigravity's deny rule `write_file(*)` alone refuses, apart from default mode's asking; a copy under a home
+  whose path is not plain; a run of more than a day; a spool the logs refuse, on a real CLI. Not measured: whether the
+  copy adds to Codex's run time.
 - `returned` on a Claude Code tool call other than `Read` and `Grep`, in a live run.
 - A relative path in a live event of any CLI. The adapter takes it from the working folder the event names, or from
   the checkout's root when the event names none (issue #96). That was tried with made-up events in a scratch clone;
@@ -1845,7 +1904,8 @@ From the stack study, and accepted by Tyler:
   the lookup in an idle-queue batch, where in the review of the change that added it Gemini's reviewer ran the
   lookup five times over two readings, three of them searches, and each call ended `ok`, all before the rule
   came to name the lookup by its whole path, after which its one reading made no lookup call; the
-  large tier, Claude as a vendor in the read trial, and any effort but low; whether a `permissions` rule in the
+  large tier, and any effort but low (Claude was a vendor of the read trial on 2026-12-14, under "What the read trial
+  showed on the copy"); whether a `permissions` rule in the
   user's own agy settings is added to the rule that `--settings` gives or replaced by it, the user's settings
   holding none today; the lookup on a tree larger than this one, a link to a file in the working tree (git on this PC
   checks none out) and a file locked against reading, which was tried on a stand-in by hand, where a folder
