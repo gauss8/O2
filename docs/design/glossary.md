@@ -42,6 +42,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **native subagent** — what a CLI starts by its own means, and not through `tools/dispatch.py`. It is a
   worker, except the lead in Claude Code, which is a native subagent and no worker.
 - **model run** — one call of a vendor's CLI through `tools/dispatch.py`, recorded in the run log.
+- **held run** — a model run whose record `tools/dispatch.py` does not write as the run ends: its caller writes it
+  later with `release`, into the run log of the month the run ended in. Until then only its run stub is kept.
+- **run stub** — the line a held run leaves in `o2-held-YYYY-MM.jsonl` in the git common directory as it ends: its time,
+  id, kind, vendor, model, status, seconds and tags, and never its prompt or answer.
 - **token count** — a whole number of tokens that a CLI reported for one model run, kept under the CLI's own name
   for it. A count a CLI did not give is unknown, never zero.
 - **cache read** — tokens a model run read from a vendor's prompt cache, counted apart from the tokens it did not
