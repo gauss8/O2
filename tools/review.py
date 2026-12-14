@@ -1331,8 +1331,9 @@ def scratch() -> int:
     """Make a scratch clone of the tree a review reads, or find the one made before, and print where it is.
 
     The tree is the one verify passed, the only one a review reads. The clone shares this repository's objects
-    and checks the tree out over the branch's commit, with the change staged: an edit there leaves this
-    worktree, and so the tree under review, as it was. It takes no lock, so it runs while the reviewers read.
+    and checks the tree out over the branch's commit, with the change staged, as tools/dispatch.py makes a
+    worker's copy: an edit there leaves this worktree, and so the tree under review, as it was. It takes no lock,
+    so it runs while the reviewers read.
     """
     record, tree = verify.recorded(), verify.working_tree()
     if record is None or record[0] != tree:
@@ -1354,14 +1355,8 @@ def scratch() -> int:
     home.mkdir(parents=True, exist_ok=True)
     making = Path(tempfile.mkdtemp(prefix=f"{named}.making-", dir=home))
     try:
-        # Without the caller's variables that name a repository's parts: an index one names is this worktree's.
-        local = set(git("rev-parse", "--local-env-vars").split())
-        env = {name: value for name, value in os.environ.items() if name not in local}
-        for args, where in (
-            (("clone", "-q", "--shared", "--no-checkout", str(ROOT), str(making)), ROOT),
-            (("read-tree", "-u", "--reset", tree), making),
-        ):
-            subprocess.run(["git", *args], cwd=where, env=env, capture_output=True, check=True)
+        # As a worker's copy is made: tools/dispatch.py owns how.
+        dispatch.clone_tree(ROOT, tree, making)
         try:
             making.rename(folder)
         except OSError:
@@ -1714,8 +1709,10 @@ def tally(wanted: str) -> int:
     )
     strays = sorted(set(tagged) - set(reviews))
     if strays:
-        print(f"{sum(len(tagged[name]) for name in strays)} run(s) are tagged with a review the review log does not "
-              f"hold ({', '.join(strays)}): in no column.")
+        print(
+            f"{sum(len(tagged[name]) for name in strays)} run(s) are tagged with a review the review log does not "
+            f"hold ({', '.join(strays)}): in no column."
+        )
     if other:
         kinds = ", ".join(f"{kind} {count}" for kind, count in sorted(other.items()))
         print(f"{sum(other.values())} run(s) of the run log are not review work, and are in no column: {kinds}.")
@@ -1758,8 +1755,11 @@ def reviewers(rows: list[dict]) -> None:
                     unknown.setdefault(key, set()).add("confirmed")
     head = ("vendor", "brief", "model", "readings", "findings", "defects", "fixed", "dismissed", "confirmed")
     print("{:8} {:14} {:20} {:>8} {:>8} {:>7} {:>5} {:>9} {:>9}".format(*head), end="")
-    print(" {:>10} {:>6} {:>6} {:>8} {:>6} {:>8}".format("unresolved", "unique", "shared", "attempts", "failed",
-                                                     "worker s"))
+    print(
+        " {:>10} {:>6} {:>6} {:>8} {:>6} {:>8}".format(
+            "unresolved", "unique", "shared", "attempts", "failed", "worker s"
+        )
+    )
     for key in sorted(totals):
         held, doubt = totals[key], unknown.get(key, set())
         vendor, brief, model = key

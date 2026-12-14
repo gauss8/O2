@@ -14,9 +14,11 @@ import dataclasses
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -218,12 +220,265 @@ class Profile(unittest.TestCase):
                     self.assertIn(folder / "tmp" / dispatch.RUNS, refused)
                     self.assertIn(folder / "tmp" / "claude", refused)
 
+    def test_a_copy_is_made_in_no_folder_the_profile_refuses(self) -> None:
+        # codex reads the AGENTS.md of the folder it runs in before it grants its sandbox a read of that folder.
+        home = Path.home().resolve() / dispatch.COPIES
+        self.assertFalse([folder for folder in dispatch._unread() if home.is_relative_to(folder)])
+
     def test_a_run_folder_is_made_in_the_refused_runs_folder_when_it_can_be(self) -> None:
         self.assertEqual(dispatch._runs_home(), Path(tempfile.gettempdir()) / dispatch.RUNS)
         with tempfile.TemporaryDirectory() as temporary:
             (Path(temporary) / dispatch.RUNS).write_text("a file, not a folder", encoding="utf-8")
             with mock.patch.object(dispatch.tempfile, "gettempdir", return_value=temporary):
                 self.assertIsNone(dispatch._runs_home())
+
+
+class Flags(unittest.TestCase):
+    """Each CLI is given the one set of reads: the lookup of the run's copy allowed, and nothing that writes."""
+
+    COPY = Path.home().resolve() / dispatch.COPIES / "run1"
+
+    def command(self, vendor: str) -> list[str]:
+        return dispatch._command(vendor, "model", "low", "a prompt", Path("answer.txt"), self.COPY)[0]
+
+    def test_claude_has_bash_for_the_copys_lookup_alone_and_no_read_rule(self) -> None:
+        arguments = self.command("claude")
+        self.assertEqual(arguments[arguments.index("--permission-prompts") + 1], "none")
+        if not dispatch.PLAIN_PATHS:
+            self.assertEqual(arguments[arguments.index("--tools") + 1], "Read,Glob,Grep")
+            return
+        self.assertEqual(arguments[arguments.index("--tools") + 1], "Read,Glob,Grep,Bash")
+        start = arguments.index("--allowedTools") + 1
+        look = (self.COPY / "tools" / "look.py").as_posix()
+        self.assertEqual(
+            arguments[start : start + 3], [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name")]
+        )
+        self.assertFalse([word for word in arguments if word.startswith("Read(") or word == "Read"])
+        self.assertNotIn("--dangerously-skip-permissions", arguments)
+
+    def test_agy_runs_in_default_mode_with_writes_denied_and_the_copys_lookup_allowed(self) -> None:
+        arguments = self.command("gemini")
+        self.assertEqual(arguments[arguments.index("--mode") + 1], "default")
+        self.assertNotIn("plan", arguments)
+        rules = json.loads(arguments[arguments.index("--settings") + 1])["permissions"]
+        self.assertEqual(rules["deny"], ["write_file(*)"])
+        if dispatch.WHOLE_LINE:
+            (allowed,) = rules["allow"]
+            pattern = allowed.removeprefix("command(regex:").removesuffix(")")
+            look = (self.COPY / "tools" / "look.py").as_posix()
+            self.assertIsNotNone(re.fullmatch(pattern, f"python {look} find word crates"))
+            # This checkout's lookup is not the run's: the rule names the copy's alone.
+            self.assertIsNone(re.fullmatch(pattern, f"python {dispatch.LOOK} find word"))
+        else:
+            self.assertNotIn("allow", rules)
+
+    def test_codex_keeps_its_read_profile(self) -> None:
+        arguments = self.command("chatgpt")
+        self.assertEqual(arguments[1 : 1 + len(dispatch._profile())], dispatch._profile())
+
+
+# A stand-in CLI, run as `python -c`: it writes a file in its working folder, spools a hook record there as a
+# sandboxed hook would, starts a child that spools another after the CLI has exited, and answers with its prompt,
+# its working folder, the carried file and its log folder, as `claude -p` answers in JSON.
+STAND_IN = """
+import json, os, subprocess, sys, time
+prompt = sys.stdin.read()
+open("made.txt", "w").write("written by the worker")
+os.makedirs("local", exist_ok=True)
+def spooled(i):
+    at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    return json.dumps({"at": at, "kind": "tool", "i": i, "dispatch_id": os.environ["O2_DISPATCH_ID"]}) + "\\n"
+open("local/o2-gate-spool.jsonl", "a").write(spooled(0))
+late = "import time; time.sleep(0.5); open('local/o2-gate-spool.jsonl', 'a').write(%r)" % spooled(1)
+subprocess.Popen([sys.executable, "-c", late])
+here = os.getcwd()
+said = {"prompt": prompt, "cwd": here, "home": os.path.basename(os.path.dirname(here))}
+said |= {"carried": open("local/given.txt").read(), "logs": os.environ["O2_LOG_DIR"]}
+said |= {"bytecode": os.environ.get("PYTHONDONTWRITEBYTECODE"), "git": os.environ.get("GIT_DIR")}
+print(json.dumps({"result": json.dumps(said), "is_error": False, "usage": {}}))
+"""
+
+
+class Copy(unittest.TestCase):
+    """A worker runs in a throwaway copy of the tree: what it writes there leaves the checkout as it was, its hooks'
+    records reach the checkout's logs, and the copy is gone when the run ends. The CLI is a stand-in."""
+
+    def setUp(self) -> None:
+        held = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_")}
+        held[dispatch.INSIDE] = os.environ.pop(dispatch.INSIDE, None)
+        self.addCleanup(lambda: os.environ.update({key: value for key, value in held.items() if value is not None}))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        self.root, self.logs, self.temporary = folder / "repo", folder / "logs", folder / "tmp"
+        for made in (self.root / "local", self.logs, self.temporary):
+            made.mkdir(parents=True)
+        for path, text in {".gitignore": "local/\n", "a.txt": "tracked\n", "local/given.txt": "carried\n"}.items():
+            (self.root / path).write_text(text, encoding="utf-8")
+        for args in (
+            ("init", "-q"),
+            ("add", "--all"),
+            ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"),
+        ):
+            subprocess.run(["git", *args], cwd=self.root, capture_output=True, check=True)
+        (self.root / "b.txt").write_text("not committed, and part of the working tree\n", encoding="utf-8")
+        self.before = sorted(
+            path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if ".git" not in path.parts
+        )
+        import verify
+
+        self.enterContext(mock.patch.object(verify, "ROOT", self.root))
+        self.enterContext(mock.patch.object(dispatch, "ROOT", self.root))
+        self.enterContext(mock.patch.object(gatelog, "log_dir", return_value=self.logs))
+        # The user's home, where the copies are made, is the test's own.
+        self.enterContext(mock.patch.object(dispatch.Path, "home", return_value=self.temporary))
+        self.enterContext(mock.patch.object(dispatch, "_version", return_value="stand-in 1.0"))
+        self.enterContext(mock.patch.object(dispatch, "SETTLE", 1.5))
+        self.enterContext(mock.patch.object(dispatch.shutil, "which", return_value=sys.executable))
+        # The prompt on stdin, as `claude -p` takes it.
+        command = mock.Mock(side_effect=lambda _vendor, _model, _effort, prompt, *_: (["-c", STAND_IN], prompt))
+        self.enterContext(mock.patch.object(dispatch, "_command", command))
+        self.sent: list[str] = []
+        real = dispatch._rebased
+
+        def rebased(text: str, source: Path, to: Path) -> str:
+            made = real(text, source, to)
+            if source == self.root:
+                self.sent.append(made)
+            return made
+
+        self.enterContext(mock.patch.object(dispatch, "_rebased", side_effect=rebased))
+
+    def test_a_write_lands_in_the_copy_and_the_checkout_is_unchanged(self) -> None:
+        prompt = f"Read `local/given.txt`, and {self.root.as_posix()}/tools/look.py is the lookup."
+        os.environ["GIT_DIR"] = str(self.root / ".git")
+        self.addCleanup(os.environ.pop, "GIT_DIR", None)
+        done = dispatch.run("claude", next(iter(dispatch.models()["claude"])), prompt, kind="trial")
+        self.assertEqual(done.status, "ok", done.error)
+        said = json.loads(done.output)
+        # The checkout holds what it held; the write is named, and the copy is gone.
+        after = sorted(
+            path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if ".git" not in path.parts
+        )
+        self.assertEqual(after, self.before)
+        self.assertEqual(done.changed, ("local/o2-gate-spool.jsonl", "made.txt"))
+        (record,) = dispatch.entries()
+        self.assertEqual(record["changed"], list(done.changed))
+        self.assertEqual(list((self.temporary / dispatch.COPIES).iterdir()), [])
+        # The worker ran in a copy, with the carried file, the checkout's logs named and git's variables dropped. Its
+        # working folder, a whole path of the copy, comes back as the checkout's.
+        self.assertEqual(said["home"], dispatch.COPIES)
+        self.assertEqual(Path(said["cwd"]), self.root)
+        self.assertEqual(said["carried"], "carried\n")
+        self.assertEqual(said["logs"], str(self.logs))
+        self.assertEqual(said["bytecode"], "1")
+        self.assertIsNone(said["git"])
+        # The prompt as sent named the copy's lookup; the record keeps the caller's, and the answer names the checkout.
+        copies = (self.temporary / dispatch.COPIES).as_posix()
+        self.assertRegex(self.sent[0], re.escape(copies) + r"/\w+/tools/look\.py")
+        self.assertNotIn(self.root.as_posix(), self.sent[0])
+        self.assertEqual(record["prompt"], prompt)
+        self.assertIn(f"{self.root.as_posix()}/tools/look.py", said["prompt"])
+        # Both spooled records reached the checkout's session log, the late one too.
+        spooled = dispatch.records(sorted(self.logs.glob(gatelog.SESSIONS.format(month="*"))))
+        self.assertEqual(sorted(entry["i"] for entry in spooled), [0, 1])
+        self.assertEqual({entry["dispatch_id"] for entry in spooled}, {done.dispatch_id})
+
+    def test_a_copy_that_cannot_be_made_fails_the_run_and_a_worker_is_refused_before_one_is_tried(self) -> None:
+        name = next(iter(dispatch.models()["claude"]))
+        with mock.patch.object(dispatch, "clone_tree", side_effect=subprocess.CalledProcessError(128, "git")):
+            done = dispatch.run("claude", name, "a prompt", kind="trial")
+        self.assertEqual(done.status, "failed")
+        self.assertIn("the copy of the tree could not be made", done.error)
+        self.assertEqual(list((self.temporary / dispatch.COPIES).iterdir()), [])
+        with mock.patch.dict(os.environ, {dispatch.INSIDE: "1"}), mock.patch.object(dispatch, "_copy") as copied:
+            self.assertEqual(dispatch.run("claude", name, "a prompt", kind="trial").status, "refused")
+        copied.assert_not_called()
+
+    def test_a_copy_left_behind_a_day_ago_is_deleted_and_a_younger_one_is_not(self) -> None:
+        home = self.temporary / dispatch.COPIES
+        old, young = home / "old", home / "young"
+        for left in (old, young):
+            (left / "local").mkdir(parents=True)
+        (old / "local" / "o2-gate-spool.jsonl").write_text(
+            json.dumps({"at": "2026-01-01T00:00:00+0000", "kind": "tool"}) + "\n"
+        )
+        os.utime(old, (time.time() - dispatch.STALE - 60,) * 2)
+        dispatch._discard(dispatch._copy("no path"))
+        self.assertEqual(sorted(path.name for path in home.iterdir()), ["young"])
+        # What it left in its spool went with it: the copy may have been another checkout's, whose logs these are not.
+        self.assertFalse((self.logs / gatelog.SESSIONS.format(month="2026-01")).exists())
+
+    def test_a_spool_the_logs_refuse_or_cannot_read_stays_whole_in_its_copy(self) -> None:
+        copy = self.temporary / dispatch.COPIES / "c1"
+        (copy / "local").mkdir(parents=True)
+        spool = copy / gatelog.SPOOL
+        for held in (b'{"at": "2026-01-01T00:00:00+0000", "kind": "tool", "i": 7}\n', b'{"at": "2026-01\xe2\x82', b"{"):
+            with self.subTest(held=held):
+                spool.write_bytes(held)
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    if held.startswith(b'{"at"') and held.endswith(b"\n"):
+                        with mock.patch.object(gatelog, "_sweep", side_effect=OSError("the log is held")):
+                            dispatch._discard(copy)
+                    else:
+                        dispatch._discard(copy)  # not UTF-8, or no JSON: gatelog's sweep cannot read it
+                self.assertEqual(spool.read_bytes(), held)
+                self.assertIn("is left with them", said.getvalue())
+                self.assertFalse((self.root / gatelog.SPOOL).exists())
+        spool.unlink()
+        dispatch._discard(copy)
+        self.assertFalse(copy.exists())
+
+
+class Paths(unittest.TestCase):
+    """A path into the checkout is the copy's in what is sent, and the checkout's in what comes back."""
+
+    def test_either_slash_and_on_windows_either_case_and_no_longer_name(self) -> None:
+        root, copy = Path("C:/IDEAS/UNI/local/wt/159"), Path("C:/Temp/o2-copies/x1")
+        sent = dispatch._rebased(
+            r"run C:/IDEAS/UNI/local/wt/159/tools/look.py and c:\ideas\uni\local\wt\159\a", root, copy
+        )
+        if os.name == "nt":
+            self.assertEqual(sent, "run C:/Temp/o2-copies/x1/tools/look.py and C:/Temp/o2-copies/x1\\a")
+        self.assertEqual(dispatch._rebased("C:/IDEAS/UNI/local/wt/1590/a", root, copy), "C:/IDEAS/UNI/local/wt/1590/a")
+
+    def test_a_carried_path_is_under_local_by_either_form_and_never_through_a_link_or_out(self) -> None:
+        with tempfile.TemporaryDirectory() as made:
+            root, copy = Path(made).resolve() / "repo", Path(made).resolve() / "copy"
+            (root / "local" / "names" / "t1").mkdir(parents=True)
+            (root / "local" / "names" / "t1" / "step.txt").write_text("rows", encoding="utf-8")
+            (root / "local" / "review").mkdir()
+            (root / "local" / "review" / "r-earlier.txt").write_text("findings", encoding="utf-8")
+            (root / "secret.txt").write_text("no", encoding="utf-8")
+            copy.mkdir()
+            prompt = (
+                f"The names folder: `local/names/t1`, and `{root.as_posix()}/local/review/r-earlier.txt`: read that "
+                "file too. Not `local/../secret.txt`, not `local/absent.txt`, not `other/local/x.txt`."
+            )
+            # A folder right under local/ is no one worker's, and one that holds a checkout is not carried either.
+            (root / "local" / "wt" / "12").mkdir(parents=True)
+            (root / "local" / "wt" / "12" / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+            (root / "local" / "review" / "other-review.diff").write_text("another review", encoding="utf-8")
+            prompt += " Nor `local/review`, nor `local/wt/12`."
+            with mock.patch.object(dispatch, "ROOT", root):
+                dispatch._carry(prompt, copy)
+            found = sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*") if path.is_file())
+            self.assertEqual(found, ["local/names/t1/step.txt", "local/review/r-earlier.txt"])
+
+    @unittest.skipUnless(os.name == "nt", "a junction is Windows' own")
+    def test_a_folder_that_holds_a_junction_out_is_not_carried(self) -> None:
+        import _winapi
+
+        with tempfile.TemporaryDirectory() as made:
+            root, copy = Path(made).resolve() / "repo", Path(made).resolve() / "copy"
+            outside = Path(made).resolve() / "outside"
+            outside.mkdir()
+            (outside / "private.txt").write_text("not the repository's", encoding="utf-8")
+            (root / "local" / "names" / "t2").mkdir(parents=True)
+            _winapi.CreateJunction(str(outside), str(root / "local" / "names" / "t2" / "out"))
+            self.assertFalse((root / "local" / "names" / "t2" / "out").is_symlink())
+            copy.mkdir()
+            with mock.patch.object(dispatch, "ROOT", root):
+                dispatch._carry("The names folder: `local/names/t2`.", copy)
+            self.assertEqual(list(copy.rglob("*")), [])
 
 
 if __name__ == "__main__":

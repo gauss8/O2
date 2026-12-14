@@ -37,7 +37,9 @@ the worktrees a record names. A tool call counts as failed when its end says so,
 no end.
 A worker's records carry `dispatch_id` when tools/dispatch.py supplied one: the id of its model run in the
 run log, which holds even when two workers run at once. A gate's `run` and a CLI's `session` still identify
-their own records.
+their own records. A worker runs in a throwaway copy of the checkout, and its hooks write to the logs of the
+checkout its run is for, which dispatch.py names in O2_LOG_DIR (`LOGS`); a spool the copy holds is moved in
+before the copy is deleted.
 
 Each append is one write that the system puts at the end of the file, so records that several processes
 append at once each land whole on a line of their own. A line that is no record, as one cut short before
@@ -77,6 +79,9 @@ SOURCE = "O2_SOURCE"
 PARENT = "O2_RUN"
 # Set by tools/dispatch.py in a worker's environment: the id of its model run, which its records carry.
 DISPATCH_ID = "O2_DISPATCH_ID"
+# Set by tools/dispatch.py in a worker's environment: the log folder of the checkout the run is for. The worker
+# runs in a throwaway copy of that checkout, whose own git directory is deleted with it.
+LOGS = "O2_LOG_DIR"
 UNNAMED = "unnamed"
 # Each tool, a name its CLI sets in the environment of a command a session runs, and the name that holds
 # the session's id. A lead that starts another tool's CLI by hand leaves its own names in that CLI's
@@ -116,7 +121,10 @@ def common_dir(root: Path) -> Path | None:
 
 @functools.cache
 def log_dir() -> Path:
-    """Where the logs live: the git common directory, so worktrees share them."""
+    """Where the logs live: the git common directory, so worktrees share them; or the folder LOGS names, when set."""
+    given = os.environ.get(LOGS)
+    if given:
+        return Path(given)
     found = common_dir(ROOT)
     if found is not None:
         return found

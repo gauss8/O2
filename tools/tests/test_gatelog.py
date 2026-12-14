@@ -169,5 +169,16 @@ class Appending(Logs):
         self.assertEqual([entry["i"] for entry in self.read(gatelog.NAME)[0]], [1])
 
 
+class Elsewhere(unittest.TestCase):
+    """A worker's copy of a checkout logs to the folder dispatch.py names, and a process with none to its own."""
+
+    def test_the_named_log_folder_wins_and_with_none_the_git_directory_is_the_log_folder(self) -> None:
+        unwrapped = gatelog.log_dir.__wrapped__
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict("os.environ", {gatelog.LOGS: folder}):
+            self.assertEqual(unwrapped(), Path(folder))
+        with mock.patch.dict("os.environ", {gatelog.LOGS: ""}):
+            self.assertEqual(unwrapped(), gatelog.common_dir(gatelog.ROOT))
+
+
 if __name__ == "__main__":
     unittest.main()
