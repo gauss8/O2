@@ -40,6 +40,11 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **native subagent** — what a CLI starts by its own means, and not through `tools/dispatch.py`. It is a
   worker, except the lead in Claude Code, which is a native subagent and no worker.
 - **model run** — one call of a vendor's CLI through `tools/dispatch.py`, recorded in the run log.
+- **token count** — a whole number of tokens that a CLI reported for one model run, kept under the CLI's own name
+  for it. A count a CLI did not give is unknown, never zero.
+- **cache read** — tokens a model run read from a vendor's prompt cache, counted apart from the tokens it did not
+  read from one.
+- **cache write** — tokens a model run wrote to a vendor's prompt cache, where its CLI gives them apart.
 - **brief** — the file under `harness/agents/` that defines a worker: its class, its tier, its tool calls
   and its report template.
 - **class** — what a brief's worker may change: read-only, builder or writer.
