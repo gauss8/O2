@@ -102,10 +102,10 @@ PLAIN = r"[A-Za-z0-9_./:-]+"
 # The lookup, by its whole path: the rule then names this checkout's script and no other, whatever folder the
 # worker runs the command in.
 LOOK = (ROOT / "tools" / "look.py").as_posix()
-# The one shell command agy's worker may run, as the regular expression of agy's allow rule. On a Windows
-# shell agy holds a rule against the whole command line, so nothing can be chained to a line this matches or
-# put in place of an argument.
-LOOKUP = rf"python {re.escape(LOOK)} (list( {PLAIN})?|find {PLAIN}( {PLAIN})?)"
+# The one shell command agy's worker may run, as the regular expression of agy's allow rule: the lookup with
+# one of its three verbs, each of which only reads. On a Windows shell agy holds a rule against the whole
+# command line, so nothing can be chained to a line this matches or put in place of an argument.
+LOOKUP = rf"python {re.escape(LOOK)} (list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?)"
 # Whether agy's worker is given the rule. On another shell agy's docs say it matches a rule by its leading
 # words, and what may follow them was not tried; and a path that is not plain, one with a space in it, would
 # have to be quoted, which the rule refuses. In either case the rule is not given, and the worker reads as
@@ -134,9 +134,11 @@ READS = {
     "gemini": (
         "`read_file`: open a file by its path. And `run_command` for one command alone, typed exactly as "
         f"here, with no quotes, no pipe and nothing after it: `python {LOOK} list FOLDER` prints the files "
-        f"under a folder of this repository, and `python {LOOK} find WORD FOLDER` prints `path:line: text` "
-        "for each line that holds WORD. FOLDER is a path from the repository root and optional in both, and "
-        "it and WORD are letters, digits and `_ . / : -` alone. Every other command is declined."
+        f"under a folder of this repository, `python {LOOK} find WORD FOLDER` prints `path:line: text` "
+        f"for each line that holds WORD, and `python {LOOK} name NAME FOLDER` prints where a Python file "
+        "defines NAME, with its signature, and each place one uses it. FOLDER is a path from the repository "
+        "root and optional in all three, and it, WORD and NAME are letters, digits and `_ . / : -` alone. "
+        "Every other command is declined."
         if WHOLE_LINE
         else "`read_file` alone: open a file by its path. `run_command` is declined here, and nothing lists a "
         "folder or searches, so take each path from the file list."

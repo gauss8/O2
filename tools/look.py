@@ -1,8 +1,11 @@
-"""look: a worker's lookup. It lists the repository's files, or finds the lines that hold a word, and only reads.
+"""look: a worker's lookup. It lists the repository's files, finds the lines that hold a word, or finds where
+a Python name is defined and what may call it, and only reads.
 
 Usage, from the repo root:
     python tools/look.py list [FOLDER]         every file under FOLDER, or every file of the repository
     python tools/look.py find WORD [FOLDER]    each line that holds WORD, as `path:line: text`
+    python tools/look.py name NAME [FOLDER]    each definition of the Python name NAME with its signature, and
+                                               each place a Python file uses it, those under FOLDER alone
 
 For a worker whose CLI has no tool of its own that lists a folder or searches. Antigravity's worker is the
 one today: its plan mode declines every shell command, and tools/dispatch.py allows it this one, by the
@@ -17,12 +20,17 @@ pattern. A file that is not text is not searched. Neither is a file reached thro
 folder's above it: it is listed, never opened, and named on the last line of a search. What a link points
 at may lie outside the repository, or under a folder .gitignore names.
 
+`name` prints what tools/names.py does for NAME, and that file's docstring has the rows: a use is traced to
+its definition or marked `by name alone`, and the lines under the rows say what no row can show. NAME is a
+name, or `OWNER.NAME` for the one a module or a class OWNER defines. Here it keeps nothing: it reads the
+record tools/names.py kept, when there is one, and writes none.
+
 The last line is always the count: `3 paths`, or `2 lines hold WORD`. So a search that found nothing says
 `0 lines hold WORD` and exits 0, which is not a search that could not run. A file that could not be read
 is named on that line too, since a word it holds was not found. At most LIMIT lines are printed, and the last
 line then says how many there were. A line is cut at WIDTH characters.
 
-Exit codes: 0 it listed or searched, whatever it found; 2 usage, or a FOLDER outside the repository.
+Exit codes: 0 it listed, searched or looked, whatever it found; 2 usage, or a FOLDER outside the repository.
 """
 
 from __future__ import annotations
@@ -39,6 +47,8 @@ LIMIT = 200
 WIDTH = 200
 # How much of a file is read to tell that it is not text.
 SNIFF = 8192
+# Each verb, with the fewest and the most arguments it takes, itself among them.
+VERBS = {"list": (1, 2), "find": (2, 3), "name": (2, 3)}
 
 
 def files(folder: str) -> list[str]:
@@ -78,17 +88,33 @@ def lines_with(word: str, path: str) -> list[tuple[int, str]] | None:
     return [(number, line) for number, line in enumerate(text.splitlines(), 1) if word in line]
 
 
-def main(argv: list[str]) -> int:
-    if not (argv[:1] == ["list"] and len(argv) <= 2) and not (argv[:1] == ["find"] and len(argv) in (2, 3)):
-        print(__doc__, file=sys.stderr)
-        return 2
-    given = argv[-1] if len(argv) == (2 if argv[0] == "list" else 3) else ""
+def within(given: str) -> str | None:
+    """A FOLDER as it was typed, as a path from the repo root: nothing for the root, None for one that leaves it."""
     plain = given.replace("\\", "/")
     if plain.startswith("/") or ":" in plain or ".." in plain.split("/"):
+        return None
+    folder = posixpath.normpath(plain) if plain else ""
+    return "" if folder == "." else folder
+
+
+def main(argv: list[str]) -> int:
+    least, most = VERBS.get(argv[0] if argv else "", (1, 0))
+    if not least <= len(argv) <= most:
+        print(__doc__, file=sys.stderr)
+        return 2
+    given = argv[-1] if len(argv) == most else ""
+    folder = within(given)
+    if folder is None:
         print(f"look: {given} is not a path inside the repository", file=sys.stderr)
         return 2
-    folder = posixpath.normpath(plain) if plain else ""
-    folder = "" if folder == "." else folder
+    if argv[0] == "name":
+        # Here and not at the top: tools/names.py reads the files this script lists. And this script only
+        # reads: Python is not to leave a compiled copy of what is imported for it either.
+        sys.dont_write_bytecode = True
+        import names
+
+        print(names.lookup(argv[1], folder, keep=False), end="")
+        return 0
     where = f" under {folder}" if folder else ""
     paths = files(folder)
     if argv[0] == "list":

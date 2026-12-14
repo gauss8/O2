@@ -49,13 +49,17 @@ give the diff's last word because the diff would not open, or parsed and was ref
 unread or a tree that moved. Its `Fault:` lines are read all the same, from the whole answer: the fault is
 printed under the refusal and written to the review log with it.
 
-A `bug-reviewer` is given three lines more, to reach a caller the diff does not show: the reads its CLI has
+A `bug-reviewer` is given four lines more, to reach a caller the diff does not show: the reads its CLI has
 (dispatch.READS), since the three read with different calls; the file list, every path of
-the tree it reads; and the names list, a row for each place a Python file uses a name the diff defines,
-changes or removes. Both lists are files beside the diff, written anew for each reading from the tree it
-reads, so both reviewers of one tree are given the same two files and neither holds a word of a report.
-Each names its tree on its first line and its count on its last. The names list matches by name alone,
-and its last lines name each file it could not read: names_list() has which.
+the tree it reads; the names list, a row for each place a Python file uses a name the diff defines,
+changes or removes; and the names folder, for a name the diff does not change. Both lists are files beside
+the diff, written anew for each reading from the tree it reads, so both reviewers of one tree are given the
+same two files and neither holds a word of a report. Each names its tree on its first line and its count on
+its last. The names list matches by name alone, and its last lines name each file it could not read:
+names_list() has which. The names folder is under local/names/, named by its tree and written once for it:
+a file `NAME.txt` for each name a Python file of the tree defines, holding what tools/names.py prints for
+NAME, each definition with its signature and each place that may call it. The names list and the folder are
+made from one reading of the tree's Python, which tools/names.py does and keeps.
 
 The diff runs from where the branch left origin/main to the working tree, with docs/ left out: a change
 under docs/ is not reviewed. The stamp is keyed the same way, by the hash of the tree without docs/, so a
@@ -102,7 +106,6 @@ Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, o
 from __future__ import annotations
 
 import argparse
-import ast
 import contextlib
 import json
 import os
@@ -120,6 +123,7 @@ import commits  # noqa: E402
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
+import names  # noqa: E402
 import verify  # noqa: E402
 from briefs import SLOT as FAULT  # noqa: E402
 
@@ -166,10 +170,10 @@ UNFILLED = re.compile(r"<[^<>]*>")
 PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*\d+)?")
 # A hunk's header in a diff: where it starts on each side, and how many lines it holds there.
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
-# The files the names list reads.
-NAMED = ".py"
 # How a row of the names list ends where the name is defined.
 DEFINED = " defined"
+# How much of a tree's key names its names folder.
+FOLDER_KEY = 12
 
 
 def git(*args: str, stdin: str | None = None) -> str:
@@ -330,80 +334,28 @@ def file_list(key: str) -> tuple[str, int]:
     return "\n".join([head, *paths, f"end of the file list: {len(paths)} paths"]) + "\n", len(paths)
 
 
-def python_of(tree: str, path: str) -> ast.Module | None:
-    """A Python file of a tree, parsed; None if it does not parse. Its bytes are read as Python reads a file's."""
-    try:
-        return ast.parse(raw("show", f"{tree}:{path}"))
-    except (SyntaxError, ValueError):  # ValueError: a NUL byte
-        return None
-
-
-def touched(source: ast.Module, spans: list[range]) -> set[str]:
-    """The names whose definition holds a line of `spans`: those a module or a class defines, in a block or not.
-
-    A function, a class, a type alias, and each name an assignment binds, whether one alone, several unpacked,
-    or a class's field. A function inside a function has no name here: its outer function has.
-    """
-
-    def hit(node: ast.stmt) -> bool:
-        first = min([node.lineno, *(line.lineno for line in getattr(node, "decorator_list", []))])
-        return any(first < span.stop and span.start <= (node.end_lineno or first) for span in spans if span)
-
-    def bound(target: ast.expr) -> set[str]:
-        if isinstance(target, ast.Name):
-            return {target.id}
-        if isinstance(target, ast.Starred):
-            return bound(target.value)
-        parts = target.elts if isinstance(target, ast.Tuple | ast.List) else []
-        return {name for part in parts for name in bound(part)}
-
-    def inside(node: ast.stmt) -> list[ast.stmt]:
-        """The statements a block holds: an `if`, a `try` with its handlers, a `with`, a loop, a `match`."""
-        held: list[ast.stmt] = []
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.stmt):
-                held.append(child)
-            elif isinstance(child, ast.ExceptHandler | ast.match_case):
-                held += child.body
-        return held
-
-    def defined(body: list[ast.stmt]) -> set[str]:
-        names: set[str] = set()
-        for node in filter(hit, body):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                names.add(node.name)
-            elif isinstance(node, ast.ClassDef):
-                names |= {node.name} | defined(node.body)
-            elif isinstance(node, ast.Assign):
-                names |= {name for target in node.targets for name in bound(target)}
-            elif isinstance(node, ast.AnnAssign | ast.AugAssign):
-                names |= bound(node.target)
-            elif isinstance(node, ast.TypeAlias):
-                names |= bound(node.name)
-            else:
-                names |= defined(inside(node))
-        return names
-
-    return defined(source.body)
-
-
-def names_list(start: str, key: str) -> tuple[str, int]:
+def names_list(start: str, key: str, sources: dict[str, dict | None] | None = None) -> tuple[str, int]:
     """The names list of the diff from `start` to `key`, and how many rows it holds.
 
-    A name is in it when a line the diff takes out or puts in sits in its definition, as touched() finds
-    one. A row is a place a Python file of `key` uses such a name: as a name, as an attribute, as a keyword in
-    a call, in an import, or where it is defined. A use under another name that an import gives it,
+    A name is in it when a line the diff takes out or puts in sits in its definition, as names.touched()
+    finds one, on either side: so a name the diff removes has its rows. A row is a place a Python file of
+    `key` uses such a name: as a name, as an attribute, as a keyword in a call, in an import, or where it
+    is defined. A use under another name that an import gives it,
     `from issue import asked as ask`, has a row too, wherever a file uses that other name. Only the name is
     matched, so another module's function of the same name has rows too, and the brief says so. Its last
     lines name each file it could not read: one that is not Python, one that does not parse, and one whose
-    changed names could not all be found.
+    changed names could not all be found. `sources` is names.of_tree() of `key`, when the caller has it.
     """
     sides = ((start, set(paths_of(start))), (key, set(paths_of(key))))
     changed = git("diff", "--no-ext-diff", "--no-renames", "-z", "--name-only", start, key).split("\0")
     changed = [path for path in changed if path]
-    names: set[str] = set()
+    moved = [path for path in changed if path.endswith(names.NAMED)]
+    sources = names.of_tree(key) if sources is None else sources
+    # The side the diff leaves is read for the files it changes alone, and nothing of it is kept.
+    before = names.of_tree(start, moved, keep=False)
+    found: set[str] = set()
     unfound: set[str] = set()
-    for path in (path for path in changed if path.endswith(NAMED)):
+    for path in moved:
         spans: tuple[list[range], list[range]] = ([], [])
         # As text whatever an attribute says of the file, and as bytes: no `-diff` and no Latin-1 line hides a hunk.
         patch = raw("diff", "--no-ext-diff", "--no-color", "--no-renames", "--text", "-U0", start, key, "--", path)
@@ -411,43 +363,29 @@ def names_list(start: str, key: str) -> tuple[str, int]:
             at, taken, to, put = (1 if part is None else int(part) for part in hunk.groups())
             spans[0].append(range(at, at + taken))
             spans[1].append(range(to, to + put))
-        for (tree, held), lines in zip(sides, spans, strict=True):
-            source = python_of(tree, path) if path in held else None
-            if source is not None:
-                names |= touched(source, lines)
+        for (_, held), facts, lines in zip(sides, (before.get(path), sources.get(path)), spans, strict=True):
+            if facts is not None:
+                found |= names.touched(facts, lines)
             elif path in held:
                 unfound.add(path)
-    sources = {path: python_of(key, path) for path in sorted(sides[1][1]) if path.endswith(NAMED)}
-    unparsed = sorted(path for path, source in sources.items() if source is None)
+    unparsed = sorted(path for path, facts in sources.items() if facts is None)
     # The other names an import gives a changed name, in any file: each to the names it may stand for.
     others: dict[str, set[str]] = {}
-    for source in filter(None, sources.values()):
-        for node in ast.walk(source):
-            for alias in node.names if isinstance(node, ast.ImportFrom) else []:
-                if alias.asname and alias.name in names:
-                    others.setdefault(alias.asname, set()).add(alias.name)
+    for facts in filter(None, sources.values()):
+        for name, other in names.renamed(facts):
+            if name in found:
+                others.setdefault(other, set()).add(name)
     rows: dict[tuple[str, str, int], str] = {}
-    for path, source in sources.items():
-        for node in ast.walk(source) if source is not None else []:
-            mark, renamed = "", False
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                used, mark = [node.name], DEFINED
-            elif isinstance(node, ast.Name | ast.Attribute):
-                used, renamed = [node.id if isinstance(node, ast.Name) else node.attr], True
-            elif isinstance(node, ast.keyword):
-                used = [node.arg]
-            elif isinstance(node, ast.alias):
-                used = [node.name.rsplit(".", 1)[-1], node.asname]
-            else:
-                continue
-            found = [(word, mark) for word in used if word in names]
-            if renamed:
-                found += [(name, f" as {used[0]}") for name in others.get(used[0], ())]
-            for name, how in found:
-                place = (name, path, node.lineno)
+    for path, facts in sorted(sources.items()):
+        for word, line, kind in names.uses_of(facts) if facts is not None else []:
+            hits = [(word, DEFINED if kind == "defined" else "")] if word in found else []
+            if kind == "ref":
+                hits += [(name, f" as {word}") for name in others.get(word, ())]
+            for name, how in hits:
+                place = (name, path, line)
                 # On one line a definition stands over a use, and a use under another name over a bare one.
                 rows[place] = max(rows.get(place, ""), how, key=lambda held: (held == DEFINED, held))
-    other = [path for path in changed if not path.endswith(NAMED)]
+    other = [path for path in changed if not path.endswith(names.NAMED)]
     listed = [
         f"names of tree {key}: {len(rows)} rows, `name path:line`, one for each place a Python file uses a name "
         "whose definition the diff changes: a name that a Python file or a class in it defines. "
@@ -463,19 +401,25 @@ def names_list(start: str, key: str) -> tuple[str, int]:
 
 
 def aids_for(review: str, vendor: str, start: str, key: str, folder: Path) -> str:
-    """The lines of a bug-reviewer's prompt that name its reads and its two lists, which this writes beside the diff.
+    """The lines of a bug-reviewer's prompt that name its reads, its two lists and the names folder.
 
-    The lists are named by the trees they are made from and not by the reviewer: two reviewers of one diff are
-    given the same two files.
+    This writes the lists beside the diff, and the folder where names.write_folder() keeps one. Each is
+    named by the trees it is made from and not by the reviewer: two reviewers of one diff are given the
+    same files.
     """
     text = f"Your reads: {dispatch.READS[vendor]}\n"
+    sources = names.of_tree(key)
+    rows = names_list(start, key, sources)
     made = (
         ("The file list", folder / f"{review}-{key[:8]}-files.txt", file_list(key), "paths"),
-        ("The names list", folder / f"{review}-{start[:8]}-{key[:8]}-names.txt", names_list(start, key), "rows"),
+        ("The names list", folder / f"{review}-{start[:8]}-{key[:8]}-names.txt", rows, "rows"),
     )
     for title, path, (listed, count), unit in made:
         path.write_text(listed, encoding="utf-8")
         text += f"{title}: `{path.relative_to(ROOT).as_posix()}`, {count:,} {unit}\n"
+    others = [path for path in paths_of(key) if not path.endswith(names.NAMED)]
+    kept, count = names.write_folder(names.Tree(sources), f"tree {key}", key[:FOLDER_KEY], others)
+    text += f"The names folder: `{kept.relative_to(ROOT).as_posix()}`, {count:,} names\n"
     return text
 
 

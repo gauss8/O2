@@ -1,14 +1,14 @@
 # tools/ — when to run each
 
-A tool's docstring is its manual; read that before running it a new way. Run every tool from the repo root.
+A tool's docstring is its manual; read that before running it a new way.
 
 ## Every change
 
 - `doctor.py` — before starting work: what needs doing first.
 - `verify.py` — the one check, before saying a change is done and on every push.
-- `pins.py` — verify's first step. `pins.toml` holds each pinned tool's version and install line;
-  `rust-toolchain.toml` holds Rust's.
-- `check/` — the harness rules, run by verify. `python tools/check --list` prints every rule.
+- `pins.py` — verify's first step.
+- `check/` — the harness rules, run by verify.
+- `tests/` — the tools' own tests; verify runs them.
 - `review.py` — after verify passes, before asking for the commit: both other vendors review the change.
 - `hooks/` — `commit-msg` checks the subject;
   `pre-push` refuses a dirty tree, runs `check --push`, which wants the review stamp, then verify.
@@ -24,6 +24,7 @@ A tool's docstring is its manual; read that before running it a new way. Run eve
 - `hook.py` — what each CLI's hooks call, never run by hand.
 - `dispatch.py` — runs a vendor's CLI headless and read-only, and logs the run; by hand it tallies.
 - `look.py` — a worker's lookup: lists files, finds a word, only reads.
+- `names.py` — where a Python name is defined and what may call it.
 - `readtrial.py` — tries what each worker can read. Model runs: only when Tyler asks.
 - `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
 - `idleq.py` — on Tyler's word alone: read-only workers on the issues he names, inside its limits.
