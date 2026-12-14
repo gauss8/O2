@@ -1253,8 +1253,11 @@ the root file, the register and the open questions), with the design principles'
 in-person check is recorded (#6) (Tyler, 2026-12-12).
 Of step 3, `dispatch.py` and `models.toml` exist in their smallest
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
-for Claude alone and medium and large for all three; and six briefs, `issue-drafter`, `pr-writer`,
-`bug-reviewer`, `house-reviewer`, `doc-keeper` and `tracer`, are written with no generated form yet.
+for Claude alone and medium and large for all three; and seven briefs, `issue-drafter`, `pr-writer`,
+`bug-reviewer`, `house-reviewer`, `doc-keeper`, `tracer` and `design-reviewer`, are written with no generated
+form yet. The `design-reviewer` is read-only on the large tier: the lead starts it before a build, with the
+issue, the tree the build would start from and the proposal, and it reports each case where the proposal would
+fail. No tool runs it yet; its trials are #128 and #129 (#123).
 Step 5's gate is built: both reviewer briefs, `tools/review.py`, the `review-stamp` check and the review's
 comments on the pull request, built under #15 as "The landing gate" above has them. The lead's steps are
 built as the `work-issue` skill, under #20. Step 5 is not finished until #38 closes; #20 and #38 are
