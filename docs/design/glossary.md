@@ -54,6 +54,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   what the lead hands it, by the `keep-docs` rulebook.
 - **tracer** — the worker under `harness/agents/tracer.md`: read-only, on the large tier, run by the idle queue.
 - **assignment** — the one thing a `tracer` does in a run: `callers`, `boundary` or `decision`.
+- **design-reviewer** — the worker under `harness/agents/design-reviewer.md`: read-only, on the large tier. The
+  lead starts it before a build, with the issue, the tree and the proposal; it reports each case where the
+  proposal would fail, and changes nothing.
 
 ## Rules and what holds them
 
