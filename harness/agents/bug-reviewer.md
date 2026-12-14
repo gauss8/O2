@@ -76,4 +76,6 @@ Claim: <what is wrong, in one sentence>
 Fails: <the input or the state that shows it, and what happens then>
 
 Unread: <each changed file you did not read to its end, and why; or none>
+
+Fault: <each tool call that was refused or failed, each command that printed nothing, and each file this brief names that is not there, with what you did then; or none>
 ```

@@ -37,6 +37,18 @@ title and body when the account gh runs as wrote it. On a second reading, its ow
 fixed. Never the author's account of the change, so never a reason for a dismissal. The `house-reviewer`'s
 diff holds what the change does under crates/ and nothing else: its rulebook is for the code there.
 
+What a reviewer gives back beside its findings: what it left unread, and under `Fault:` what its environment
+did to it, a tool call that was refused or failed, a command that printed nothing, a file its brief names
+that is not there (tools/check/briefs.py holds that slot's one line). The fault is kept on the reading, in
+the open review, the stamp and the review log, and printed beside `unread:`. One that says more than `none`
+is printed again on a `--` line of its own, there, under --status and when the stamp is written: it is a
+lead for the lead, to name in the build report, and it holds back no stamp. A report without the line still
+counts, and its fault reads `not given`: a missing line is not worth another run of a large model. A report
+that is refused has no reading to keep its fault on, whether it failed to parse, as one does that cannot
+give the diff's last word because the diff would not open, or parsed and was refused for a rulebook left
+unread or a tree that moved. Its `Fault:` lines are read all the same, from the whole answer: the fault is
+printed under the refusal and written to the review log with it.
+
 A `bug-reviewer` is given three lines more, to reach a caller the diff does not show: the reads its CLI has
 (dispatch.READS), since the three read with different calls; the file list, every path of
 the tree it reads; and the names list, a row for each place a Python file uses a name the diff defines,
@@ -76,9 +88,11 @@ What is refused, each with a line that says why:
 Where things are kept, none of it committed:
     the open review        `o2-review.json` in this worktree's git directory
     the stamp              `o2-reviewed-tree` beside verify's record: the key, the whole tree, the reviewers
-                           with each reading, who was waived, and the counts
-    the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading, each finding and each
-                           outcome under the reviewer's vendor, model and brief, and each waiver
+                           with each reading and what it gave as unread and as its fault, who was waived,
+                           and the counts
+    the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading with its unread and its
+                           fault, each finding and each outcome under the reviewer's vendor, model and
+                           brief, and each waiver
     each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round
 
 Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, or an outcome was recorded;
@@ -107,6 +121,7 @@ import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
 import verify  # noqa: E402
+from briefs import SLOT as FAULT  # noqa: E402
 
 ROOT = TOOLS.parent
 BRIEFS = ROOT / "harness" / "agents"
@@ -132,10 +147,16 @@ TIMEOUT = 1800
 READINGS = 2
 REASON_WORDS = 3
 WAIVED = "waived on the dev's word"
+# What the lead does with a fault a reviewer met: docs/design/harness.md, "Skills and agents", has the rule.
+FAULT_NEXT = "It is a lead and stops no stamp: put right what the build can, and name it in the build report."
 STAT_MAX = 6000
 EARLIER_MAX = 6000
 FENCE = re.compile(r"^\s*(?:```|~~~)")
-FIELD = re.compile(r"^(?:[-*]\s+)?\**(Diff end|Finding|Claim|Fails|Unread|Findings)\**\s*:\**\s*(.*)$")
+FIELD = re.compile(rf"^(?:[-*]\s+)?\**(Diff end|Finding|Claim|Fails|Unread|Findings|{FAULT})\**\s*:\**\s*(.*)$")
+# What a reading's fault reads when its report had no `Fault:` line, or one left empty or as the brief has it.
+NOT_GIVEN = "not given"
+# A fence's own line: its marks, and after backticks nothing that holds another, which a code span would.
+FENCE_LINE = re.compile(r"^(?:`{3,}[^`]*|~{3,}.*)$")
 # The diff file's last line, which ends in a word drawn for that file. A report gives the word back.
 ENDING = "end of diff: {word}"
 # What a house-reviewer's `Unread:` line names when it did not read the rules it reports against.
@@ -492,10 +513,40 @@ def prompt_for(
 # --- what a reviewer returns
 
 
-def parsed(answer: str, word: str) -> tuple[list[dict], str] | str:
-    """The findings and the unread line of a report, or why it does not count as one.
+def met(fault: str | None) -> bool:
+    """Whether a reading's fault names one: it is given, and says more than `none`."""
+    return fault not in (None, NOT_GIVEN) and fault.strip("`'\" .").lower() != "none"
 
-    `word` is what the diff file its reviewer was given ends on.
+
+def fault_in(lines: list[str], field: re.Pattern[str] = FIELD) -> str:
+    """What the `Fault:` lines among `lines` say, or NOT_GIVEN when none says anything.
+
+    It reads any answer, a report that does not count among them: a worker that could not open its diff
+    says so here, in a report refused for want of the diff's last word. `field` matches a line that opens a
+    slot of the report, the slot's name first and its text second. A line under a `Fault:` line carries it
+    on, up to a blank line, a fence or another slot. A worker may give a line for each fault it met, and
+    each is kept, in one. A line left empty, or as the brief has it, says nothing.
+    """
+    said: list[str] = []
+    within = False
+    for line in (line.strip() for line in lines):
+        slot = field.match(line)
+        if slot is not None:
+            within = slot[1].lower() == FAULT.lower()
+            if within:
+                said.append(slot[2].strip())
+        elif not line or FENCE_LINE.match(line):
+            within = False
+        elif within:
+            said[-1] = f"{said[-1]} {line}".strip()
+    return "; ".join(text for text in said if text and not UNFILLED.fullmatch(text)) or NOT_GIVEN
+
+
+def parsed(answer: str, word: str) -> tuple[list[dict], str, str] | str:
+    """The findings, the unread line and the fault of a report, or why it does not count as one.
+
+    `word` is what the diff file its reviewer was given ends on. The fault is what fault_in() reads in the
+    block: the slot is the worker's way to be heard and no proof that it read, so a report never fails on it.
     """
     lines = answer.strip().splitlines()
     fences = [index for index, line in enumerate(lines) if FENCE.match(line)]
@@ -530,6 +581,9 @@ def parsed(answer: str, word: str) -> tuple[list[dict], str] | str:
             if held["unread"] is not None:
                 return "it has two `Unread:` lines, and the block has one"
             held["unread"], target, slot = value, held, "unread"
+        elif name == FAULT.lower():
+            # fault_in() reads the slot; here its line only ends the slot above it.
+            target, slot = None, ""
         else:
             held["none"], target, slot = value, None, ""
     if held["end"].strip("`'\" .").lower() != word.lower():
@@ -550,7 +604,7 @@ def parsed(answer: str, word: str) -> tuple[list[dict], str] | str:
             return f"the finding at {entry['place']} does not give both its claim and how it fails"
         entry["path"], entry["line"] = place["path"].strip().replace("\\", "/"), int(place["line"])
         del entry["place"]
-    return found, held["unread"]
+    return found, held["unread"], fault_in(lines)
 
 
 # --- the readings
@@ -627,8 +681,12 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         reviewer = state["reviewers"][vendor]
         turn = len(reviewer["readings"]) + 1
         report = f"its run was {done.status}: {done.error[:300]}"
+        fault = NOT_GIVEN
         if done.status == "ok":
             report = parsed(done.output, words[vendor])
+            # What an answer says of its reviewer's environment is true of the run, whether or not the report
+            # counts: one that does not parse is read for its `Fault:` lines all the same.
+            fault = fault_in(done.output.splitlines()) if isinstance(report, str) else report[2]
         if not isinstance(report, str) and role(reviewer) == HOUSE and RULEBOOK.search(report[1]):
             report = f"it left the rulebook unread ({report[1][:200]}), and a house review is a reading against it"
         if moved and not isinstance(report, str):
@@ -636,14 +694,16 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         facts = {"vendor": vendor, "model": done.model, "brief": role(reviewer), "round": turn, "seconds": done.seconds}
         if isinstance(report, str):
             status = ("moved" if moved else "unparsed") if done.status == "ok" else done.status
-            log("reading", state, **facts, status=status, findings=0)
+            log("reading", state, **facts, status=status, findings=0, fault=fault)
             print(f"!! {vendor} {done.model}, the {role(reviewer)}, has not reviewed: {report}")
+            if met(fault):
+                print(f"-- {vendor}, the {role(reviewer)}, met a fault in that run: {fault}\n   {FAULT_NEXT}")
             continue
-        found, unread = report
+        found, unread, _ = report
         reading = {"round": turn, "model": done.model, "from": due[vendor], "key": key, "at": now()}
-        reviewer["readings"].append({**reading, "seconds": done.seconds, "unread": unread})
+        reviewer["readings"].append({**reading, "seconds": done.seconds, "unread": unread, "fault": fault})
         state["read"] = key
-        log("reading", state, **facts, status="ok", findings=len(found), unread=unread)
+        log("reading", state, **facts, status="ok", findings=len(found), unread=unread, fault=fault)
         for entry in found:
             number = len(state["findings"]) + 1
             raised = {"n": number, "vendor": vendor, "model": done.model, "round": turn, "key": key}
@@ -651,16 +711,30 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
             state["findings"].append(entry)
             log("finding", state, **{name: entry[name] for name in ("n", "path", "line", "claim", "fails")}, **facts)
         read_in = f"{vendor} {done.model}, the {role(reviewer)}, read it in {done.seconds} s"
-        print(f"   {read_in}: {len(found)} finding(s); unread: {unread}")
+        print(f"   {read_in}: {len(found)} finding(s); unread: {unread}; fault: {fault}")
+        if met(fault):
+            print(f"-- {vendor}, the {role(reviewer)}, met a fault in reading {turn}: {fault}\n   {FAULT_NEXT}")
+
+
+def faults(reviewers: dict) -> list[str]:
+    """A line for each reading whose reviewer met a fault. A reading made before the slot was read has none."""
+    return [
+        f"{vendor}, the {role(reviewer)}, met a fault in reading {reading['round']}: {reading['fault']}"
+        for vendor, reviewer in reviewers.items()
+        for reading in reviewer["readings"]
+        if met(reading.get("fault"))
+    ]
 
 
 def show(state: dict) -> None:
-    """Print the review: who read, and every finding with what became of it."""
+    """Print the review: who read, each fault a reviewer met, and every finding with what became of it."""
     reviewers = state["reviewers"]
     print(f"== review {state['id']}: {state['author']} wrote the change")
     for vendor, reviewer in reviewers.items():
         read_it = f"{len(reviewer['readings'])} reading(s)" if reviewer["readings"] else "has not reported"
         print(f"   {vendor} {reviewer['model']}, the {role(reviewer)}: {WAIVED if reviewer['waived'] else read_it}")
+    for line in faults(reviewers):
+        print(f"-- {line}")
     for found in state["findings"]:
         missing = "" if (ROOT / found["path"]).is_file() else "  (no file at this path)"
         print(f"{found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['outcome']}{missing}")
@@ -758,6 +832,11 @@ def stamp(state: dict, tree: str, key: str) -> int:
             print(f"   {found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['claim']}")
             if found["reason"]:
                 print(f"        why: {found['reason']}")
+    met_by = faults(reviewers)
+    for line in met_by:
+        print(f"-- {line}")
+    if met_by:
+        print(f"   {FAULT_NEXT}")
     return 0
 
 

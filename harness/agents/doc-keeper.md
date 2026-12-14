@@ -71,4 +71,5 @@ Glossary: <each term you added or changed>
 Could not place: <each fact handed over that no doc took, and why; each line a file outside docs/ needs>
 Missing: <each part of an entry you were not given; each pair of words you did not choose between>
 Unread: <each path the hand-over named that you could not open>
+Fault: <each tool call that was refused or failed, each command that printed nothing, and each file this brief names that is not there, with what you did then; or none>
 ```

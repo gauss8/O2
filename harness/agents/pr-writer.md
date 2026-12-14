@@ -43,4 +43,6 @@ Return this block and nothing else.
 Title: Issue #NN: <what changed>
 
 <the description>
+
+Fault: <each tool call that was refused or failed, each command that printed nothing, and each file this brief names that is not there, with what you did then; or none>
 ```

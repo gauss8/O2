@@ -71,4 +71,6 @@ Claim: <Not confirmed: the claim; or the rule the line breaks>
 Fails: <what the code does in its place; or what the line does against the rule>
 
 Unread: <the rulebook or each changed file, if you did not read it to its end, and why; or none>
+
+Fault: <each tool call that was refused or failed, each command that printed nothing, and each file this brief names that is not there, with what you did then; or none>
 ```
