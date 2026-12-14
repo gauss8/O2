@@ -211,8 +211,6 @@ RUN_TIMEOUT = 1800
 LEAST = 60
 # The most seconds gh is given to answer one read. Past it the issue is not confirmed, and nothing is launched.
 GH_TIMEOUT = 30
-# The most issues the ready view is asked for. An answer this long may be cut, and is not relied on.
-MOST = 1000
 # One call: the account gh runs as, and what it may do to the repository. gh fills in the two names.
 WHO = [
     "api",
@@ -437,7 +435,8 @@ def asked_about(number: int, asked: Callable[..., str]) -> tuple[dict | None, st
     found = {"title": held["title"], "text": text, "digest": hashlib.sha256(text.encode()).hexdigest()[:16]}
     try:
         who = json.loads(asked(*WHO))["data"]
-        ready = {row["number"] for row in json.loads(asked(*issue.READY, "--json", "number", "--limit", str(MOST)))}
+        listed = asked(*issue.READY, "--json", "number", "--limit", str(issue.MOST_READY))
+        ready = {row["number"] for row in json.loads(listed)}
         dev, writes = who["viewer"]["login"], who["repository"]["viewerPermission"] in issue.WRITERS
     except faults as error:
         return found, f"{unsure} ({type(error).__name__}: {str(error)[:200]})", False
@@ -451,8 +450,9 @@ def asked_about(number: int, asked: Callable[..., str]) -> tuple[dict | None, st
         return found, "it was not filed by the dev's account", True
     if "needs-dev" in labels:
         return found, "it waits on the dev: it is labelled `needs-dev`", True
-    if number not in ready and len(ready) >= MOST:
-        return found, f"{unsure}: the ready view was cut at {MOST:,} issues", False
+    # An answer as long as was asked for may have been cut, and is not relied on.
+    if number not in ready and len(ready) >= issue.MOST_READY:
+        return found, f"{unsure}: the ready view was cut at {issue.MOST_READY:,} issues", False
     if number not in ready:
         return found, "it is not in the ready view: something blocks it", True
     return found, "", True
@@ -1662,7 +1662,9 @@ def candidates(means: Means | None = None) -> int:
         return refused([unfit], "nothing was listed")
     try:
         listed = json.loads(
-            means.asked(*issue.READY, "--json", "number,title,labels,body,subIssuesSummary", "--limit", str(MOST))
+            means.asked(
+                *issue.READY, "--json", "number,title,labels,body,subIssuesSummary", "--limit", str(issue.MOST_READY)
+            )
         )
     except (issue.GhError, ValueError) as error:
         return refused(
