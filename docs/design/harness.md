@@ -815,7 +815,9 @@ Nothing in a batch watches for an idle machine; the idle period below does.
 
 Built: the period of `tools/idleq.py`, in Claude Code only. Its docstring is its manual. A period's plan is a file under
 `local/` with `Minutes:`, `Runs:` and an optional `Names:` line, which lists the gate files the dev's word for the period
-named (a folder ends in `/`). It has no rows: the lead picks the issues.
+named (a folder ends in `/`). With no `Names:` line a period is given no gate file. `Names: tools/` gives all of
+`tools/`, `verify.py` and `land.py` included (Tyler, 2026-12-14); no lint or pin file outside `tools/` is given. It has
+no rows: the lead picks the issues.
 
 - **Begun** on the dev's request (`--period PLAN`), or unasked (`--period --unasked`) on a machine he has turned on with
   `--turn-on` from his own terminal, which a CLI's session cannot do. `--wait` finds a session due once it has made no record
@@ -836,7 +838,8 @@ named (a folder ends in `/`). It has no rows: the lead picks the issues.
   five open Done-when boxes; no gate file named in its body that the period was not given; no branch or worktree yet; not
   tried in this period. It then prints the tests no script holds, which the lead holds the issue to before `--next`: a
   clear scope; each box shown by a file, a command or a run, never by the dev's judgement or an in-person check; no choice
-  left to the dev; no model run only the dev may ask for; and no gate file the period was not given. A gate file is a file
+  left to the dev; no model run only the dev may ask for, a model trial a filed issue asks for among them (Tyler,
+  2026-12-14); and no gate file the period was not given. A gate file is a file
   under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
 - **Build.** `--next NN WHY` takes the issue only with the lead's reason in words, and prints the lead's prompt. The main
   agent starts the lead as a fresh native subagent (`general-purpose`, never a fork, with neither `model` nor `effort`)
