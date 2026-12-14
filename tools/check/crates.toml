@@ -1,0 +1,11 @@
+# The crates a manifest may name as a dependency. tools/check/cratelist.py reads this file.
+#
+# One row a crate, under the name it is published as, and the row's value is its reason. A row is added
+# only on Tyler's word. The list is direct dependencies alone: cargo deny reads the transitive ones.
+
+[crates]
+ash = "Vulkan: the engine's GPU API, named in the root AGENTS.md"
+gpu-allocator = "GPU memory over Vulkan, named in the root AGENTS.md"
+winit = "the window and its events, named in the root AGENTS.md"
+glam = "vector and matrix math, named in the root AGENTS.md"
+tracy-client = "profiling, through the Tracy profiler, named in the root AGENTS.md"

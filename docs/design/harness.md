@@ -190,6 +190,7 @@ Agreed by Tyler on 2026-12-06. The evidence for each is in
 | A comment that marks a placeholder, narrates a change, or cites an issue, a date or a doc outside `docs/design/` | the `comment-placeholder`, `comment-narration` and `comment-citation` checks: plain text over the comments of `.rs` and `.slang` files under `crates/` |
 | A vulnerable, yanked, unmaintained or unsound crate; licence; source | `deny.toml` |
 | A release too new to trust | `.cargo/config.toml`, a seven-day publish age |
+| An invented crate name: a direct dependency, normal, dev or build, that is not on the approved list | the `crate-approved` check, run by `python tools/check` and so by `verify`, against `tools/check/crates.toml` (built 2026-12-14, issue #119) |
 
 **Next: gates that need no engine code.** Each is a new rule id, and each check carries its own rule line.
 The gates still to build are under parent issue #43, which stays open until they are in place (Tyler,
@@ -200,7 +201,6 @@ The gates still to build are under parent issue #43, which stays open until they
 | Shapes clippy has no lint for: `unsafe impl Send`/`Sync`, an empty `Err` arm, `Arc<Mutex<…>>` and `Rc<RefCell<…>>`, `allow` inside `cfg_attr` | ast-grep rules in `tools/rules/`, one id each, run by a check |
 | A run that reads the wall clock | `clippy.toml` ban on `Instant::now` and `SystemTime::now`; the one place that reads the clock lifts it with `#[expect]` and its reason (issue #21) |
 | A gate quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set | a Python check |
-| An invented crate name | a Python check of direct dependencies against an approved list (issue #5) |
 | An unused dependency | `cargo shear --deny-warnings`, a new pin (issue #5) |
 | Stray files: `*.bak`, `*.orig`, `*_v2.rs`, empty files | a Python check |
 | A secret in a pushed commit | built 2026-12-07: the `secret` check, run by `verify` and so by `pre-push` |
