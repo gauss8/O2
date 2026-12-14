@@ -40,13 +40,26 @@ either names an issue to close, which would close it at the merge; when a line l
 (tools/check/leaks.py); when it holds a path into a user's folder; or when either uses a phrase that the
 glossary lists as not used for a term (tools/check/glossary.py).
 
+The `pr-writer`'s block ends on a `Fault:` line, as every brief's does (tools/check/briefs.py): what its
+environment did to it. That line is for the lead and no part of the description. Before any check above,
+the description ends where the slot begins: at the last such line below the title, or at the first of the
+`Fault:` lines that stand straight above it with only blank lines between, when the writer gave a line for
+each fault. Nothing from there to the answer's end is posted, a second paragraph and a remark under the
+block among them. The fault is those lines' text, up to the fence that closes the block, and one that says
+more than `none` is a `--` line of this report. A line higher up that opens with the slot's name is the
+description's own and stays. So an answer that leaves the slot out, and whose description has such a line,
+loses the description from there on; and a fault whose first line is carried on before a second `Fault:`
+line keeps that first line in the description. What a worker says of its environment is kept off a public
+page before a description is kept whole, and the `--` line shows what was taken. An answer with no title
+is searched whole for the slot.
+
 What is posted of a review (tools/review.py), read from the stamp for the pushed tree and the review behind
 it in this checkout: for each reviewer the brief it ran, the vendor, the model, each reading with what it
-left unread, and each finding with where it is, its claim, how it fails, whether it was fixed or dismissed,
-the reason for a dismissal, and whether its reviewer read the fix back. A reviewer waived on the dev's word
-gets a comment
-that says so. It is a comment and never a GitHub review or an approval. A reviewer's and the lead's words sit
-in a fenced block, so a `@name` in them notifies nobody and a `#NN` links nothing.
+left unread and what it gave as its fault, and each finding with where it is, its claim, how it fails,
+whether it was fixed or dismissed, the reason for a dismissal, and whether its reviewer read the fix back.
+A reviewer waived on the dev's word gets a comment that says so. It is a comment and never a GitHub review
+or an approval. A reviewer's and the lead's words sit in a fenced block, so a `@name` in them notifies nobody
+and a `#NN` links nothing.
     A report is refused, and a comment posted in its place that gives the reviewer, the counts and that the
         text was withheld, when any of its text names an issue to close, looks like a secret or holds a
         path into a user's folder: three of the checks above, and not the glossary's. A report too long for
@@ -111,6 +124,12 @@ HEADER = "== land"
 GUARD = "O2_LANDING"
 PULL = re.compile(r"/pull/(\d+)\s*$", re.MULTILINE)
 FENCE = re.compile(r"^\s*(?:```|~~~)")
+# The line a brief's report block ends on, as the `pr-writer` gives it back: the slot's name, then its text.
+FAULT_LINE = re.compile(rf"^(?:[-*]\s+)?\**{review.FAULT}\**\s*:\**\s*(.*)$")
+# The fence that closes a block: its marks alone on the line.
+CLOSED = re.compile(r"^(?:`{3,}|~{3,})$")
+# The most of a `pr-writer`'s fault that this report holds.
+FAULT_MAX = 400
 # The words GitHub closes an issue on at a merge, before a number or a link.
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*(?:[\w.-]+/[\w.-]+)?(?:#\d|https?://)", re.I)
 HOME = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]|/home/\w|/users/\w")
@@ -232,15 +251,51 @@ def prompt_for(body: str, branch: str, number: int, sha: str) -> str:
     return head + diff
 
 
-def parsed(answer: str) -> tuple[str, str]:
-    """The title and the description in the model's answer; an empty title if it has no `Title:` line."""
+def parsed(answer: str) -> tuple[str, str, str]:
+    """The title, the description and the fault in the model's answer; an empty title if it has no `Title:` line.
+
+    The block ends on its slot, and the description ends where the slot begins: split() has where. With no
+    title, the whole answer is searched for the slot. The fault is review.NOT_GIVEN when there is no
+    `Fault:` line, or none says anything.
+    """
     lines = answer.strip().splitlines()
     if len(lines) > 1 and FENCE.match(lines[0]) and FENCE.match(lines[-1]):
         lines = lines[1:-1]  # the block it was told to return, fence and all
     start = next((index for index, line in enumerate(lines) if line.startswith("Title:")), None)
+    described, given = split(lines if start is None else lines[start + 1 :])
     if start is None:
-        return "", ""
-    return lines[start].removeprefix("Title:").strip(), "\n".join(lines[start + 1 :]).strip()
+        return "", "", given
+    return lines[start].removeprefix("Title:").strip(), "\n".join(described).strip(), given
+
+
+def split(below: list[str]) -> tuple[list[str], str]:
+    """The lines of a `pr-writer`'s answer that are its description, and the fault the rest of them give.
+
+    The slot begins at the last `Fault:` line, or at the first of the `Fault:` lines straight above that one
+    with only blank lines between. No line from there on is the description's. The fault is the text of
+    those lines, one part for each `Fault:` line and what stands under it, up to the fence that closes the
+    block: a remark under the fence is no part of the report.
+    """
+    marks = [FAULT_LINE.match(line.strip()) is not None for line in below]
+    if not any(marks):
+        return below, review.NOT_GIVEN
+    first = len(marks) - 1 - marks[::-1].index(True)
+    for index in range(first - 1, -1, -1):
+        if marks[index]:
+            first = index
+        elif below[index].strip():
+            break
+    said: list[str] = []
+    for line in (line.strip() for line in below[first:]):
+        slot = FAULT_LINE.match(line)
+        if CLOSED.match(line):
+            break
+        if slot is not None:
+            said.append(slot[1])
+        elif line:
+            said[-1] = f"{said[-1]} {line}"
+    given = "; ".join(flat(text) for text in said if text.strip() and not review.UNFILLED.fullmatch(text.strip()))
+    return below[:first], given or review.NOT_GIVEN
 
 
 def text_fault(title: str, description: str, number: int) -> str | None:
@@ -277,8 +332,8 @@ def line_fault(lines: Iterable[str]) -> str | None:
     return None
 
 
-def written(branch: str, number: int, sha: str) -> tuple[str, str] | str:
-    """The model's title and description, or why there is none to use. Never raises."""
+def written(branch: str, number: int, sha: str) -> tuple[tuple[str, str] | str, str]:
+    """The model's title and description, or why there is none to use; and the fault its report gave. Never raises."""
     try:
         tier, body = brief()
         name = dispatch.tier(tier, "claude")
@@ -292,13 +347,13 @@ def written(branch: str, number: int, sha: str) -> tuple[str, str] | str:
             timeout=WRITER_TIMEOUT,
         )
     except Exception as error:  # noqa: BLE001 - whatever stops the model, the plain title is the answer
-        return f"the pr-writer could not be run ({type(error).__name__}: {error})"
+        return f"the pr-writer could not be run ({type(error).__name__}: {error})", review.NOT_GIVEN
     if done.status != "ok":
         said = done.error.splitlines()[0][:200] if done.error else "no answer"
-        return f"the pr-writer's run was {done.status}: {said}"
-    title, description = parsed(done.output)
+        return f"the pr-writer's run was {done.status}: {said}", review.NOT_GIVEN
+    title, description, met = parsed(done.output)
     fault = text_fault(title, description, number)
-    return f"the pr-writer's text was refused: {fault}" if fault else (title, description)
+    return (f"the pr-writer's text was refused: {fault}" if fault else (title, description)), met
 
 
 def plain_title(branch: str, number: int, sha: str) -> str:
@@ -359,7 +414,8 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
     if reviewer["waived"]:
         head += f" After that it was {review.WAIVED}."
     head += "\n\n"
-    said = [reading["unread"] for reading in readings]
+    # A reading made before the slot was read has no fault on record.
+    said = [text for reading in readings for text in (reading["unread"], reading.get("fault", review.NOT_GIVEN))]
     for found in findings:
         said += [f"{found['path']}:{found['line']}", found["claim"], found["fails"], found["reason"]]
 
@@ -374,6 +430,7 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
     for reading in readings:
         first = f"Reading {reading['round']}, by {reading['model']}, {reading['at']}, {reading['seconds']} s. Unread: "
         lines.append(filled(first, reading["unread"], "    "))
+        lines.append(filled(f"    {review.FAULT}: ", reading.get("fault", review.NOT_GIVEN), "    "))
     for found in findings:
         outcome = f"raised in reading {found['round']}; {found['outcome']}"
         if found in unread_back:
@@ -464,7 +521,10 @@ def post_review(number: int, sha: str, report: Report) -> None:
 
 def open_pull_request(branch: str, number: int, sha: str, report: Report) -> int | None:
     """Open the branch's pull request and return its number, or None if gh did not open it."""
-    text = written(branch, number, sha)
+    text, met = written(branch, number, sha)
+    if review.met(met):
+        # The pr-writer's own words, for the lead: they stay in this report, which is on no public page.
+        report.left(f"{branch}: the pr-writer met a fault: {met[:FAULT_MAX]}")
     if isinstance(text, str):
         title, body = plain_title(branch, number, sha), f"Closes #{number}\n"
     else:

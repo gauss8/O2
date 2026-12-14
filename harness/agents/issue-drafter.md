@@ -59,4 +59,5 @@ Parent: <#N from the request, or none>
 Sources: <path:line for each fact in the draft>
 Unread: <each path the request named that you could not open, or none>
 Guessed: <each statement in the draft that neither the request nor a file you read supports, or none>
+Fault: <each tool call that was refused or failed, each command that printed nothing, and each file this brief names that is not there, with what you did then; or none>
 ```

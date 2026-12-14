@@ -347,7 +347,20 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   row when a brief that is run needs it: `small` has Claude's alone, and `medium` and `large` have all
   three.
 - **Report templates.** Every brief ends with a fenced template; an empty slot reads "none". Unread is
-  listed as unread and never folded into a verdict.
+  listed as unread and never folded into a verdict. The template's last line is the `Fault:` slot, worded the
+  same in every brief: each tool call that was refused or failed, each command that printed nothing, and each
+  file the brief names that is not there, with what the worker then did; `none` when there was none. It is a
+  fault in the worker's environment only. What the worker was handed and could not use is `Unread`, `Missing`,
+  `Could not place` or `Guessed`. The `brief-fault` check in `tools/check/briefs.py` holds every `.md` under
+  `harness/agents/` to that line. The three tools that parse a report, `tools/review.py`, `tools/idleq.py` and
+  `tools/land.py`, read the slot's name from `SLOT` in `tools/check/briefs.py`.
+- **A filled `Fault:` is a lead, never a verdict** (Tyler, 2026-12-13). It stops no stamp and fails no report.
+  The lead reads it, puts right what the build can, and names each fault in its build report under "Not tried",
+  with what became of it. A fault the lead cannot put right in the build is filed as an issue the first time, unless
+  an open issue or "Not checked" below already holds it; the build report then names that one. The lead is told by
+  the printed line of the tool that reads the report: `tools/review.py` for a reviewer, `tools/idleq.py` for a
+  tracer, `tools/land.py` for a pr-writer. A `doc-keeper`'s or an `issue-drafter`'s report reaches the lead through
+  no tool, so this section is what tells it.
 - **The docs get a keeper** (Tyler, 2026-12-09). The `doc-keeper` brief, small tier, writes the docs under
   `docs/` from what the lead hands it: what changed, or what was ruled. It reports what it wrote, what it
   could not place and what is missing, and the lead reads that report back. It writes by the `keep-docs`
@@ -448,7 +461,7 @@ Built: the gates by issue #31, and what a session does between them by issue #32
   ended, in the run log, with the run's `dispatch_id`: 32 hex characters, made when the run starts. An
   idle-queue run is one of these, of the kind `idleq`.
 - **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
-  and the reason for a dismissal, each under the reviewer's vendor, model and brief; and each waiver of a
+  and the reason for a dismissal, each under the reviewer's vendor, model and brief; each reading's `Fault:` line; and each waiver of a
   reviewer.
 - **A session's start and its end**, with the model when the CLI gives one. The end carries the CLI's reason
   for it. Claude Code's `SessionEnd` gives one of `clear`, `resume`, `logout`, `prompt_input_exit` or `other`;
@@ -622,7 +635,7 @@ in-person checks sit once they resume is not decided.
 - The lead has no question dialog, so it cannot put a question to Tyler. It stops and sends each question back to
   the main agent as choices, and then its report. The main agent puts each question to him unchanged and sends his
   answer to the same native subagent, which goes on with its context intact. After step 8 the lead sends its report
-  back and commits nothing. Step 9 is the main agent's, done from the issue's worktree, `local/wt/NN`: it tells
+  back, ending it with each fault it met (Tyler, 2026-12-13), and commits nothing. Step 9 is the main agent's, done from the issue's worktree, `local/wt/NN`: it tells
   Tyler what the build report holds, and on his word it commits and pushes there.
 - The native subagent runs on the session's model and effort, with neither given. Claude Code's documentation on
   sub-agents (code.claude.com/docs/en/sub-agents, read 2026-12-13) says that a native subagent which is not a fork,
@@ -768,10 +781,12 @@ It is one brief with the assignment as a line of the plan, and not three briefs 
   Nothing of another issue. The selected tree is the checkout's working tree, named by its hash at each
   launch (Tyler, 2026-12-13).
 - **What it returns:** `Assignment`, `Evidence` rows as `path:line` with what the line shows, `Decision` rows
-  for the dev, and `Unread`. The script looks each evidence row up in the tree; a path the tree lacks, or a
-  line past the file's end, is set apart as not found.
+  for the dev, `Unread`, and `Fault:`. The script looks each evidence row up in the tree; a path the tree lacks, or a
+  line past the file's end, is set apart as not found. A report with no `Fault:` line still counts and reads `not given`.
 - **The summary** lists the usable evidence with paths and lines, the decisions for the dev, what was skipped,
-  failed or never launched and why, what is stale, and the time and runs spent.
+  failed or never launched and why, what is stale, and the time and runs spent. Each usable result's fault is shown
+  under its `unread`, and a section "Faults the workers met" lists each attempt whose fault says more than `none`,
+  whatever became of its report.
 - **Nothing is committed,** and GitHub is only read. Where the batch and its reports are kept is under "What is
   recorded".
 
@@ -891,6 +906,13 @@ the gate was not tried.
   fails — and what it left unread. It reports; it does not pass or fail the change. A report the script
   cannot parse is not a review, and neither is one without the word its diff file ends on, which is what
   shows that the reviewer read the diff.
+- **What a reviewer's fault is.** Each reading ends on a `Fault:` line, which the script keeps on the reading, in
+  the open review, in the stamp and in the review log, and prints beside `unread:`. A filled one is printed again on
+  a `--` line of its own, under `--status` and when the stamp is written, with the words "It is a lead and stops no
+  stamp: put right what the build can, and name it in the build report." A report with no such line still counts
+  and reads `not given`. A refused report has no reading, so its `Fault:` lines are read from the whole answer, and the fault is
+  printed under the refusal and written to the review log; that holds for a report that does not parse too. The rule
+  for a filled slot is under "Skills and agents".
 - **What becomes of a finding.** The lead fixes it, or writes why it is dismissed. Tyler sees every
   dismissal in the build report, and his word to commit and push accepts them.
 - **After fixes.** The reviewer that raised a finding reads the diff since the tree it reviewed, once. What
@@ -926,7 +948,8 @@ the gate was not tried.
 - **The record.** Each finding and its outcome is logged under the reviewer's vendor and model, for the
   scoreboard of build-order step 6. And the review sits beside the change: once the pull request is open
   and before the merge, `tools/land.py` posts a comment for each reviewer, with its brief, vendor and model, each
-  reading and what it left unread, and each finding with what became of it and why it was dismissed. A
+  reading, what it left unread and the fault it named (under `Unread`, held to the same three checks as the rest of
+  the text; `not given` when none was kept), and each finding with what became of it and why it was dismissed. A
   waived reviewer's comment says it was waived. The script reads all of it from the stamp for the pushed
   tree and the review behind that stamp, in the checkout that pushed.
 - **What a comment may hold.** A report is a model's text on a public page, so it is held to the three
@@ -980,7 +1003,14 @@ the gate was not tried.
   them. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
   commits and their diff; the script checks that text, its words against the glossary among the rest,
   adds `Closes #NN` itself and posts it. So no brief class means "may call `gh`", and the clean-up uses no
-  model.
+  model. The writer's `Fault:` line is taken off the text before any check, and the description ends where that
+  line begins, so it never reaches the pull request. The slot begins at the last `Fault:` line below the title, or
+  at the first of the `Fault:` lines straight above that one with only blank lines between, when the writer gave a
+  line for each fault. Nothing from there to the answer's end is posted, a remark under the block's closing fence
+  among it; a line higher up that opens with the slot's name stays in the description. Two known costs: an answer
+  that leaves the slot out, and whose description has such a line, loses the description from there on; and a
+  fault whose first line is carried on before a second `Fault:` line keeps that first line in the description. A
+  filled fault is written to the push agent's report as a `--` line, cut at 400 characters.
 - **The writer is Claude's small tier whoever pushed**: a git hook cannot tell which CLI ran git, and it
   has no session to spawn a native subagent from, so the run goes through `dispatch.py`. If the model
   cannot run or its text is refused, the title is the last commit's subject: a merge never waits on a
@@ -1327,3 +1357,31 @@ From the stack study, and accepted by Tyler:
   that is a link out of the repository was tripped once and its file was listed, not searched, and named on the
   search's last line; a repository whose whole path is not plain, where the allow rule is not given; and a worker's
   write that succeeds, so the trial's `written` row and its removal of the file.
+- Tried for the `Fault:` slot (2026-12-13), in a scratch clone with stand-ins for the model runs, `verify`'s record and
+  `gh`: `brief-fault` was tripped six ways, a word of the line changed, the line removed, the line indented, a brief
+  with no fenced block, a last fence left open and the line twice, each a hit, and the six briefs as built passed; a
+  second `Fault:` line in other words above the true one was a hit, and a prose line opening with a three-backtick
+  code span passed. `tools/review.py`, `tools/land.py` and `tools/idleq.py` ran against the same stand-ins from first
+  step to stamp, the fault printed and kept where "Skills and agents" says, with `not given` for a report without the
+  line, and the description of a pull request held no word of a writer's fault.
+- Tried for the `Fault:` slot on the three CLIs, five model runs of the `house-reviewer` on the medium tier, with the
+  rulebook it names removed from a scratch clone: Claude's run was accepted, and its `Fault:` named the missing file and
+  that it read the copy under `.claude/skills/` instead; ChatGPT's run was accepted, and its `Fault:` named the
+  missing file, that it read the tracked file with `git show`, and that `rg` was not available. Gemini's two runs under the brief as it stands
+  returned no report: its `read_file` failed, its shell lookup was declined by agy's plan mode, and a declined call
+  returns no answer. A third run, with a `Your reads` line added to the prompt by the trial, was accepted, and its `Fault:` named the
+  missing file, the failed `read_file`, and that it found and read the copy with the lookup. Issue #65,
+  open, holds that the `house-reviewer` brief gives no line that names its reads.
+- Seen in the review of the change that built the slot (2026-12-13), the first live one to read it: ChatGPT's
+  `bug-reviewer` filled the slot in both readings, with no fault planted. Its `rg` calls failed because `rg` was not
+  available, and in the first reading one tool result cut the middle of the diff short, which it read again in parts.
+  Gemini's gave `none` both times. Issue #108 holds both faults.
+- Not tried for the `Fault:` slot: the five fixes made after the reviewers' second readings were read back by no
+  reviewer: where the `pr-writer`'s slot begins when it is given as two lines, a fault's line carried on by one that
+  opens with a code span, a remark under the block's closing fence, and the fault of a report that does not parse, in
+  `tools/review.py` and in `tools/idleq.py`. Each was tried against a stand-in.
+- Not tried for the `Fault:` slot: a live landing, so a review comment with a fault in it on GitHub and the
+  `pr-writer`'s slot; a live idle-queue batch with the slot; the `bug-reviewer`, `tracer`, `doc-keeper`,
+  `issue-drafter` and `pr-writer` briefs with a fault planted, on any vendor; the large tier; a refused tool call and a
+  command that printed nothing, planted on purpose, where only a missing file was; and a lead in Codex or Antigravity
+  ending its report as step 0 of the `work-issue` skill says, since that step is for Claude Code.

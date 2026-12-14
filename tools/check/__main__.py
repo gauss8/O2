@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 
+import briefs  # noqa: E402, F401
 import comments  # noqa: E402, F401
 import commits  # noqa: E402
 import core  # noqa: E402

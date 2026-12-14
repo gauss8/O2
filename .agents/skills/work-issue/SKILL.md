@@ -9,12 +9,12 @@ Before asking Tyler, run `python tools/notify.py question NN "what is asked"`.
 
 ## 0. In Claude Code, start fresh
 
-The session Tyler names an issue to, the main agent, builds none of it. It starts a native subagent with
-the Agent tool: `general-purpose`, no fork, neither `model` nor `effort`, so both are the session's, and a
-prompt giving the issue, this skill and Tyler's message, quoted. That one is the lead, for steps 1 to 8; an
-issue whose lead still answers goes back to it. It sends back each question for Tyler as choices, then its
-report. The main agent asks him unchanged, sends on his answer, and does step 9 from the issue's
-worktree.
+The session Tyler names an issue to, the main agent, builds none of it. It starts a native subagent:
+`general-purpose`, no fork, neither `model` nor `effort`, and a prompt giving the issue, this skill and
+Tyler's message, quoted. That one is the lead, for steps 1 to 8; an issue whose lead still answers goes
+back to it. It sends back each question for Tyler as choices, then its report. It ends its report with
+each fault it met. The main agent asks him unchanged, sends on his answer, and does step 9 from the
+issue's worktree.
 
 ## 1. Start clean
 

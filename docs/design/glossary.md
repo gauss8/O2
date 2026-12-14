@@ -113,6 +113,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   `none` for a push to pass. Not: lead's report.
 - **slot** — a named part of a template, an issue's or a report's, that is always filled. An empty one
   reads "none".
+- **fault** — what a worker's environment did to it in one run: a tool call that was refused or failed, a command
+  that printed nothing, a file its brief names that is not there. A report names each in its `Fault:` slot. It is
+  not a fault in what the worker was handed, which `Unread`, `Missing`, `Could not place` and `Guessed` hold. A
+  text's faults, as `land.text_fault` finds them, are another thing and not this.
 - **public bar** — what any text that can reach GitHub is held to: no other project's internals, no local
   path that names a user, no token or key.
 

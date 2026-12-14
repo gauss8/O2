@@ -47,10 +47,14 @@ dispatch.py starts with nothing kept from the last, and that holds after a stop 
 batch is kept in a file and not in a conversation.
 
 What it returns is its brief's block: `Assignment`, `Evidence` rows as `path:line` and what the line shows,
-`Decision` rows for the dev, and `Unread`. A report that is not that block, closed and last in the answer,
-does not count, nor does one read while the tree moved. A block closes on a fence of the character that
-opened it, alone on its line. Each evidence row is looked up in the tree: a path that is not in it, or a line
-past the file's end, is set apart as not found and is never listed as usable.
+`Decision` rows for the dev, `Unread`, and `Fault`: what its environment did to it, a tool call that was
+refused or failed, a command that printed nothing, a file its brief names that is not there
+(tools/check/briefs.py holds that slot's one line). A report that is not that block, closed and last in the
+answer, does not count, nor does one read while the tree moved. One without a `Fault:` line does count, and
+its fault reads `not given`, as tools/review.py has it for a reviewer. A report that does not count is read
+for its `Fault:` lines all the same, and its attempt keeps what they say. A block closes on a fence of the
+character that opened it, alone on its line. Each evidence row is looked up in the tree: a path that is not
+in it, or a line past the file's end, is set apart as not found and is never listed as usable.
 
 Stopping: `--stop` leaves a mark for the batch that holds the lock, which reads it every second. The active
 run's CLI is killed, its row reads `stopped`, and nothing more starts. The mark is a file named by that one
@@ -81,9 +85,10 @@ Where things are kept, none of it committed:
     local/idleq/stop-WORD             a stop was asked of the batch whose lock holds that word
     each run                          tools/dispatch.py's log, kind `idleq`, tagged with the batch and the row
 
-The summary lists the usable evidence with paths and lines, the decisions for the dev, what was skipped,
-failed or never launched and why, what is stale, and the time and the runs spent. While a batch runs,
-`--summary` prints what was last saved and changes nothing.
+The summary lists the usable evidence with paths and lines, the decisions for the dev, each fault a worker
+met, what was skipped, failed or never launched and why, what is stale, and the time and the runs spent. A
+fault is listed whatever became of its report: it is about the run, so one read while the tree moved, or
+gone stale since, leaves it true. While a batch runs, `--summary` prints what was last saved and changes nothing.
 
 What is refused, each with a line that says why:
     a plan without both limits, with a limit that is not a whole number above zero, with under two minutes,
@@ -119,6 +124,7 @@ import dispatch  # noqa: E402
 import issue  # noqa: E402
 import review  # noqa: E402
 import verify  # noqa: E402
+from briefs import SLOT as FAULT  # noqa: E402
 from core import instruction_files  # noqa: E402
 
 ROOT = TOOLS.parent
@@ -165,7 +171,7 @@ SECTION = "## Your assignment"
 ASSIGNMENT = re.compile(r"^### +(\S+)\s*$", re.MULTILINE)
 # A fence: up to three spaces, three or more of one character, then what the line goes on with.
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-FIELD = re.compile(r"^(?:[-*]\s+)?\**(Assignment|Evidence|Decision|Unread)\**\s*:\**\s*(.*)$")
+FIELD = re.compile(rf"^(?:[-*]\s+)?\**(Assignment|Evidence|Decision|Unread|{FAULT})\**\s*:\**\s*(.*)$")
 # A row of evidence: the path, the whole of the line's number, then what the line shows. A range of lines is
 # written with no space in it, so a number that opens the claim after ` - ` stays in the claim.
 PLACE = re.compile(
@@ -449,17 +455,22 @@ def last_block(lines: list[str]) -> list[str] | str:
     return lines[start + 1 : end]
 
 
-def parsed(answer: str, assignment: str) -> tuple[list[dict], list[str], str] | str:
-    """The evidence, the decisions and the unread line of a report, or why it does not count as one."""
+def parsed(answer: str, assignment: str) -> tuple[list[dict], list[str], str, str] | str:
+    """The evidence, the decisions, the unread line and the fault of a report, or why it does not count.
+
+    The fault is what review.fault_in() reads in the block: a report never fails on that slot.
+    """
     block = last_block(answer.strip().splitlines())
     if isinstance(block, str):
         return block
     held: dict[str, list[str]] = {"assignment": [], "evidence": [], "decision": [], "unread": []}
+    # review.fault_in() reads the `Fault:` lines; here they only end the slot above them.
+    apart: list[str] = []
     last: list[str] | None = None
     for line in (line.strip() for line in block):
         field = FIELD.match(line)
         if field is not None:
-            last = held[field[1].lower()]
+            last = held.get(field[1].lower(), apart)
             last.append(field[2].strip())
         elif not line:
             last = None
@@ -488,7 +499,7 @@ def parsed(answer: str, assignment: str) -> tuple[list[dict], list[str], str] | 
     decisions = [value for value in held["decision"] if value.lower().rstrip(".") != "none"]
     if len(decisions) not in (0, len(held["decision"])):
         return "its `Decision: none` stands beside other decisions"
-    return evidence, decisions, held["unread"][0]
+    return evidence, decisions, held["unread"][0], review.fault_in(block, FIELD)
 
 
 def located(evidence: list[dict], tree: str, paths: list[str]) -> list[dict]:
@@ -676,6 +687,10 @@ def judge(
         status, why = FAILED, f"its run was {done.status}: {done.error[:300]}"
     else:
         report = parsed(done.output, row["assignment"])
+        # What a worker says of its environment is true of the run, whether or not its report counts: one
+        # that does not parse is read for its `Fault:` lines all the same.
+        refused = isinstance(report, str)
+        attempt["fault"] = review.fault_in(done.output.splitlines(), FIELD) if refused else report[3]
         if isinstance(report, str):
             status, why = FAILED, f"its report does not count: {report}"
         elif means.tree() != tree:
@@ -716,13 +731,16 @@ def summary(state: dict, tree: str, running: bool = False) -> str:
         "model runs.",
         f"Ended: {ended}.",
     ]
-    usable, decisions, apart, stale = [], [], [], []
+    usable, decisions, met, apart, stale = [], [], [], [], []
     for row in state["rows"]:
         result = result_of(row)
         for attempt in row["attempts"]:
             if "stale" in attempt:
                 kept = f"Its report: `{attempt['report']}`"
                 stale.append(f"- {label(row)}, run {attempt['n']}: {attempt['stale']}. {kept}")
+            # An attempt made before the slot was read has no fault on record.
+            if review.met(attempt.get("fault")):
+                met.append(f"- {label(row)}, run {attempt['n']}: {attempt['fault']}")
         if result is None:
             tried = f", after {len(row['attempts'])} run(s)" if row["attempts"] else ""
             why = row["why"] or "never launched"
@@ -743,11 +761,13 @@ def summary(state: dict, tree: str, running: bool = False) -> str:
             if entry["missing"]:
                 usable.append(f"- not found, {entry['missing']}: `{entry['path']}:{entry['line']}` — {entry['claim']}")
         usable.append(f"- unread: {result['unread']}")
+        usable.append(f"- fault: {result.get('fault', review.NOT_GIVEN)}")
         if row["why"]:
             usable.append(f"- {row['why']}")
         decisions += [f"- {label(row)}: {question}" for question in result["decisions"]]
     lines += ["", "## Usable evidence", *(usable or ["", "none"])]
     lines += ["", "## Decisions for the dev", "", *(decisions or ["none"])]
+    lines += ["", "## Faults the workers met", "", *(met or ["none"])]
     lines += ["", "## Skipped, failed or not launched", "", *(apart or ["none"])]
     lines += ["", "## Stale", "", *(stale or ["none"])]
     return "\n".join(lines) + "\n"

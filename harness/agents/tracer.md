@@ -85,4 +85,6 @@ Evidence: <path>:<line> — <what this line shows, in one sentence>
 Decision: <a question only the dev can answer, and the lines that raise it; or none>
 
 Unread: <what you meant to read and could not, and why; or none>
+
+Fault: <each tool call that was refused or failed, each command that printed nothing, and each file this brief names that is not there, with what you did then; or none>
 ```
