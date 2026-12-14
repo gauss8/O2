@@ -601,6 +601,70 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
   hooks reported; what a search or a shell command read. In one run's view (`--reads ID`), the not-known part also
   counts each search pattern the hook shortened, on its own line.
 
+**Which issue a record belongs to**
+
+Few records name an issue outright; the rest are joined to one through another record. The usage report for
+one issue is a plan, issue #131, and it reads the logs by the rules below. A record that no rule ties to one
+issue, or that two rules tie to two, is left unassigned, and a count that it would add to is shown as partial.
+
+- **A run of `verify` or of `tools/check`**: its `issue` field. `tools/check/commits.py` reads it from a branch
+  named `NN-short-name`; any other branch, and a detached HEAD, gives none. The branch is the one checked out
+  in the worktree whose `tools/` ran, wherever the command was typed.
+- **A hit**: the issue of the run its `run` field names. A hit with no run, as `tools/issue.py` logs them and
+  as every hit before 2026-12-09 was, belongs to none.
+- **A model run, by its tags**: a run of the kind `idleq` names its issue in `issue`, and one of the kind
+  `pr-text` names its branch in `branch`, read as a gate run's branch is. A run of the kind `review` names its
+  review's id. A `council` run, a `readtrial` run and a run of an older kind in the log, as `smoke` or `probe`,
+  name no issue.
+- **A model run, by its worker's hook records**: those that carry its `dispatch_id` name in `worktree` the
+  worktree its CLI ran in, the one whose `tools/` started the run, and a worktree under `local/wt/NN` is issue
+  NN's. A run with no `dispatch_id`, as every one logged before ids were, and a run none of whose hooks
+  reported, are joined this way to nothing.
+- **A review**: each record of the review log names the review's id and its author, and no issue and no
+  branch. The issue is in the review's state, `o2-review.json` in that worktree's own git directory, which its
+  next review replaces and which goes when the worktree does. So a review belongs to the issue that the model
+  runs tagged with its id belong to.
+- **A record of the session log**: its two worktree fields. A record whose fields name `local/wt/NN`, and no
+  other issue's worktree, is issue NN's. The records of one session and one agent id are one agent's, so a
+  native subagent whose calls name one issue's worktree and no other's carries its other records with it: its
+  shell commands, which name no path, among them. The main agent's own records, those with no agent id, belong
+  to an issue only by their own fields: in an idle period it works for several issues from one folder.
+
+**The token counts each CLI gives**
+
+Only a model run carries a count of tokens: `usage` in its record, each whole number its CLI reported, under
+the CLI's name for it. A session, a native subagent and a tool call carry none, since no hook reports tokens;
+the end of a Claude Code `Agent` call keeps no count among its sizes. A review's readings and a council's steps
+are counted through their model runs.
+
+| | Claude, `claude -p` | ChatGPT, `codex exec` | Gemini, `agy -p` |
+|---|---|---|---|
+| Kept | `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` | `total_tokens` alone, read from the line `tokens used` that Codex prints on stderr | `input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`, `total_tokens` |
+| Input | `input_tokens` holds no token read from or written to a cache | in the total, less what was read from a cache | `input_tokens`, which holds no token read from a cache |
+| Output and reasoning | `output_tokens`, the reasoning inside it and not given apart | in the total, the reasoning inside it and not given apart | `output_tokens`; `thinking_tokens` is a part of it, not more |
+| Cache reads | `cache_read_input_tokens` | not kept, and not in the total | `cache_read_tokens`, in no other field |
+| Cache writes | `cache_creation_input_tokens` | in the total, not given apart | not given |
+| Total | none given | input not read from a cache, plus output, over the whole run | `input_tokens` plus `output_tokens` |
+| How it is known | Anthropic's Messages API reference | Codex 0.177.4's source, `blended_total`, and OpenAI's API reference | the run log, 91 Gemini runs up to 2026-12-14: `total_tokens` is `input_tokens` plus `output_tokens` in all 91, `thinking_tokens` is never more than `output_tokens`, and `cache_read_tokens` passes `input_tokens` in 84 |
+
+- **Distinct**: input, output, reasoning, cache reads and cache writes each stay a count of their own wherever
+  a CLI gives them apart. A part is never added to the count that holds it: Gemini's `thinking_tokens` to its
+  `output_tokens`, or either to its `total_tokens`.
+- **The one total all three give**: tokens not read from a cache, plus output. It is Claude's `input_tokens`,
+  `cache_creation_input_tokens` and `output_tokens` added, and Codex's and Gemini's `total_tokens` as kept. Only
+  this total is added across vendors.
+- **The total with cache reads**: for Claude, its four fields added; for Gemini, `total_tokens` and
+  `cache_read_tokens` added. Codex's run keeps no count of cache reads, so this total is not made for it, and it
+  is never added to the first.
+- **Not the same count**: the `total_tokens` of a Codex run's record is Codex's blended total, not the field
+  Codex itself calls `total_tokens`, which also holds the cache reads.
+- **Sizes stay sizes**: a tool call's sizes, its lines, files, matches and characters, are kept and shown in
+  their own units: never turned into tokens, and never added to a count of tokens.
+- **A missing count is unknown**, never zero: a run that reported none, a run that ended before its CLI
+  answered, and every count a CLI does not give apart.
+- Not checked: whether `claude -p` and `agy -p` report a whole run's tokens or its last call's alone. Codex's
+  is the whole run's.
+
 **What a tool call waits**, measured on Tyler's PC, 25 runs each
 
 - The adapter takes about 80 ms for one event (the measurement at the end of this list); starting Python alone is
