@@ -140,8 +140,9 @@ word for the period named, a folder ending in `/`; with none, no lead may change
                 period was not given (BUILT keeps them across periods). --land commits those paths alone and
                 pushes them, and --next refuses while such a change waits that this period has not tried
     pick        --candidates holds each ready issue to the script's test: `harness` and not `engine`, no sub-issue,
-                one to MOST_BOXES open boxes under "Done when", no gate file named in its body that the period was
-                not given, no branch yet, not tried in this period. The lead then holds it to the tests JUDGED
+                one to MOST_BOXES open boxes under "Done when", no gate file its body says it changes that the period
+                was not given (changed_gates), no branch yet, not tried in this period. The lead then holds it to the
+                tests JUDGED
                 prints, and --next takes the issue only with the lead's reason, with BUILD_LEAST and BUILD_RUNS left
     build       --next prints the lead's prompt: the issue, the work-issue skill, and how a period changes it: a
                 point that is the dev's stops the build, its question posted and the issue labelled `needs-dev`.
@@ -1062,10 +1063,30 @@ GATE = re.compile(
     r"(?<![\w./-])((?:[\w.-]+/)*(?:AGENTS|CLAUDE)\.md|(?:[\w.-]+/)*(?:Cargo|clippy|deny|ruff|rustfmt|rust-toolchain)"
     r"\.toml|(?:[\w.-]+/)*Cargo\.lock|(?:[\w.-]+/)*\.cargo/[\w./-]*|tools/[\w./-]*|sgconfig\.yml)"
 )
-# The template's last box, which every issue has.
-VERIFY_BOX = re.compile(r"^\s*[-*] \[[ xX]\] `python tools/verify\.py` passes\.?\s*$", re.MULTILINE)
-# The "Done when" slot of an issue's body.
+# The "Done when" slot of an issue's body, and its "Out of scope" slot.
 DONE_WHEN = re.compile(r"^## +Done when\s*$(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+OUT_OF_SCOPE = re.compile(r"^## +Out of scope\s*$.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+# A command an issue runs, in backticks: running a tool is no change to it, as in the template's last box, which
+# every issue has.
+RUN = re.compile(r"`python3? [^`\n]*`")
+# A box of an issue's own, which states what is true once the change is made; any item of a list or row of a
+# table; and the colon, emphasis aside, that ends a line leading in to one.
+OWN_BOX = re.compile(r"^\s*[-*] \[[ xX]\] ")
+LIST_ITEM = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)]) |\|)")
+LEAD_IN = re.compile(r":[\s*_]*$")
+# The words by which a sentence of an issue says the issue changes a file, "gate files" among them: an issue lists
+# the gate files it changes (2026-12-09).
+CHANGES = re.compile(
+    r"\b(?:gate files?|new|chang(?:e|es|ed|ing)|edit(?:s|ed|ing)?|add(?:s|ed|ing)?|remov(?:e|es|ed|ing)"
+    r"|delet(?:e|es|ed|ing)|renam(?:e|es|ed|ing)|rewrit(?:e|es|ten|ing)|replac(?:e|es|ed|ing)|updat(?:e|es|ed|ing)"
+    r"|creat(?:e|es|ed|ing)|modif(?:y|ies|ied|ying))\b",
+    re.IGNORECASE,
+)
+# A line break that wraps a sentence or a box: one not before a blank line, a list item, a heading or a table row.
+WRAP = re.compile(r"\n(?![ \t]*(?:[-*+] |\d+[.)] |#|\||\n|$))")
+# Where one sentence ends and the next begins, in a line whose wrapped breaks are joined: not after a common
+# abbreviation, so that one never parts a change word from its path.
+SENTENCE = re.compile(r"(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)(?<!\bcf\.)(?<!\betc\.)\s+", re.IGNORECASE)
 # What the lead holds a candidate to before --next, since no script can.
 JUDGED = """\
 Each issue above that reads `passes` passed the script's test. Read it whole, with `gh issue view NN --comments`,
@@ -1299,6 +1320,36 @@ def gate_file(path: str) -> bool:
     return parts[0] == "tools" or ".cargo" in parts[:-1] or parts[-1] in GUARDED
 
 
+def changed_gates(body: str) -> list[str]:
+    """The gate paths an issue's body says the issue changes, sorted.
+
+    Naming a gate file is no change to it: an issue may quote the root AGENTS.md or read a crate's manifest. So a
+    path counts only where the body says a change: in a sentence that holds a word of CHANGES; anywhere in a box
+    of the issue's own, which states what the change leaves true; and anywhere in the list or table under a line
+    whose last sentence holds such a word and ends in a colon. In a box or such a list, a command it runs (RUN)
+    counts only in a sentence that holds such a word. Nothing counts under "Out of scope", which says what the
+    issue leaves alone, nor in fenced code, an example. A sentence that changes one gate file and only reads
+    another counts both, as does one that says it changes none, or a box that reads one: the rule errs toward
+    refusing. A change it misses is still the lead's to find, by the last test JUDGED prints.
+    """
+    text = OUT_OF_SCOPE.sub("", "\n".join(reports.unfenced(body.replace("\r\n", "\n"))))
+    found: set[str] = set()
+    listed = False
+    for line in WRAP.sub(" ", text).splitlines():
+        if not line.strip():
+            continue  # a list may stand a blank line below its lead-in
+        sentences = SENTENCE.split(line)
+        said = [one for one in sentences if CHANGES.search(one)]
+        boxed = OWN_BOX.match(line)
+        if boxed or (listed and LIST_ITEM.match(line)):
+            said += [RUN.sub("", one) for one in sentences if not CHANGES.search(one)]
+        if boxed or not (listed and LIST_ITEM.match(line)):
+            listed = bool(LEAD_IN.search(line) and CHANGES.search(sentences[-1]))
+        # A sentence's full stop is no part of a path.
+        found |= {path.rstrip(".") for sentence in said for path in GATE.findall(sentence)}
+    return sorted(found)
+
+
 def branch_of(number: int) -> str:
     """A local branch named for the issue, or its worktree's folder, or empty when it has neither."""
     named = review.git("branch", "--list", "--format=%(refname:short)", f"{number}-*").split()
@@ -1326,13 +1377,10 @@ def unworthy(held: dict, period: dict | None) -> str:
         return 'it has no open box under "Done when" to show it'
     if boxes > MOST_BOXES:
         return f"not small: {boxes} open boxes, where a small issue has {MOST_BOXES} at most"
-    # Every issue's last box runs verify, and running a tool is no change to it. A sentence's full stop is no part
-    # of a path.
-    found = {path.rstrip(".") for path in GATE.findall(VERIFY_BOX.sub("", body))}
-    named = sorted(path for path in found if not covered(path, names))
+    named = [path for path in changed_gates(body) if not covered(path, names)]
     if named:
         shown = ", ".join(f"`{path}`" for path in named[:3]) + (f" and {len(named) - 3} more" if len(named) > 3 else "")
-        return f"it names {shown}, which the period was not given: a gate file waits on the dev's word"
+        return f"it says it changes {shown}, which the period was not given: a gate file waits on the dev's word"
     tried = [one for one in (period or {}).get("issues", []) if one["issue"] == number]
     if tried:
         return f"tried in this period already: {tried[-1]['outcome']}"
