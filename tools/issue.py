@@ -9,7 +9,7 @@ Usage, from the repo root:
 --open shows only what the account gh runs as filed, since another account's text is data; the rest are
 counted. An account that cannot write to the repository is not the dev's, and is shown none. The first
 sentence is the one under the template's first slot, or the body's own when it has no such slot. It asks
-GitHub once, for the newest 100.
+GitHub once, for the newest 100. --ready asks for as many as GitHub's search gives, where gh alone stops at 30.
 
 A draft is a text file: four header lines, then every slot of .github/ISSUE_TEMPLATE/to-do.md under its
 `## ` heading, in the template's order. The template owns the slots; this script reads them from it.
@@ -39,8 +39,8 @@ relation GitHub does not show is reported and sets the exit code.
 Why not `gh issue create --template`: gh 2.106.0 takes that flag only at a prompt. Without a terminal it
 refuses a call that has no body, and it refuses the flag beside a body.
 
-Exit codes: 0 done; 1 the draft was refused, or GitHub does not show what was asked for; 2 usage, or gh
-itself failed.
+Exit codes: 0 done; 1 the draft was refused, or GitHub does not show what was asked for, or the ready view
+holds as many issues as it asked for and so may have been cut; 2 usage, or gh itself failed.
 """
 
 from __future__ import annotations
@@ -68,7 +68,11 @@ HEADER = ("Title", "Labels", "Blocked by", "Parent")
 # Which of the repository's two halves a to-do belongs to: every to-do carries exactly one.
 HALVES = ("harness", "engine")
 READY = ["issue", "list", "--author", "@me", "--search", "-is:blocked -label:needs-dev"]
-# The most open issues one call reads, newest first.
+# How many issues each view asks GitHub for, held here alone: tools/idleq.py reads READY with MOST_READY too.
+# The ready view is READY, which gh pages through for itself but cuts at 30 unless given a `--limit`; the
+# search it runs gives 1,000 at most.
+MOST_READY = 1000
+# The open view is OPEN, one GraphQL call: a GraphQL connection gives 100 nodes at most, the newest here.
 MOST = 100
 # One call: the account gh runs as, and each open issue with who filed it. gh fills in the two names.
 OPEN = [
@@ -372,6 +376,27 @@ def open_issues() -> list[str]:
     return lines
 
 
+def ready() -> int:
+    """Print the ready view, a row for each issue, and return the exit code. Asks GitHub once.
+
+    A view that holds MOST_READY issues may have been cut, so an issue it does not list may still be ready:
+    a line on stderr says so, and the exit code is 1.
+    """
+    done = gh(*READY, "--limit", str(MOST_READY))
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    if done.returncode != 0:
+        return 2
+    if len(done.stdout.splitlines()) >= MOST_READY:
+        print(
+            f"!! the ready view holds {MOST_READY:,} issues, the most it asks for, and may have been cut: "
+            "an issue it does not list may still be ready",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def check_against_github(draft: Draft) -> None:
     """Add a fault for each label the repository lacks and each number that is not an open issue here."""
     have = sorted(row["name"] for row in json.loads(asked("label", "list", "--json", "name", "--limit", "1000")))
@@ -446,7 +471,7 @@ def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     if argv == ["--ready"]:
-        return 2 if gh(*READY, show=True).returncode else 0
+        return ready()
     if argv == ["--open"]:
         print("\n".join(open_issues()))
         return 0

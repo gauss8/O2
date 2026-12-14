@@ -717,11 +717,13 @@ in-person checks sit once they resume is not decided.
   ruling, and `harness` or `engine` for which of the repository's two halves it belongs to. A step's parent
   is `harness`; each piece of step 4 that writes under `crates/` is `engine` when it is filed, so that a
   builder worker builds it (Tyler, 2026-12-12). A label names a role, never a person.
-- The ready view is a search, `gh issue list --author @me --search "-is:blocked -label:needs-dev"`, and
-  `python tools/issue.py --ready` runs it. The search uses no sub-issue filter, so a parent issue that
-  nothing blocks is listed beside the work that can start. GitHub's `has:parent-issue`, `no:parent-issue`,
-  `has:sub-issue` and `no:sub-issue` filters were tried on gh 2.106.0, and each filters on the relation
-  its name gives.
+- The ready view is a search, `gh issue list --author @me --search "-is:blocked -label:needs-dev" --limit 1000`,
+  and `python tools/issue.py --ready` runs it. It asks for `MOST_READY`, 1,000 in `tools/issue.py`, the most
+  GitHub's search gives: gh's default of 30 would cut the view. A view that holds 1,000 may have been cut; the
+  tool then says so on stderr and exits 1. A gh failure exits 2, and gh's stderr is shown. The search uses no
+  sub-issue filter, so a parent issue that nothing blocks is listed beside the work that can start. GitHub's
+  `has:parent-issue`, `no:parent-issue`, `has:sub-issue` and `no:sub-issue` filters were tried on gh
+  2.106.0, and each filters on the relation its name gives.
 - `python tools/issue.py --open` lists the whole backlog that the account `gh` runs as filed: every open
   issue, newest first, one line each, with its number, title, labels and the first sentence under "What and
   why", cut to 140 characters. A body with no such slot, or with nothing under it, gives its own first
