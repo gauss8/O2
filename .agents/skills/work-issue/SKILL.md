@@ -13,9 +13,8 @@ run `python tools/notify.py question NN "what is asked"`.
 The session Tyler names an issue to, the main agent, builds none of it. It starts a native subagent:
 `general-purpose`, no fork, neither `model` nor `effort`, prompted with the issue, this skill and
 Tyler's message, quoted. It is the lead, for steps 1 to 8; an issue whose lead still answers goes
-back to it. It sends back each question for Tyler, then its report. It ends its report with
-each fault it met. The main agent asks him unchanged, sends on his answer, and does step 9 from the
-issue's worktree. While Tyler is away, `tools/idleq.py`'s idle period runs instead.
+back to it. It sends back each question for Tyler, then its report, ending with each fault it met.
+The main agent asks him unchanged, sends on his answer, and does step 9 from the issue's worktree. While Tyler is away, `tools/idleq.py`'s idle period runs instead.
 
 ## 1. Start clean
 
@@ -29,7 +28,6 @@ Run `gh issue view NN`, then with `--comments`.
 
 - `python tools/issue.py --ready` lists it; a blocked or `needs-dev` issue does not start: tell Tyler.
 - List the gate files it changes; ask him by path for each his message did not name; build the rest.
-- A point the issue leaves to him is asked before the build rests on it.
 
 Done when you can say what will show each box, and which gate files his message named.
 
@@ -42,6 +40,8 @@ Done when `git status -sb` shows that branch.
 
 ## 4. Build
 
+- Before the first edit, sort the issue by "Before the build" in `docs/design/harness.md`; routine work runs
+  nothing more.
 - An `engine` issue is a builder worker's; no brief for one exists: ask Tyler.
 - A new gate is tripped once, in a scratch clone.
 - An `AGENTS.md` line waits on Tyler, with its cost against the budget.

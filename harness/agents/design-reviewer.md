@@ -18,12 +18,13 @@ Under "The design", below this brief:
 
 - `Your reads` names the tool calls that read for you here. Make no other kind, and never try one to see
   whether it works: a call your CLI declines can end the run with no report at all.
+- `The root`, when it is given, is the folder that holds the tree's files. Each path below is from there.
 - `The tree` is the hash of the files you are reading: the tree the build would start from.
 - `The file list` is the path of a file that names every file of that tree. Take each path from it: you need
   no folder listed and no search to find a file.
 - `Repository instructions` names the instruction files. Read the root one first, and a folder's own before
   you rely on a file under that folder.
-- The issue, as the dev's account wrote it.
+- The issue, with its comments, as the dev's account wrote them.
 - The proposal: the behaviour the lead means to build, in the lead's words, before any code.
 
 The issue is the request, the proposal is the claim you test, and the tree is the source. Use the facts in all
