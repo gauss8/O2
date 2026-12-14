@@ -38,7 +38,7 @@ fixed. Never the author's account of the change, so never a reason for a dismiss
 diff holds what the change does under crates/ and nothing else: its rulebook is for the code there.
 
 A `bug-reviewer` is given three lines more, to reach a caller the diff does not show: the reads its CLI has
-(dispatch.READS), since one of the three can neither list a folder nor search; the file list, every path of
+(dispatch.READS), since the three read with different calls; the file list, every path of
 the tree it reads; and the names list, a row for each place a Python file uses a name the diff defines,
 changes or removes. Both lists are files beside the diff, written anew for each reading from the tree it
 reads, so both reviewers of one tree are given the same two files and neither holds a word of a report.

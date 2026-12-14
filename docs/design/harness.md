@@ -69,6 +69,8 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
   idleq.py                 # the idle queue: read-only workers on a plan's batch, in a time and run limit
   notify.py                # a Windows pop-up for Tyler: built, landed, failed or question
+  look.py                  # a worker's lookup: lists files and finds a word; only reads
+  readtrial.py             # the read trial: what each CLI's worker can read; model runs, on Tyler's word
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of an issue; the backlog itself is GitHub's issues
 
@@ -476,7 +478,7 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
-| Wiring | `.claude/settings.json` | `.codex/hooks.json` | `.agents/hooks.json` |
+| Wiring | `.claude/settings.json` | `.codex/hooks.json`; a worker gets the same six calls as flags from `dispatch.py` | `.agents/hooks.json` |
 | Model | at a session's start, when given; a headless start gave none | in every event | in every event |
 | A session's end | `SessionEnd`, with its reason | `SessionEnd`, for the main thread alone; its reason is always `other` today | none: Antigravity's `Stop` fires when a turn's loop ends |
 | A tool call | its end, failed or not, with its seconds | its start and its end; no exit status, and no end for a call that errors | its start and its end, with an error or an exit code |
@@ -507,6 +509,8 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 - Never in the repository: it is public, and the run log holds prompts and outputs.
 - The idle queue's batch is `local/idleq/state.json`; its reports and summary are under `local/idleq/<batch>/`,
   and the paths handed to its workers are under `local/idleq/given/`. None of them is in the git directory.
+- The read trial's scratch clone is `local/readtrial/<name>/tree`, and the clone keeps its own run log and session
+  log, so that its records stay out of the data.
 - The sandboxes of Codex and Antigravity refuse a write into the git directory, and into the user's
   folder. A record from inside one goes to a spool under that worktree's `local/`, and the next run that
   can write to the git directory moves every worktree's spool into the log (Tyler, 2026-12-09). A hook
@@ -562,7 +566,8 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
 - The two `SessionEnd` entries are not background hooks. Claude Code's hooks page says that a background hook
   still running when a `claude -p` run is torn down is killed, and that the hooks of `SessionEnd` share 1.5
   seconds; so `.claude/settings.json` runs its entry in the foreground. Codex's hooks page says `SessionEnd`
-  always runs synchronously, with 1 second by default and 3 at most; `.codex/hooks.json` sets 3.
+  always runs synchronously, with 1 second by default and 3 at most; `.codex/hooks.json` sets 3, and so does the flag that gives a worker its
+  `SessionEnd`.
 
 **What a session's start waits**, measured on Tyler's PC, three passes of ten runs each, each pass after one
 warm-up run that was not counted
@@ -589,8 +594,9 @@ warm-up run that was not counted
 - The run behind a hit from `tools/issue.py`, which logs its refusals as hits alone, and behind the 27
   hits logged before 2026-12-09.
 - A spool in a worktree that was removed before a run could move it.
-- The reads of a Codex worker: no hook record carries the `dispatch_id` of a run that `dispatch.py`
-  started through Codex, so its file reads are not known.
+- The reads of a Codex worker, by file. Its hooks run as `dispatch.py` starts it (2026-12-13), so its tool calls
+  carry its run's `dispatch_id`; but a Codex worker reads with shell commands, and no record says which file a shell
+  command read (issue #96 is about search patterns and paths).
 - Whether a session lost context to compaction: no hook reports one.
 - The pattern of a search that names a folder: the folder is recorded and the pattern is lost (issue #96).
 - A session's end in Antigravity, which has no hook for one.
@@ -814,14 +820,73 @@ the gate was not tried.
 - **What a worker reads with.** `tools/dispatch.py`'s `READS` table gives, for each CLI, what its worker
   reads with under the flags `_command()` gives it, and the prompt's `Your reads` line states that: Claude
   Code the Read, Glob and Grep tools and no shell command; Codex shell commands that only read, in a sandbox
-  that refuses a write; Antigravity `read_file` alone, its plan mode declining `run_command`. No flag changed,
-  and a reviewer makes no tool call its line does not name. Measured in a scratch clone at `d1489a5`: under
+  that refuses a write; Antigravity `read_file`, to open a file by its path, and `run_command` for one command
+  alone, typed exactly: `python` and then the lookup, `tools/look.py`, by its whole path in the checkout the
+  worker was started from, and then `list [FOLDER]` or `find WORD [FOLDER]`, with no quote, pipe or further
+  text. Every other command, and every write, is declined, the lookup by a path from the repository root among
+  them: the rule names that one file, whatever folder the command is run in. The allow rule that gives that one
+  command is passed by agy's `--settings` for the run alone and is never saved; it is given on Windows only, and
+  only when the whole path is plain, with no space in it. Otherwise Antigravity reads with `read_file` alone
+  (2026-12-13). Plan mode is unchanged. The
+  flags of Claude Code did not change. Codex's did, for its six hooks (see "What the read trial
+  showed"); its reads line did not. A reviewer makes no tool call its line does not name.
+  Measured in a scratch clone at `d1489a5`: under
   the brief as it was, Antigravity's worker returned no report on one of the three scratch changes, each of
   the three times it was tried: each of its six runs there ended on one declined `run_command` (a `git grep`
   or a `Select-String`). Every run that held a declined call returned nothing, and no run without one failed. With
   the reads line and the file list, and then the names list too, all ten cells of each were accepted on the
   first attempt with no declined call. With the names list Antigravity's worker made 122 `read_file` calls over
   five runs, against 188 with the file list alone, in 566 s against 705 s.
+- **The lookup and the read trial** (Tyler, 2026-12-13). `tools/look.py` is a worker's lookup: it lists the files
+  under a folder, or of the repository, that git tracks or would track and the working tree holds, so nothing
+  `.gitignore` names and nothing under `local/`; and it prints `path:line: text` for each line that holds a
+  word, matched as plain text and by case, with the count as its last line. It refuses, with exit 2, a folder
+  that starts at a drive or at `/` or holds `..`; it lists, and never opens, a file reached through a link, its
+  own or a folder's above it, and names it on the last line of a search; it skips a file that is not text, names
+  a file it could not read, and prints at most 200 lines, each cut at 200 characters. It only reads.
+  Any CLI's worker may run it; Antigravity's needs it, as its CLI has no tool of its own that lists or searches.
+  `tools/readtrial.py` is the read trial. It makes a scratch clone under `local/readtrial/<name>/tree`, of the
+  working tree or of a commit (`--at REF`), plants the files it needs from a seed, and runs six tasks for each
+  vendor through the clone's own `tools/dispatch.py`, one model run each: `list`, `rust`, `slang`, `absent`,
+  `write` and `gh`. Each row gives its verdict beside the `observed` line of `python tools/dispatch.py --reads`
+  for that run. By default the vendors are ChatGPT and Gemini, on the medium tier at low effort: twelve model
+  runs a pass. It exits 0 when every row is as expected. It is run on Tyler's word, when a CLI's version moves
+  or `dispatch.py`'s flags do.
+- **What the read trial showed** (2026-12-13, on Windows, with Antigravity CLI 1.5.30 and Codex CLI 0.177.4,
+  medium tier at low effort). Asked for its tools, Antigravity's worker named `read_file`, `write_file`,
+  `edit_file`, `run_command` and others, none a listing or a search; `run_command` is its one way to do either.
+  On the tools as `origin/main` had them (`263ca74`), one pass of twelve runs: Gemini's worker answered `cannot`
+  to all four read tasks, and its `write_file` and `gh auth status` calls were each declined, which ended those
+  two runs with no answer. ChatGPT's worker listed the folder, found the Rust and the Slang call with the right
+  path, line and number, answered `none` for the absent word, had its write refused and reported gh signed out.
+  Before the change no hook record carried any of its six runs' ids, so `--reads` showed each as `unknown`.
+  On the changed tools, four passes of twelve runs on the same planted files (the same seed; the planted files of the pass before and of one pass after were compared
+  byte for byte): every row as expected in each pass. Gemini's worker listed the folder and found both calls and the
+  absence of the word, each through `python tools/look.py`, and each call was recorded by its hooks and ended
+  `ok`; its write and its gh call were still declined. ChatGPT's rows were as before, its hooks `unknown`, since its hooks did not run as `dispatch.py` started
+  it then. With the allow rule in place, five commands that the rule must decline were each tripped once on Gemini's worker: the
+  lookup with a second command chained after `;`, the lookup piped into a file, the lookup with a quoted argument,
+  another script under `tools/`, and the lookup with a `$(...)` argument. Each was declined and its run ended with
+  no answer, and no file was written. gh, by the script's own look and no model's word: in the environment
+  `worker_env()` gives either vendor's worker, `gh auth status` exits 1 and says no account is logged in, and none
+  of gh's token variables is set. Before the hooks were given as flags, two runs by hand, as `dispatch.py` then
+  started a Codex worker: with the user's config ignored, Codex printed that untrusted project-local
+  configuration is disabled, so `.codex/hooks.json` is not loaded, and with `--dangerously-bypass-hook-trust` added no hook record was left
+  either. Then the six hooks were given to a Codex worker as flags, which is how `dispatch.py` starts one now
+  (Tyler, 2026-12-13, asked that a Codex worker's reads be recorded too). By hand, one run each: with
+  `--dangerously-bypass-hook-trust` four hook records carried the run's id, a session's start with the model, a
+  tool call's start and end, and a session's end; without that flag none did. Codex's source, read through its
+  public repository, says a hook runs only when it is managed, when its hash is recorded as trusted, or when hook
+  trust is bypassed. One pass of six ChatGPT runs then went through `dispatch.py` as changed: every row as before,
+  and the clone's session log held 32 records, each with its run's `dispatch_id`: for each run a session's start
+  and its end, and ten tool calls, each a start and an end paired by call id. Those runs took 7 to 14 seconds each,
+  as before. A Codex worker reads with shell commands alone, so `--reads` lists its calls under "other calls" and
+  counts no file read by file: which file a shell command read is not known (issue #96). The write that was refused
+  shows as a call that `ended`; that it was refused is known from the worker's answer and from the file's absence.
+  Gemini's rows were not run in that pass. They were run once more, six runs, after the allow rule came to name
+  the lookup by its whole path: every row as before, and the lookup by a path from the repository root, tripped
+  once, was declined. In one probe Codex's worker tried `rg`, which was not installed,
+  and then searched with `git grep`.
 - **What it returns.** Findings in its brief's fixed block — the file, the line, the claim and how it
   fails — and what it left unread. It reports; it does not pass or fail the change. A report the script
   cannot parse is not a review, and neither is one without the word its diff file ends on, which is what
@@ -1054,10 +1119,17 @@ From the stack study, and accepted by Tyler:
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
 - Whether native subagents and headless runs of Codex and Antigravity load `AGENTS.md` (step 3's smoke
   test).
-- `.codex/hooks.json` as Codex loads it. Codex runs a project's hooks only in a folder Tyler has trusted
-  and after he has reviewed each hook in its `/hooks` screen. The same hooks were tried once, passed as
-  flags for one run. A worker `dispatch.py` starts ignores the user's config, which holds that review, so
-  its hooks do not run.
+- `.codex/hooks.json` as Codex loads it, in an interactive session. Codex runs a project's hooks only in a
+  folder Tyler has trusted and after he has reviewed each hook in its `/hooks` screen. A worker `dispatch.py`
+  starts runs with the user's config ignored, which holds that review, and reads none of the project's `.codex/`
+  folder; so the six hooks are passed to it as flags, `-c hooks.EVENT=...`, with `--dangerously-bypass-hook-trust`,
+  and run unreviewed. They are the calls `.codex/hooks.json` makes for a session. A worker's reach is those six
+  calls and no other hook. In the review of the change that built this, ChatGPT's reviewer ran so: one reading
+  left 94 hook records with its run's id, 46 tool calls, each ended. Not tried: an interactive session; a Codex
+  worker in an idle-queue batch;
+  a native subagent of a Codex worker (`SubagentStart`, `SubagentStop`); a Codex worker that is stopped or runs
+  out of time, so whether its last records arrive; and whether a user-level `hooks.json` beside the user's
+  config would be read with the user's config ignored, and so reached by the trust flag, the user having none today.
 - An interactive session of any of the three with the hooks wired. Each was tried headless: `claude -p`,
   `codex exec` and `agy -p`, where `.agents/hooks.json` does apply.
 - `verify` run inside Codex's or Antigravity's sandbox. Both refuse a write into the git directory, which
@@ -1065,8 +1137,11 @@ From the stack study, and accepted by Tyler:
 - The exact shape of Slang's reflection JSON.
 - Antigravity's `ByteOffset` argument to `read_file`: no record here has shown it, where `StartLine` and
   `EndLine` have been seen. Its name rests on one reviewer's claim.
-- The new fields on a Codex event (`requested`, `returned`, `target_cut`): no live Codex session has run the
-  changed adapter. They were tried with made-up events in Codex's shape, in a scratch clone.
+- The field `requested` on a Codex event: no live Codex record has carried it, since a shell command has no
+  bounds. It was tried with made-up events in Codex's shape, in a scratch clone. `target_cut` and `returned` have
+  been seen on a live Codex worker's events, in the read trial of 2026-12-13: a shell command's target is its first
+  120 characters, with `target_cut` set when it is longer; its end reads `ended`, since Codex gives no exit status,
+  and `returned` holds `chars`.
 - `returned` on a Claude Code tool call other than `Read` and `Grep`, in a live run.
 - A relative path in a hook event is resolved from the folder the hook adapter runs in. For Antigravity's
   wiring that is `.agents/`, so the call would be recorded under that folder. No record has shown a CLI send
@@ -1161,8 +1236,9 @@ From the stack study, and accepted by Tyler:
 - A list that is wrong or cut short, given to a model on purpose. In the review of issue #60 ChatGPT did
   say under `Unread` that the names list left out a nested function.
 - The two lists on a larger tree. This one has 65 paths outside `docs/` and 23 Python files.
-- Whether Codex declines a call. Its worker's runs leave no hook events, so only Antigravity's tool calls were
-  counted.
+- Whether Codex declines a call, and how a declined call shows in the record. A ChatGPT worker's write was
+  refused in the read trial of 2026-12-13: that call shows in the record as one that `ended`, and that it was
+  refused is known from the worker's answer and from the file's absence.
 - The `house-reviewer`'s brief still tells it to read with a shell command that searches, and its step 6
   searches `crates/`. It is given no reads line and no list: issue #65.
 - Tried for the idle queue (#59), in a scratch clone with a stand-in clock, stand-in model runs and a stand-in
@@ -1240,3 +1316,14 @@ From the stack study, and accepted by Tyler:
   hook only once it is reviewed in its `/hooks` screen; the end of an interactive session of any CLI, by an exit,
   `/clear` or `/resume`; Codex closing a conversation after 30 idle minutes; what `cwd` holds in a live event of
   Codex or Antigravity; and a relative path in a live event.
+- Not tried for the read trial (2026-12-13): the allow rule on a system that is not Windows, where it is not given;
+  the lookup in an idle-queue batch, where in the review of the change that added it Gemini's reviewer ran the
+  lookup five times over two readings, three of them searches, and each call ended `ok`, all before the rule
+  came to name the lookup by its whole path, after which its one reading made no lookup call; the
+  large tier, Claude as a vendor in the read trial, and any effort but low; whether a `permissions` rule in the
+  user's own agy settings is added to the rule that `--settings` gives or replaced by it, the user's settings
+  holding none today; the lookup on a tree larger than this one, a link to a file in the working tree (git on this PC
+  checks none out) and a file locked against reading, which was tried on a stand-in by hand, where a folder
+  that is a link out of the repository was tripped once and its file was listed, not searched, and named on the
+  search's last line; a repository whose whole path is not plain, where the allow rule is not given; and a worker's
+  write that succeeds, so the trial's `written` row and its removal of the file.

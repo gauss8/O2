@@ -69,6 +69,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **tool** — a script under `tools/`, run from the repository root. A CLI is never called a tool.
 - **tool call** — one use by a model of what its CLI lets it act with: a file read, a shell command. A
   brief's `tools` line lists the ones its worker may make.
+- **lookup** — `tools/look.py`, a worker's own way to list the repository's files and find a word in them. It only reads.
+- **read trial** — `tools/readtrial.py`, which tries what each CLI's worker can read, in a scratch clone and by model runs, on Tyler's word.
 - **pinned tool** — a program from outside whose version `tools/pins.toml` or `rust-toolchain.toml` fixes.
 - **gate file** — a file that decides what passes: anything under `tools/`, a lint file or a pin file. It
   changes only when Tyler's message names it.

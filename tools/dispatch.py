@@ -16,14 +16,20 @@ model did. tools/council.py is its first caller.
 The three CLIs, each unmodified and signed in with its own plan:
     claude    claude -p     the prompt on stdin; only the Read, Glob and Grep tools; no MCP servers
     chatgpt   codex exec    the prompt on stdin; the read-only sandbox; the user's config.toml ignored,
-                            so on Windows the sandbox is named here, or codex refuses every read
+                            so on Windows the sandbox is named here, or codex refuses every read; and
+                            its hooks given here as flags, with the flag that runs a hook nobody has
+                            reviewed in codex: CODEX_HOOKS has why, and what that flag reaches
     gemini    agy -p        the prompt as an argument, which is what caps a prompt's length; plan mode,
                             because agy's docs say a run with no mode named picks auto, which
-                            approves edits
+                            approves edits; on Windows one allow rule, for this run alone, which
+                            lets through the one command LOOKUP matches: this checkout's
+                            tools/look.py, by its whole path
 A worker may read the repo and changes nothing. It is signed out of gh as well: GH_CONFIG_DIR names an empty
 folder for it, and no token variable of gh's reaches it, so a worker that has a shell still cannot write to
-GitHub as the dev. READS says what each CLI reads with under those flags, for a
-prompt to tell its worker. harness/models.toml names the models and each vendor's
+GitHub as the dev; `worker_env()` makes that environment. READS says what each CLI reads with under those
+flags, for a prompt to tell its worker, and tools/readtrial.py tries each line of it on the CLIs themselves.
+agy has no tool that lists a folder or searches, and its plan mode declines every shell command, so its
+worker lists and searches with tools/look.py. harness/models.toml names the models and each vendor's
 default effort; a caller may ask for another of EFFORTS. It also says which model a brief's tier means for a
 vendor: `tier()`.
 
@@ -50,8 +56,8 @@ an issue. What it measures:
 
 What it leaves unknown, and says so in place of a count: the reads of a run whose record has no id,
 since two workers of one vendor can run at once and the time alone does not say whose a read was; the
-reads of a run none of whose hooks reported, as a Codex worker's do not; what a shell command read; the
-end of a call whose hook sent none; and whether a session lost context to compaction, which no hook
+reads of a run none of whose hooks reported; what a shell command read, which is every read of a Codex
+worker; the end of a call whose hook sent none; and whether a session lost context to compaction, which no hook
 reports. `--expect FILE` adds a person's judgement in a part of its own. FILE is TOML with two lists of
 paths, `required` and `unrelated`, and each path is shown with the calls aimed at it. Whether a file
 mattered is the reader's to say: a read is no proof it was used, and no read observed is no proof it was
@@ -90,10 +96,32 @@ CLI = {"claude": "claude", "chatgpt": "codex", "gemini": "agy"}
 # Windows caps a command line at 32,767 characters and agy takes its prompt as an argument. The cap holds
 # for every vendor, so the same prompt can always go to all three.
 MAX_PROMPT = 30_000
+# One argument of the lookup, as a regular expression: a path or a word with nothing in it that a shell reads
+# as more than text. No space, no quote, no `$`, `;`, `|`, `&`, `<`, `>`, backtick or bracket.
+PLAIN = r"[A-Za-z0-9_./:-]+"
+# The lookup, by its whole path: the rule then names this checkout's script and no other, whatever folder the
+# worker runs the command in.
+LOOK = (ROOT / "tools" / "look.py").as_posix()
+# The one shell command agy's worker may run, as the regular expression of agy's allow rule. On a Windows
+# shell agy holds a rule against the whole command line, so nothing can be chained to a line this matches or
+# put in place of an argument.
+LOOKUP = rf"python {re.escape(LOOK)} (list( {PLAIN})?|find {PLAIN}( {PLAIN})?)"
+# Whether agy's worker is given the rule. On another shell agy's docs say it matches a rule by its leading
+# words, and what may follow them was not tried; and a path that is not plain, one with a space in it, would
+# have to be quoted, which the rule refuses. In either case the rule is not given, and the worker reads as
+# it did.
+WHOLE_LINE = sys.platform == "win32" and re.fullmatch(PLAIN, LOOK) is not None
+# The hook events a Codex worker reports, each to tools/hook.py by the call .codex/hooks.json makes for a
+# session. They are given to codex as flags because it loads that file for no worker: with the user's
+# config ignored, codex holds the project untrusted and reads none of its .codex/ folder, and the review of
+# each hook that codex asks for is kept in the user's config too. So the hooks are named here, and
+# `--dangerously-bypass-hook-trust` runs them unreviewed. What that flag reaches in a worker's run is these
+# calls and no other hook: the user's config is not loaded, and the project's stays unread.
+CODEX_HOOKS = ("SessionStart", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "SessionEnd")
 # What a worker reads with under the flags `_command()` gives its CLI: a prompt tells its worker, so that it
 # makes no other call. The three differ, and agy's was read off its runs: plan mode declines `run_command`,
-# its one way to list or to search, and a run with a declined call returns no answer. A flag that moves in
-# `_command()` moves its line here.
+# its one way to list or to search, but for a command an allow rule names; and a run with a declined call
+# returns no answer. A flag that moves in `_command()` moves its line here.
 READS = {
     "claude": (
         "the Read, Glob and Grep tools: open a file, find files by a pattern, search what files hold. "
@@ -104,7 +132,13 @@ READS = {
         "search the repository."
     ),
     "gemini": (
-        "`read_file` alone: open a file by its path. `run_command` is declined here, and nothing lists a "
+        "`read_file`: open a file by its path. And `run_command` for one command alone, typed exactly as "
+        f"here, with no quotes, no pipe and nothing after it: `python {LOOK} list FOLDER` prints the files "
+        f"under a folder of this repository, and `python {LOOK} find WORD FOLDER` prints `path:line: text` "
+        "for each line that holds WORD. FOLDER is a path from the repository root and optional in both, and "
+        "it and WORD are letters, digits and `_ . / : -` alone. Every other command is declined."
+        if WHOLE_LINE
+        else "`read_file` alone: open a file by its path. `run_command` is declined here, and nothing lists a "
         "folder or searches, so take each path from the file list."
     ),
 }
@@ -244,13 +278,7 @@ def _attempt(
         return "stopped", "", "its caller ended the run before its CLI was started", {}
     answer = folder / "answer.txt"
     arguments, piped = _command(vendor, model, effort, prompt, answer)
-    env = {key: value for key, value in os.environ.items() if key not in (*LEAD_SESSION, *GH_TOKENS)}
-    # An empty folder, and not the variable dropped: with none set, gh reads the user's own folder, and whatever
-    # account is signed in there.
-    signed_out = folder / "gh"
-    signed_out.mkdir()
-    env |= {INSIDE: "1", "O2_AGENT": vendor, "GH_CONFIG_DIR": str(signed_out)}
-    env[gatelog.DISPATCH_ID] = dispatch_id
+    env = worker_env(vendor, folder, dispatch_id)
     # Files, not pipes: a killed CLI's children can hold a pipe open and hang the read.
     (folder / "in.txt").write_text(piped, encoding="utf-8")
     with (
@@ -278,6 +306,21 @@ def _attempt(
     if code != 0 or fault or not output.strip():
         return "failed", "", f"exit {code}; {fault or 'no answer'}; {stderr.strip()[-600:]}", counts
     return "ok", output, "", counts
+
+
+def worker_env(vendor: str, folder: Path, dispatch_id: str) -> dict[str, str]:
+    """The environment a worker's CLI is started in: this one's, less the lead's session and every gh token.
+
+    `folder` is the run's own, and gh's config folder for the worker is made empty inside it.
+    """
+    env = {key: value for key, value in os.environ.items() if key not in (*LEAD_SESSION, *GH_TOKENS)}
+    # An empty folder, and not the variable dropped: with none set, gh reads the user's own folder, and whatever
+    # account is signed in there.
+    signed_out = folder / "gh"
+    signed_out.mkdir(exist_ok=True)
+    env |= {INSIDE: "1", "O2_AGENT": vendor, "GH_CONFIG_DIR": str(signed_out)}
+    env[gatelog.DISPATCH_ID] = dispatch_id
+    return env
 
 
 def _wait(process: subprocess.Popen, timeout: int, stop: Callable[[], bool] | None) -> int | str | None:
@@ -309,10 +352,21 @@ def _command(vendor: str, model: str, effort: str, prompt: str, answer: Path) ->
             # Ignoring the user's config drops its Windows sandbox, and with no sandbox named codex
             # refuses every command, file reads included.
             quiet += ["-c", 'windows.sandbox="elevated"']
+        for event in CODEX_HOOKS:
+            # In the background, so that a call waits for nothing; but a session's end, which codex runs to
+            # its end before it exits and gives three seconds at most.
+            wait = '"timeout" = 3' if event == "SessionEnd" else '"async" = true'
+            call = f'{{type = "command", command = "python tools/hook.py chatgpt {event}", {wait}}}'
+            quiet += ["-c", f"hooks.{event}=[{{hooks = [{call}]}}]"]
+        quiet += ["--dangerously-bypass-hook-trust"]
         ask = ["exec", "-s", "read-only", "-m", model, "-c", f"model_reasoning_effort={effort}"]
         return [*ask, *quiet, "-o", str(answer), "-"], prompt
     # agy has no effort setting of its own for a model: the effort is the end of the model's name.
-    return ["--model", f"{model}-{effort}", "--output-format", "json", "--mode", "plan", f"-p={prompt}"], ""
+    ask = ["--model", f"{model}-{effort}", "--output-format", "json", "--mode", "plan"]
+    if WHOLE_LINE:
+        # agy's help says of `--settings`: for this session only, never saved.
+        ask += ["--settings", json.dumps({"permissions": {"allow": [f"command(regex:{LOOKUP})"]}})]
+    return [*ask, f"-p={prompt}"], ""
 
 
 def _read_claude(stdout: str, _stderr: str, _answer: Path) -> tuple[str, dict, str]:
