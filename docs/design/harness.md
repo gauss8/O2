@@ -1190,6 +1190,47 @@ the gate was not tried.
   last line that says why. A branch that is no issue's, a commit a fetch brought and a run of `--clear` raise none.
   A pop-up that cannot be raised is a `--` line of the report, and the landing ends as it would have.
 
+**Where each repeated fact comes from**
+
+- Three accounts of one change say some of the same things: the docs hand-over at step 7 of the `work-issue`
+  skill, the build report at step 8, and the pull request. The `pr-writer` writes the pull request's title and
+  description at the push, from the commits, the changed paths and as much of the diff as fits in its prompt
+  (`prompt_for` in `tools/land.py`).
+- Each fact the three repeat has one of three sources. **The change and its review** are read from git, from
+  `verify`'s record and from the review's record, so no agent states them from memory. **The lead's judgement**
+  is written by the lead, once. **Tyler's word** is his message or the choice he picked, kept as he gave it.
+- A fact marked reusable is stated once, where it comes from. Each account that repeats it reads it from there
+  and does not write it again. This sorting is built. The one record the three accounts read is a plan, issue
+  #130; until it is built, the lead writes each account as the `work-issue` skill has it.
+
+| Fact | Source | Read from | Repeated by | Reusable |
+|---|---|---|---|---|
+| The issue number and the branch | The change | The branch's name, `NN-short-name` | The build report, a comment on that issue; the pull request, where `tools/land.py` adds `Closes #NN` | Yes |
+| The base | The change | Where the branch left `origin/main`; the stamp names it | The review; the pull request, whose prompt is measured from it | Yes |
+| The changed paths | The change | The diff from the base to the tree | The hand-over's "What changed"; the build report's "What was built", which `tools/idleq.py --pending` holds to name each one; the pull request's "Files changed" | Yes |
+| The diff | The change | Git | The pull request, cut to fit; each reviewer | Yes, as it already is |
+| The commits | The change | `git log` from the base | The pull request alone | No: they are made at step 9, after the hand-over and the report |
+| Whether `verify` passed, and on which tree | The change | `verify`'s record | A box of the build report; the lead's return to the main agent; `--pending`; the push agent, which merges only what `verify` passed | Yes |
+| The review: each reviewer's vendor, model and brief, its readings, the count of findings and what became of each, each `Fault:` line | The review | The review's record, through the stamp | The build report's "The review"; the comments `tools/land.py` posts on the pull request | Yes |
+| A dismissal's reason | The lead's judgement | The review's record, where `tools/review.py --dismiss` keeps it when the lead gives it | The build report; the pull request's comments | Yes, as recorded |
+| A waiver | Tyler's word | The review's record, where `tools/review.py` keeps it | The build report; the pull request's comments | Yes, as recorded |
+| What each changed path now does | The lead's judgement | The lead, once | The hand-over's "What changed"; the build report's "What was built"; the pull request's description, which the `pr-writer` writes again from the diff | Yes |
+| Each box and what shows it | The lead's judgement, pointing at a fact above: a path, a check, `verify`'s result | The lead | The build report alone | No: not repeated |
+| What was tripped once, what was not tried, the lead's own choices | The lead's judgement | The lead; a trip in a scratch clone leaves no record here, since the clone keeps its own logs | The build report alone | No: not repeated |
+| A worker's fault | The `Fault:` line is the worker's report, kept in the record of the tool that ran it; what became of it is the lead's judgement | That tool's record, and the lead | The build report's "Not tried"; the lead's return | The line: yes. What became of it: no |
+| A ruling: the ruling, the course it beat, the reason and whose it is, the date | Tyler's word | His message, or the choice he picked as it was put to him | The hand-over's "What was ruled"; the build report's "Asked of the dev"; the decisions entry the doc-keeper writes from it | Yes, word for word: never widened |
+| Which of his answers were rulings, and what holds each | The lead's judgement: the three tests under "What a ruling is", and the repository | The lead, at step 7 | The hand-over; the build report | Yes: decided once |
+| A question put to Tyler, his answer, or the issue a pass was filed as | The question's wording is the lead's; the answer is Tyler's word; a pass's number is GitHub's | The lead; the issue | The build report's "Asked of the dev" and "Open, for the dev" alone | No: not repeated |
+
+- A fact read from the change holds only for the tree it was read from. The doc-keeper adds paths under `docs/`
+  after the hand-over, so the changed paths and `verify`'s result are read again for the build report, and the
+  push agent reads them once more from the commit pushed.
+- The pull request's title and description are the `pr-writer`'s text, not a source. They are written from the
+  facts above and checked by `tools/land.py`, whose plain title stands in when the text is refused or the model
+  cannot run.
+- What is kept out of a fact before it is reused, such as text another account wrote or a private path, is issue
+  #133. How much the reuse saves is measured under issue #135.
+
 **Pop-ups for Tyler** (Tyler, 2026-12-13)
 
 - `tools/notify.py MOMENT NN [WORDS ...]` raises a Windows pop-up for Tyler. MOMENT is `built`, `landed`,
