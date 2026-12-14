@@ -537,6 +537,11 @@ The last four come from each CLI's own hooks, through `tools/hook.py`. What each
   folder. A record from inside one goes to a spool under that worktree's `local/`, and the next run that
   can write to the git directory moves every worktree's spool into the log (Tyler, 2026-12-09). A hook
   runs outside its CLI's sandbox and writes to the log itself.
+- Each append is one write that the system places at the end of the file: a handle opened to append data
+  alone on Windows, `O_APPEND` on POSIX. So records that several processes append at once each land whole,
+  on a line of their own.
+- A reader of a log passes over a line that is not a JSON object, a record cut short, a blank line or a line
+  that is not UTF-8. It says on stderr how many lines it passed over and in which file. Lines split at LF alone.
 
 **The tally**, `python tools/gatelog.py`
 
