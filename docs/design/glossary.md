@@ -26,6 +26,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **CLI** — the program that runs a vendor's models here: Claude Code for Claude, Codex for ChatGPT and
   Antigravity, `agy`, for Gemini. Not: coding tool.
 - **session** — one conversation in a CLI.
+- **prompt record** — the session log's record that a message reached a Claude Code session: its time and its
+  session, and no text. A background task's notice, which reaches the session by the same event, makes none.
 - **live session** — a session that has reported to the hooks in the last ten minutes and has not ended, as
   `tools/doctor.py` works it out.
 - **agent** — any model at work in the repository: the lead, a worker or the main agent.

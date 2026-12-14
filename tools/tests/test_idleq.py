@@ -1,5 +1,5 @@
 """The tests of tools/idleq.py's run limits: a failed attempt spends a run, a resume keeps the count, and a batch
-whose runs or time are spent starts nothing.
+whose runs or time are spent starts nothing. And of `--wait`: a message's record moves the due time on.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -236,6 +236,50 @@ class Batch(unittest.TestCase):
         self.assertEqual(state["spent"]["runs"], 1)
         self.assertEqual(state["spent"]["seconds"], 2 * 60 - idleq.LEAST + 1)
         self.assertEqual(state["ended"], "the time limit was reached")
+
+
+class Wait(unittest.TestCase):
+    """`--wait` against a made-up session log and a stand-in wall clock, its due mark kept in a temporary folder."""
+
+    SESSION = "the-session"
+    START = 100_000.0
+
+    def due_at(self, records: list[dict]) -> float:
+        """The wall-clock time `--wait` finds a start due, waiting from START on a session that made `records`."""
+        clock = Clock()
+        clock.now = self.START
+
+        def sleep(seconds: float) -> None:
+            clock.now += seconds
+
+        means = idleq.Means(clock=clock, run=unreachable, asked=unreachable, tree=unreachable, wall=clock, sleep=sleep)
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        with (
+            mock.patch.object(idleq, "period_home", lambda: home),
+            mock.patch.object(idleq, "switched_on", lambda: "Minutes: 60\nRuns: 5\n"),
+            mock.patch.object(idleq.gatelog, "who", lambda: {"tool": "claude", "session": self.SESSION}),
+            mock.patch.object(idleq.gatelog, "entries", lambda *_: records),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(idleq.wait(means), 0)
+        at, by = (home / idleq.DUE).read_text(encoding="utf-8").split()
+        self.assertEqual(by, self.SESSION)
+        return float(at)
+
+    def test_the_quiet_counts_from_a_message_made_after_the_last_call(self) -> None:
+        call = {"kind": "tool", "phase": "end", "session": self.SESSION, "t": self.START}
+        before = self.due_at([call])
+        self.assertEqual(before, self.START + idleq.IDLE_AFTER)
+        for after in (10 * 60, idleq.IDLE_AFTER - 10 * 60):
+            with self.subTest(minutes_after_the_call=after // 60):
+                prompt = {"kind": "prompt", "session": self.SESSION, "agent": "", "t": self.START + after}
+                self.assertEqual(self.due_at([call, prompt]), before + after)
+
+    def test_another_sessions_message_moves_nothing(self) -> None:
+        call = {"kind": "tool", "phase": "end", "session": self.SESSION, "t": self.START}
+        prompt = {"kind": "prompt", "session": "another", "agent": "", "t": self.START + 20 * 60}
+        self.assertEqual(self.due_at([call, prompt]), self.START + idleq.IDLE_AFTER)
 
 
 if __name__ == "__main__":
