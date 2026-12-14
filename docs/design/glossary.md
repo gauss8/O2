@@ -187,6 +187,11 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   still reads. Provisional: nothing is saved, and no preview can be closed, waived or stamped.
 - **finding** — one defect a reviewer reports: the file, the line, the claim and how it fails. The lead
   fixes it or dismisses it.
+- **defect** — what one or more findings of one review report: counted inside that review, and joined into one
+  only by the lead's record (`--same`). Two findings of one review that the lead keeps apart (`--apart`) are two
+  defects.
+- **ambiguous pair** — two findings of one round, in one file, at most 3 lines apart, that the lead's records
+  neither join nor keep apart. It is listed by `python tools/review.py --tally` and counted as two defects.
 - **dismissal** — the lead's written reason for leaving a finding unfixed. Tyler sees each one.
 - **waiver** — Tyler's word that a review goes on without a vendor that cannot answer.
 - **stamp** — the record `tools/review.py` writes once a change's review is complete, keyed by the tree

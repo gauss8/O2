@@ -193,7 +193,7 @@ NEVER_KNOWN = (
 
 @dataclass(frozen=True)
 class Run:
-    """One finished run. `output` is empty unless `status` is ok."""
+    """One finished run. `output` is empty unless `status` is ok. `dispatch_id` is the id its record carries."""
 
     vendor: str
     model: str
@@ -202,6 +202,7 @@ class Run:
     output: str
     error: str
     seconds: float
+    dispatch_id: str = ""
 
 
 @functools.cache
@@ -221,12 +222,36 @@ def log_path() -> Path:
 
 
 def entries() -> list[dict]:
-    """Every recorded run, oldest first."""
+    """Every recorded run, oldest first. It only reads: a line that is no JSON object is passed over, said on stderr."""
     folder = gatelog.log_dir()
+    return records([folder / FIRST, *sorted(folder.glob(NAME.format(month="*")))])
+
+
+def records(paths: list[Path]) -> list[dict]:
+    """The JSON objects of the files at `paths` that exist, a line each, in order.
+
+    A line that is no JSON object, a record cut short for one, is passed over, and how many in which file is
+    said on stderr: one such line must not stop every reader of a log. tools/review.py reads its log so too.
+    """
     found = []
-    for path in [folder / FIRST, *sorted(folder.glob(NAME.format(month="*")))]:
-        if path.exists():
-            found += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for path in paths:
+        if not path.exists():
+            continue
+        bad = 0
+        # Line by line from the bytes: one line that is not UTF-8 costs that line alone.
+        for line in path.read_bytes().splitlines():
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line.decode("utf-8"))
+            except ValueError:
+                record = None
+            if isinstance(record, dict):
+                found.append(record)
+            else:
+                bad += 1
+        if bad:
+            print(f"dispatch: passed over {bad} line(s) of {path.name} that are no record", file=sys.stderr)
     return found
 
 
@@ -256,7 +281,8 @@ def run(
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="o2-dispatch-", ignore_cleanup_errors=True) as folder:
         status, output, error, usage = _attempt(vendor, model, effort, prompt, Path(folder), timeout, stop, dispatch_id)
-    done = Run(vendor, model, effort, status, output.strip() if status == "ok" else "", error, _since(started))
+    output = output.strip() if status == "ok" else ""
+    done = Run(vendor, model, effort, status, output, error, _since(started), dispatch_id)
     _record(done, kind, tags or {}, prompt, usage, dispatch_id)
     return done
 

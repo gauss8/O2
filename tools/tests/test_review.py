@@ -96,6 +96,8 @@ def template() -> str:
 
 
 NONE = ("Findings: none", "", "Unread: none")
+# What a stand-in reviewer's script gives for a run that failed, which review.py tries once more.
+FAILED = "\0a failed run"
 CLAIM = "Claim: area() loses the sign."
 FAILS = "Fails: area(-2, 3) gives 6."
 # Each report that does not count, and what review.py says of it. A function of the diff's word, or None for a
@@ -197,7 +199,10 @@ class Reviewers:
 
     def __call__(self, vendor: str, name: str, prompt: str, **given: object) -> dispatch.Run:
         tags = given.get("tags") or {}
-        self.calls.append({"vendor": vendor, "kind": given.get("kind"), "brief": tags.get("brief"), "prompt": prompt})
+        made = f"run-{len(self.calls) + 1}"
+        self.calls.append(
+            {"vendor": vendor, "kind": given.get("kind"), "brief": tags.get("brief"), "prompt": prompt, "id": made}
+        )
         if not self.scripts.get(vendor):
             raise AssertionError(f"{vendor} was run, and the test did not expect it to be")
         self.during()
@@ -208,8 +213,10 @@ class Reviewers:
         last = (self.root / path[1]).read_text(encoding="utf-8").splitlines()[-1]
         answer = self.scripts[vendor].pop(0)(last.removeprefix(review.ENDING.format(word="")))
         if answer is None:
-            return dispatch.Run(vendor, MODEL, "high", "timeout", "", "it did not finish", 1.0)
-        return dispatch.Run(vendor, MODEL, "high", "ok", answer, "", 1.0)
+            return dispatch.Run(vendor, MODEL, "high", "timeout", "", "it did not finish", 1.0, made)
+        if answer == FAILED:
+            return dispatch.Run(vendor, MODEL, "high", "failed", "", "exit 1; no answer", 1.0, made)
+        return dispatch.Run(vendor, MODEL, "high", "ok", answer, "", 1.0, made)
 
 
 class Review(unittest.TestCase):
@@ -326,6 +333,20 @@ class Report(Review):
         self.assertEqual(code, 0, out)
         self.assertIn("this tree has its stamp", out)
         self.assertEqual(len(self.runs.calls), 2)
+
+    def test_a_reading_names_each_attempt_a_retry_included(self) -> None:
+        self.change(AFTER)
+        self.runs.script(OTHERS[0], lambda word: FAILED, scripted(GOOD))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assert_stamped(out)
+        readings = {entry["vendor"]: entry for entry in self.logged() if entry["kind"] == "reading"}
+        ids = [call["id"] for call in self.runs.calls if call["vendor"] == OTHERS[0]]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(readings[OTHERS[0]]["runs"], ids)
+        self.assertEqual(len(readings[OTHERS[1]]["runs"]), 1)
+        self.assertEqual((readings[OTHERS[0]]["issue"], readings[OTHERS[0]]["branch"]), (NUMBER, BRANCH))
 
     def test_other_shapes_the_brief_allows_earn_the_stamp(self) -> None:
         self.change(AFTER)

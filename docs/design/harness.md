@@ -628,10 +628,12 @@ issue, or that two rules tie to two, is left unassigned, and a count that it wou
   worktree its CLI ran in, the one whose `tools/` started the run, and a worktree under `local/wt/NN` is issue
   NN's. A run with no `dispatch_id`, as every one logged before ids were, and a run none of whose hooks
   reported, are joined this way to nothing.
-- **A review**: each record of the review log names the review's id and its author, and no issue and no
-  branch. The issue is in the review's state, `o2-review.json` in that worktree's own git directory, which its
-  next review replaces and which goes when the worktree does. So a review belongs to the issue that the model
-  runs tagged with its id belong to.
+- **A review**: each record of the review log names the review's id and its author, and each record written
+  from 2026-12-14 also names the review's `issue` and `branch`, taken from the review's state. Records written
+  before that name neither, and a lead record made with `--review` for an older review names neither. The issue
+  is in the review's state, `o2-review.json` in that worktree's own git directory, which its next review
+  replaces and which goes when the worktree does. So a review belongs to the issue that the model runs tagged
+  with its id belong to.
 - **A record of the session log**: its two worktree fields. A record whose fields name `local/wt/NN`, and no
   other issue's worktree, is issue NN's. The records of one session and one agent id are one agent's, so a
   native subagent whose calls name one issue's worktree and no other's carries its other records with it: its
@@ -1250,6 +1252,17 @@ the gate was not tried.
   the text; `not given` when none was kept), and each finding with what became of it and why it was dismissed. A
   waived reviewer's comment says it was waived. The script reads all of it from the stamp for the pushed
   tree and the review behind that stamp, in the checkout that pushed.
+- **The tally.** `python tools/review.py --tally` reads the review log and `tools/dispatch.py`'s run log. It starts
+  no model and writes nothing. It prints a row for each review (findings raised, defects, open pairs, and the
+  defects fixed, dismissed, confirmed, unresolved and shared; attempts, failed attempts, worker seconds and elapsed
+  seconds), then a row for each reviewer and model over every review. `--tally ID` prints one review in full. A
+  defect is counted inside one review. Findings are one defect only on the lead's word, recorded by
+  `--same N M [...]`; `--apart N M` records that two findings report two defects. The tally never joins findings
+  itself: two findings of one round, in one file, at most 3 lines apart, that the lead's records neither join nor
+  keep apart are an ambiguous pair, listed and counted as two defects. `--confirmed N HOW` records that the lead
+  reproduced a finding. Each of the three takes `--review ID` for a review no longer held in this worktree. None
+  of them decides or holds back a stamp. A count whose evidence is missing prints with `?` after it. The tally
+  reads this repository's logs alone; runs of kinds other than `review` are counted on one line of their own.
 - **What a comment may hold.** A report is a model's text on a public page, so it is held to the three
   faults the `pr-writer`'s text is: a word that closes an issue, the shape of a secret, a path into a
   user's folder. A report with one is not posted; the comment in its place gives the reviewer and the
@@ -1439,7 +1452,9 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
    Parent issue #47.
 6. **Measurement.** The gate log's tally, the run audit, and the per-`(vendor, task_kind)` scoreboard that
    gates vendor specialisation.
-   Parent issue #48, blocked by #45, with no sub-issue yet.
+   Parent issue #48, blocked by #45, with no sub-issue yet. Built so far: the review log's tally,
+   `python tools/review.py --tally`, which reads the review log and the run log and no other record. Not built:
+   the run audit, and the scoreboard's task kinds and first-pass verify rate (issue #48).
 
 The engine's own work — the solver family first — starts after step 4.
 

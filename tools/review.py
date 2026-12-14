@@ -13,6 +13,11 @@ Usage, from the repo root:
     python tools/review.py --dismiss N WHY    record that a finding is dismissed, with the lead's reason
     python tools/review.py --status           print the review, and how the stamp stands for this tree
     python tools/review.py --scratch          make a scratch clone of the tree a review reads, outside the repo
+    python tools/review.py --same N M [...]   record that findings report one defect
+    python tools/review.py --apart N M        record that two findings report two defects
+    python tools/review.py --confirmed N HOW  record that the lead reproduced a finding, and how
+        --review ID                           of the review ID in the review log, not the one held here
+    python tools/review.py --tally [ID]       what each review and each reviewer gave, from the logs; ID: one review
 
 Run it after verify has passed and before Tyler is asked for the commit. It reads the working tree, so what is
 reviewed is what would be committed. A reviewer reports and the lead acts: this script gives no verdict on
@@ -126,10 +131,41 @@ Where things are kept, none of it committed:
                            of its path and the first 12 characters of the tree's hash, it holds the change
                            staged over the branch's commit. It is made whole or not at all, then found again as
                            it was left; the lead deletes it
-    the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading with its unread and its
-                           fault, each finding and each outcome under the reviewer's vendor, model and
-                           brief, and each waiver
+    the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading with its unread, its
+                           fault and the ids of its attempts, each finding and each outcome under the reviewer's
+                           vendor, model and brief, each waiver, and the lead's records; each names the review's
+                           issue and branch
     each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round
+
+The tally, --tally, reads the review log and tools/dispatch.py's run log, starts no model and writes nothing. It
+prints a row for each review in the review log, then one for each reviewer, a vendor and its brief, and model;
+`--tally ID` prints one review in full, with each finding, lead record and attempt a count rests on.
+    defects        Inside one review, the findings that the lead's records join are one defect, and a finding
+                   nobody joined is one of its own. Two findings of one round, in one file, at most WINDOW lines
+                   apart, that the records neither join nor keep apart are an ambiguous pair: listed, and taken
+                   as two defects in every count, so a review with one may have fewer defects than it shows.
+                   The tally never joins findings itself: which are one is the lead's word (--same, --apart). A
+                   record that would join two findings the lead keeps apart, directly or through others, is
+                   refused, and the tally applies none such.
+    outcomes       A finding's outcome is its last; with none it is unresolved. A defect is fixed when one of its
+                   findings is, dismissed when all are, unresolved otherwise, and confirmed when the lead
+                   reproduced one (--confirmed). A finding raised in a reading that names no runs was raised
+                   before the lead could confirm, so a defect of it has its confirmed unknown, printed with `?`.
+                   A reader whose counted readings give another number of findings than the log holds for it
+                   has its findings and every count that rests on them printed with `?`.
+    credit         Each reviewer and model with a finding in a defect is credited with it: unique when it is the
+                   only one, shared otherwise. Two findings of one reviewer that are one defect are one defect.
+    attempts       Each run of the run log of kind `review` tagged with the review's id is one attempt, failed
+                   ones too: a reading's `runs` name every attempt it took. Worker time adds their seconds;
+                   elapsed time is how long at least one of them ran, so reviewers reading side by side count
+                   once. An attempt whose prompt is that of the same reader's attempt before it in the round is
+                   on the same input; one with another prompt, on a new input. A run whose id is in the log twice
+                   is one attempt. A reading that names an attempt the run log lacks, or an older one with no
+                   attempt there that ended as it did and took its seconds, makes that reader's attempts and time
+                   unknown; an attempt with no seconds, its time alone. An older reading that two attempts could be,
+                   or one another reading took, is joined to none, and shown as unknown.
+    live work      The tally reads this repository's logs alone: a scratch clone has its own, and the tests theirs.
+                   A run of another kind than `review` is counted on a line of its own, in no column.
 
 Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, or an outcome was recorded, or
 a scratch clone is made or found; 1 the review is still open, or something was refused; 2 usage.
@@ -139,15 +175,19 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -226,6 +266,24 @@ HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 DEFINED = " defined"
 # How much of a tree's key names its names folder.
 FOLDER_KEY = 12
+# The lead's records of what findings report: one defect, two, or one the lead reproduced. None decides a stamp.
+SAME, APART, CONFIRMED = "same", "apart", "confirmed"
+# How many lines apart two findings of one round and file may be and still be one defect to the tally's eye.
+WINDOW = 3
+# How a reading's status says its last attempt ended: one that was refused after the run had answered ran `ok`.
+RAN = {"unparsed": "ok", "moved": "ok"}
+# How near an older reading's seconds and a run's must be for the run to be that reading's: both are the one value.
+SAME_SECONDS = 0.05
+# How much of a claim a line of `--tally ID` shows.
+CLAIM_SHOWN = 160
+# What the columns of the tally count, printed under it.
+TALLY_KEY = (
+    "findings: what the reviewers raised. defects: the findings the lead's records join, one defect each; open:\n"
+    "the ambiguous pairs, each counted as two defects in every column, so a review with one may have fewer.\n"
+    "fixed, dismissed, confirmed, unresolved, unique, shared: defects; a reviewer is credited with each defect\n"
+    "it raised, a shared one too. attempts: the model runs of the run log, failed ones too, each once; worker s:\n"
+    "their seconds added; elapsed s: the time at least one of them was running. `?`: part of the count is unknown."
+)
 
 
 def git(*args: str, stdin: str | None = None) -> str:
@@ -343,14 +401,26 @@ def alone():
 
 
 def log(kind: str, state: dict, **facts: object) -> None:
-    """Append a record to the review log. Never raises: a review stands whether or not it is logged."""
-    entry = {"at": now(), "kind": kind, "review": state["id"], "author": state["author"], **facts}
+    """Append a record to the review log. Never raises: a review stands whether or not it is logged.
+
+    The record names the review's issue and branch when `state` holds them, as a review's own state does.
+    """
     try:
-        path = gatelog.log_dir() / LOG.format(month=time.strftime("%Y-%m"))
-        with path.open("a", encoding="utf-8") as held:
-            held.write(json.dumps(entry) + "\n")
+        append(kind, state, **facts)
     except Exception as error:  # noqa: BLE001 - see the docstring
         print(f"review: not logged: {kind} ({type(error).__name__}: {error})", file=sys.stderr)
+
+
+def append(kind: str, state: dict, **facts: object) -> None:
+    """Append a record to the review log, and raise if it cannot be: a lead record is nothing unless it is kept."""
+    named = {name: state[name] for name in ("issue", "branch") if name in state}
+    entry = {"at": now(), "kind": kind, "review": state["id"], "author": state["author"], **named, **facts}
+    path = gatelog.log_dir() / LOG.format(month=time.strftime("%Y-%m"))
+    with path.open("a+b") as held:
+        # A record cut short leaves no line end: this one starts on a line of its own, and is never joined to it.
+        held.seek(0, os.SEEK_END)
+        cut = held.tell() > 0 and (held.seek(-1, os.SEEK_END), held.read(1))[1] != b"\n"
+        held.write((b"\n" if cut else b"") + (json.dumps(entry) + "\n").encode("utf-8"))
 
 
 # --- what a reviewer is given
@@ -724,25 +794,29 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         aids = "" if within else aids_for(state["id"], vendor, start, key, folder)
         prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part, aids)
 
-    def one(vendor: str) -> dispatch.Run:
+    def one(vendor: str) -> list[dispatch.Run]:
+        """Every attempt of one reviewer's reading, in order: the last is the one that is judged."""
         reviewer = state["reviewers"][vendor]
         tags = {"review": state["id"], "round": str(len(reviewer["readings"]) + 1), "brief": role(reviewer)}
-        done = dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout)
-        if done.status == "failed":
+        tried = [dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout)]
+        if tried[-1].status == "failed":
             # Once more: agy returns no answer at all when one of its tool calls is denied.
-            done = dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout)
-        return done
+            tried.append(dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout))
+        return tried
 
     # Each run in the order it ended, with its report or why that does not count: what a preview showed, in
-    # the order it showed it, is what is kept.
+    # the order it showed it, is what is kept. Beside it, the id of each attempt, for the reading's record.
     runs: dict[str, tuple[dispatch.Run, tuple[list[dict], str, str] | str, str]] = {}
+    attempts: dict[str, list[str]] = {}
     # How many findings the previews numbered, and how many previews printed: one may have no finding.
     shown, previews, void = 0, 0, False
     with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
         running = {pool.submit(one, vendor): vendor for vendor in prompts}
         for ended in as_completed(running):
             vendor = running[ended]
-            done = ended.result()
+            tried = ended.result()
+            done = tried[-1]
+            attempts[vendor] = [made.dispatch_id for made in tried]
             report, fault = judged(state["reviewers"][vendor], done, words[vendor])
             runs[vendor] = done, report, fault
             left = len(prompts) - len(runs)
@@ -771,7 +845,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         facts = {"vendor": vendor, "model": done.model, "brief": role(reviewer), "round": turn, "seconds": done.seconds}
         if isinstance(report, str):
             status = ("moved" if moved else "unparsed") if done.status == "ok" else done.status
-            log("reading", state, **facts, status=status, findings=0, fault=fault)
+            log("reading", state, **facts, status=status, findings=0, fault=fault, runs=attempts[vendor])
             print(f"!! {vendor} {done.model}, the {role(reviewer)}, has not reviewed: {report}")
             if met(fault):
                 print(f"-- {vendor}, the {role(reviewer)}, met a fault in that run: {fault}\n   {FAULT_NEXT}")
@@ -780,7 +854,8 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         reading = {"round": turn, "model": done.model, "from": due[vendor], "key": key, "at": now()}
         reviewer["readings"].append({**reading, "seconds": done.seconds, "unread": unread, "fault": fault})
         state["read"] = key
-        log("reading", state, **facts, status="ok", findings=len(found), unread=unread, fault=fault)
+        said = {"findings": len(found), "unread": unread, "fault": fault, "runs": attempts[vendor]}
+        log("reading", state, **facts, status="ok", **said)
         for entry in found:
             number = len(state["findings"]) + 1
             raised = {"n": number, "vendor": vendor, "model": done.model, "round": turn, "key": key}
@@ -820,6 +895,18 @@ def show(state: dict) -> None:
             print(f"     Dismissed: {found['reason']}")
     if not state["findings"]:
         print("   no finding")
+    try:
+        mine = [record for record in entries() if record.get("review") == state["id"]]
+    except OSError as error:
+        # A hint, and no part of the review: a log that cannot be read costs the hint alone.
+        print(f"   the review log could not be read for findings that may be one defect: {error}")
+        return
+    lead = [record for record in mine if record.get("kind") in (SAME, APART)]
+    pairs = defects(state["findings"], lead)["open"]
+    if pairs:
+        listed = ", ".join(f"{one} and {other}" for one, other in pairs)
+        print(f"-- at one place, and maybe one defect: {listed}")
+        print("   If a pair is one defect: --same N M; if two: --apart N M. No stamp waits on either")
 
 
 def branch() -> str:
@@ -1227,6 +1314,533 @@ def scratch_home() -> Path:
     return Path(tempfile.gettempdir()) / SCRATCH
 
 
+# --- the tally: what each review and each reviewer gave, from the logs
+
+
+def entries() -> list[dict]:
+    """Every record of the review log, oldest file first. It only reads, and passes over a line that is no record."""
+    return dispatch.records(sorted(gatelog.log_dir().glob(LOG.format(month="*"))))
+
+
+def place(path: str) -> str:
+    """A finding's path as one file is always spelled: `./tools/a.py` and `tools\\a.py` are `tools/a.py`."""
+    return posixpath.normpath(path.replace("\\", "/")).lstrip("/").removeprefix("./")
+
+
+def pairs_of(record: dict) -> list[frozenset[int]]:
+    """The pairs of findings one `same` or `apart` record names: its first number with each of the others."""
+    first, *rest = record["numbers"]
+    return [frozenset((first, other)) for other in rest]
+
+
+def joined(numbers: Iterable[int], same: Iterable[frozenset[int]]) -> dict[int, int]:
+    """Each finding's defect, as the smallest number in it: the `same` pairs joined, transitively."""
+    root = {number: number for number in numbers}
+
+    def find(number: int) -> int:
+        while root[number] != number:
+            number = root[number]
+        return number
+
+    for pair in same:
+        low, high = sorted(find(number) for number in pair)
+        root[high] = low
+    return {number: find(number) for number in root}
+
+
+def verdicts(numbers: set[int], lead: list[dict]) -> tuple[dict[frozenset[int], str], list[dict]]:
+    """The lead's word on each pair, `same` or `apart`, and each record that was not applied.
+
+    The records are taken in order, and a later one on a pair replaces an earlier one. A record that would put
+    two findings the lead keeps apart into one defect, whether directly or through others, is not applied: it
+    contradicts the records before it. A record that names a finding the review never raised is not applied.
+    """
+    held: dict[frozenset[int], str] = {}
+    refused = []
+    for record in lead:
+        trial = dict(held)
+        for pair in pairs_of(record):
+            trial[pair] = record["kind"]
+        named = set(record["numbers"])
+        if not named <= numbers or contradicted(numbers, trial):
+            refused.append(record)
+        else:
+            held = trial
+    return held, refused
+
+
+def contradicted(numbers: set[int], held: dict[frozenset[int], str]) -> bool:
+    """Whether the `same` pairs of `held` join two findings that one of its `apart` pairs keeps apart."""
+    defect = joined(numbers, [pair for pair, word in held.items() if word == SAME])
+    return any(len({defect[number] for number in pair}) == 1 for pair, word in held.items() if word == APART)
+
+
+def candidates(findings: list[dict]) -> list[tuple[int, int]]:
+    """Each two findings of one round at one path whose lines are at most WINDOW apart: they may be one defect."""
+    found = []
+    for index, one in enumerate(findings):
+        for other in findings[index + 1 :]:
+            near = abs(int(one["line"]) - int(other["line"])) <= WINDOW
+            if near and int(one["round"]) == int(other["round"]) and place(one["path"]) == place(other["path"]):
+                found.append((one["n"], other["n"]))
+    return found
+
+
+def defects(findings: list[dict], lead: list[dict]) -> dict:
+    """The defects one review's findings report, as the lead's `same` and `apart` records join and part them.
+
+    `groups` holds each defect's finding numbers, a finding nobody joined being one of its own. `open` holds
+    each candidate pair whose two defects the lead's records neither join nor keep apart: ambiguous, taken as two
+    in every count, so the count is the most there can be. No fewest is given: which open pairs can be one at
+    once, with the lead's `apart` records, is a search the tally does not make. `refused` holds each lead record
+    that was not applied.
+    """
+    numbers = {found["n"] for found in findings}
+    held, refused = verdicts(numbers, lead)
+    defect = joined(numbers, [pair for pair, word in held.items() if word == SAME])
+    apart = [tuple(defect[number] for number in pair) for pair, word in held.items() if word == APART]
+    groups: dict[int, list[int]] = {}
+    for number in sorted(numbers):
+        groups.setdefault(defect[number], []).append(number)
+    ambiguous = []
+    for one, other in candidates(findings):
+        ends = {defect[one], defect[other]}
+        if len(ends) == 2 and not any(set(pair) == ends for pair in apart):
+            ambiguous.append((one, other))
+    return {"groups": list(groups.values()), "open": ambiguous, "refused": refused}
+
+
+def moment(at: str) -> float:
+    """A record's `at`, as seconds since the epoch."""
+    return datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+
+
+def elapsed(spans: list[tuple[float, float]]) -> float:
+    """How long at least one of the spans was running: overlapping spans count once."""
+    total, reach = 0.0, None
+    for start, end in sorted(spans):
+        if reach is None or start > reach:
+            total, reach = total + end - start, end
+        elif end > reach:
+            total, reach = total + end - reach, end
+    return total
+
+
+def reader(record: dict) -> tuple[str, str]:
+    """Who a record is from: the vendor and the brief. A record made before there were two briefs names none."""
+    return record["vendor"], record.get("brief") or BUG
+
+
+def attempt_of(run: dict) -> dict:
+    """A run of the run log as an attempt of a review's reading: who, which round, how it ended, its span."""
+    tags = run.get("tags") or {}
+    end = moment(run["at"])
+    given = run.get("seconds")
+    # A run whose seconds are not given has a span and a time that are unknown, never nothing.
+    seconds = float(given) if isinstance(given, (int, float)) else None
+    return {
+        "id": run.get("dispatch_id") or "",
+        "vendor": run["vendor"],
+        "brief": tags.get("brief") or BUG,
+        "model": run.get("model", ""),
+        "round": int(tags.get("round") or 0),
+        "status": run.get("status", ""),
+        "seconds": seconds or 0.0,
+        "timed": seconds is not None,
+        "span": (end - (seconds or 0.0), end),
+        "prompt": run.get("prompt"),
+        "reading": None,
+    }
+
+
+def once(runs: list[dict]) -> list[dict]:
+    """The runs, each dispatch id kept once: a record copied into two files of the log is one attempt."""
+    seen: set[str] = set()
+    kept_once = []
+    for run in runs:
+        made = run.get("dispatch_id")
+        if made and made in seen:
+            continue
+        seen.add(made or "")
+        kept_once.append(run)
+    return kept_once
+
+
+def tallied(review: str, mine: list[dict], runs: list[dict]) -> dict:
+    """One review's counts, and what each rests on, from its records in the review log and its runs."""
+    findings = [record for record in mine if record.get("kind") == "finding"]
+    outcome = {record["n"]: record["outcome"] for record in mine if record.get("kind") == "outcome"}
+    confirmed = {record["n"]: record["how"] for record in mine if record.get("kind") == CONFIRMED}
+    lead = [record for record in mine if record.get("kind") in (SAME, APART)]
+    readings = [record for record in mine if record.get("kind") == "reading"]
+    counted_by = [record for record in readings if record.get("status") == "ok"]
+    # A finding raised in a reading that names its runs was raised once the lead could confirm one.
+    newer = {turn(record) for record in counted_by if "runs" in record}
+    # Where a reading counted other findings than the log holds for its reader and round, the count is short.
+    said: Counter[tuple] = Counter()
+    for record in counted_by:
+        said[turn(record)] += record["findings"] if isinstance(record.get("findings"), int) else 0
+    held_by = Counter(turn(record) for record in findings)
+    short = {where for where in set(said) | set(held_by) if said[where] != held_by[where]}
+    found = defects(findings, lead)
+    by_n = {record["n"]: record for record in findings}
+    rows = []
+    for group in found["groups"]:
+        ends = [outcome.get(number, "open") for number in group]
+        state = "fixed" if "fixed" in ends else "dismissed" if all(end == "dismissed" for end in ends) else "open"
+        who = sorted({(*reader(by_n[number]), by_n[number].get("model", "")) for number in group})
+        sure = any(number in confirmed for number in group)
+        known = all(turn(by_n[number]) in newer for number in group)
+        rows.append({"findings": group, "state": state, "confirmed": sure, "known": known, "by": who})
+    # In the order they ended, so that a run copied into an older file of the log is not taken for the first.
+    attempts = sorted((attempt_of(run) for run in once(runs)), key=lambda made: made["span"][1])
+    by_id = {made["id"]: made for made in attempts if made["id"]}
+    missing, unjoined = [], []
+    for record in readings:
+        if "runs" in record:
+            named = record["runs"] or []
+            if not named or not all(made and made in by_id for made in named):
+                missing.append(record)
+            for before, made in zip(["", *named], named, strict=False):
+                if made in by_id:
+                    by_id[made]["reading"] = record
+                    # An attempt whose named predecessor the run log lacks cannot be said to repeat its input.
+                    by_id[made]["after_missing"] = bool(before) and before not in by_id
+            continue
+        # An older reading names no run: it is joined to the one attempt of its reader and round that ended as it
+        # did and took the seconds it records, and to none another reading was joined to.
+        ended = RAN.get(str(record.get("status")), record.get("status"))
+        took = record.get("seconds")
+        alike = [
+            made
+            for made in attempts
+            if (made["vendor"], made["brief"], made["round"], made["status"])
+            == (*reader(record), int(record["round"]), ended)
+            and (not isinstance(took, (int, float)) or abs(made["seconds"] - took) < SAME_SECONDS)
+        ]
+        if not alike:
+            missing.append(record)
+        elif len(alike) > 1 or alike[0]["reading"] is not None:
+            unjoined.append(record)
+        else:
+            alike[0]["reading"] = record
+    # Each attempt after a reader's first in a round is on the same input as the one before it, or on another.
+    before_of: dict[tuple, str | None] = {}
+    for made in attempts:
+        where = (made["vendor"], made["brief"], made["round"])
+        if made.get("after_missing"):
+            made["input"] = "unknown"
+        elif where not in before_of:
+            made["input"] = "first"
+        elif made["prompt"] is None or before_of[where] is None:
+            made["input"] = "unknown"
+        else:
+            made["input"] = "same" if before_of[where] == made["prompt"] else "new"
+        before_of[where] = made["prompt"]
+    issue_of = {record["issue"] for record in mine if "issue" in record}
+    counted_all = bool(attempts) and not missing
+    return {
+        "review": review,
+        "issue": issue_of.pop() if len(issue_of) == 1 else "?",
+        "findings": findings,
+        "outcome": outcome,
+        "confirmed": confirmed,
+        "recorded": all(row["known"] for row in rows),
+        "defects": rows,
+        "open": found["open"],
+        "refused": found["refused"],
+        "short": {where[:2] for where in short},
+        "lead": lead,
+        "readings": readings,
+        "attempts": attempts,
+        "counted": counted_all,
+        "timed": counted_all and all(made["timed"] for made in attempts),
+        "missing": missing,
+        "unjoined": unjoined,
+    }
+
+
+def turn(record: dict) -> tuple[str, str, int]:
+    """A reading's or a finding's reader and round: one reading of a reader counts in a round."""
+    return (*reader(record), int(record.get("round") or 0))
+
+
+def counted(rows: list[dict]) -> dict[str, int]:
+    """The defect counts of `rows`, some of one review's defects."""
+    return {
+        "defects": len(rows),
+        "fixed": sum(row["state"] == "fixed" for row in rows),
+        "dismissed": sum(row["state"] == "dismissed" for row in rows),
+        "confirmed": sum(row["confirmed"] for row in rows),
+        "unresolved": sum(row["state"] == "open" for row in rows),
+        "shared": sum(shared(row) for row in rows),
+    }
+
+
+def number(value: float, known: bool) -> str:
+    """A count as the tally prints it: with `?` after it when part of it is unknown."""
+    text = f"{value:,.0f}"
+    return text if known else f"{text}?"
+
+
+def tally(wanted: str) -> int:
+    """Print the tally: a row for each review and for each reviewer and model, or one review in full."""
+    records = entries()
+    runs = dispatch.entries()
+    reviews: dict[str, list[dict]] = {}
+    for record in records:
+        if isinstance(record.get("review"), str):
+            reviews.setdefault(record["review"], []).append(record)
+    tagged: dict[str, list[dict]] = {}
+    other: Counter[str] = Counter()
+    for run in once(runs):
+        named = (run.get("tags") or {}).get("review")
+        if run.get("kind") == KIND and isinstance(named, str):
+            tagged.setdefault(named, []).append(run)
+        else:
+            other[str(run.get("kind"))] += 1
+    if wanted:
+        # By its start, the time, or by its end, the part a review's id has that no other of that minute has.
+        found = [review for review in reviews if review.startswith(wanted) or review.endswith(wanted)]
+        if len(found) != 1:
+            said = f"{len(found)} reviews in the review log have an id that starts or ends {wanted}"
+            print(f"review: {said}: --tally lists them")
+            return 1
+        one(tallied(found[0], reviews[found[0]], tagged.get(found[0], [])))
+        return 0
+    if not reviews:
+        print("no review is in the review log")
+        return 0
+    rows = [tallied(review, mine, tagged.get(review, [])) for review, mine in reviews.items()]
+    head = ("review", "issue", "findings", "defects", "open", "fixed", "dismissed", "confirmed", "unresolved")
+    print("{:22} {:>5} {:>8} {:>8} {:>4} {:>5} {:>9} {:>9} {:>10}".format(*head), end="")
+    print(" {:>6} {:>8} {:>6} {:>8} {:>8}".format("shared", "attempts", "failed", "worker s", "elapsed s"))
+    for row in rows:
+        counts = counted(row["defects"])
+        timed, tried, whole = row["timed"], row["counted"], not row["short"]
+        failed = sum(made["status"] != "ok" for made in row["attempts"])
+        worker = sum(made["seconds"] for made in row["attempts"])
+        spent = elapsed([made["span"] for made in row["attempts"]])
+        # A review whose findings are short in the log has every count that rests on them short too.
+        shown = {name: number(value, whole) for name, value in counts.items()}
+        shown["confirmed"] = number(counts["confirmed"], whole and row["recorded"])
+        print(
+            f"{row['review']:22} {row['issue'] or '-':>5} {number(len(row['findings']), whole):>8} "
+            f"{shown['defects']:>8} {len(row['open']):4} {shown['fixed']:>5} {shown['dismissed']:>9} "
+            f"{shown['confirmed']:>9} {shown['unresolved']:>10} {shown['shared']:>6} "
+            f"{number(len(row['attempts']), tried):>8} {number(failed, tried):>6} {number(worker, timed):>8} "
+            f"{number(spent, timed):>9}"
+        )
+    print()
+    reviewers(rows)
+    early = sum(not row["recorded"] for row in rows)
+    untimed = sum(not row["timed"] for row in rows)
+    unjoined = sum(len(row["unjoined"]) for row in rows)
+    lost = sum(bool(row["short"]) for row in rows)
+    print(TALLY_KEY)
+    print(
+        f"{early} of {len(rows)} reviews were recorded before the lead could confirm a finding: their confirmed is "
+        f"unknown, and a count that adds one has `?`. {untimed} have a reading with no attempt in the run log, an "
+        "attempt it names missing from it, or an attempt with no seconds: their seconds are unknown, and their "
+        f"attempts too unless only seconds are missing. {lost} hold other findings than their readings counted. "
+        f"{unjoined} reading(s) of older "
+        "reviews join no one attempt: `--tally ID` shows them as unknown."
+    )
+    strays = sorted(set(tagged) - set(reviews))
+    if strays:
+        print(f"{sum(len(tagged[name]) for name in strays)} run(s) are tagged with a review the review log does not "
+              f"hold ({', '.join(strays)}): in no column.")
+    if other:
+        kinds = ", ".join(f"{kind} {count}" for kind, count in sorted(other.items()))
+        print(f"{sum(other.values())} run(s) of the run log are not review work, and are in no column: {kinds}.")
+    return 0
+
+
+def reviewers(rows: list[dict]) -> None:
+    """Print a row for each reviewer and model over every review: what it raised, and the defects it is credited."""
+    totals: dict[tuple[str, str, str], Counter[str]] = {}
+    unknown: dict[tuple[str, str, str], set[str]] = {}
+    for row in rows:
+        for found in row["findings"]:
+            key = (*reader(found), found.get("model", ""))
+            totals.setdefault(key, Counter())["findings"] += 1
+        for record in row["readings"]:
+            key = (*reader(record), record.get("model", ""))
+            totals.setdefault(key, Counter())["readings"] += record.get("status") == "ok"
+            # The reader whose attempt is missing is the one whose attempts are unknown, and no other.
+            if any(record is other for other in row["missing"]):
+                unknown.setdefault(key, set()).update(("attempts", "time"))
+        # The reader whose findings are short in the log is the one whose findings and defects are unknown.
+        for key in list(totals):
+            if key[:2] in row["short"]:
+                unknown.setdefault(key, set()).add("findings")
+        for made in row["attempts"]:
+            key = (made["vendor"], made["brief"], made["model"])
+            held = totals.setdefault(key, Counter())
+            held["attempts"] += 1
+            held["failed"] += made["status"] != "ok"
+            held["seconds"] += made["seconds"]
+            if not made["timed"]:
+                unknown.setdefault(key, set()).add("time")
+        for defect in row["defects"]:
+            for key in defect["by"]:
+                held = totals.setdefault(key, Counter())
+                credit = counted([defect])
+                held.update({name: value for name, value in credit.items() if name != "shared"})
+                held["unique" if not credit["shared"] else "shared"] += 1
+                if not defect["known"]:
+                    unknown.setdefault(key, set()).add("confirmed")
+    head = ("vendor", "brief", "model", "readings", "findings", "defects", "fixed", "dismissed", "confirmed")
+    print("{:8} {:14} {:20} {:>8} {:>8} {:>7} {:>5} {:>9} {:>9}".format(*head), end="")
+    print(" {:>10} {:>6} {:>6} {:>8} {:>6} {:>8}".format("unresolved", "unique", "shared", "attempts", "failed",
+                                                     "worker s"))
+    for key in sorted(totals):
+        held, doubt = totals[key], unknown.get(key, set())
+        vendor, brief, model = key
+        whole = "findings" not in doubt
+        shown = {name: number(held[name], whole) for name in ("findings", "defects", "fixed", "dismissed")}
+        shown |= {name: number(held[name], whole) for name in ("unresolved", "unique", "shared")}
+        shown["confirmed"] = number(held["confirmed"], whole and "confirmed" not in doubt)
+        tried = "attempts" not in doubt
+        print(
+            f"{vendor:8} {brief:14} {model[:20]:20} {held['readings']:8} {shown['findings']:>8} "
+            f"{shown['defects']:>7} {shown['fixed']:>5} {shown['dismissed']:>9} {shown['confirmed']:>9} "
+            f"{shown['unresolved']:>10} {shown['unique']:>6} {shown['shared']:>6} {number(held['attempts'], tried):>8} "
+            f"{number(held['failed'], tried):>6} {number(held['seconds'], 'time' not in doubt):>8}"
+        )
+    print()
+
+
+def one(row: dict) -> None:
+    """Print one review in full: each count, and the findings, lead records and attempts it rests on."""
+    counts = counted(row["defects"])
+    print(f"== review {row['review']}, issue {row['issue'] or 'none'}")
+    print(
+        f"   {number(len(row['findings']), not row['short'])} finding(s), {counts['defects']} defect(s): "
+        f"{counts['fixed']} fixed, {counts['dismissed']} dismissed, {number(counts['confirmed'], row['recorded'])} "
+        f"confirmed, {counts['unresolved']} unresolved, {counts['shared']} shared"
+    )
+    if row["open"]:
+        print(f"   {len(row['open'])} pair(s) are open, each counted as two defects: there may be fewer")
+    for vendor, brief in sorted(row["short"]):
+        print(f"   {vendor}'s {brief} readings counted other findings than the log holds: its counts are unknown")
+    if not row["recorded"]:
+        print("   recorded before the lead could confirm a finding: confirmed is unknown, not none")
+    for index, defect in enumerate(row["defects"], 1):
+        who = ", ".join(f"{vendor} {brief} {model}" for vendor, brief, model in defect["by"])
+        credit = "shared" if shared(defect) else "unique"
+        sure = ", confirmed" if defect["confirmed"] else ""
+        numbers = ", ".join(map(str, defect["findings"]))
+        print(f"   defect {index}: finding(s) {numbers}; {defect['state']}{sure}; {credit}: {who}")
+    print("findings")
+    for found in row["findings"]:
+        ended = row["outcome"].get(found["n"], "open")
+        print(f"{found['n']:4}  {found['vendor']}  round {found['round']}  {found['path']}:{found['line']}  {ended}")
+        print(f"      {' '.join(str(found.get('claim', '')).split())[:CLAIM_SHOWN]}")
+        if found["n"] in row["confirmed"]:
+            print(f"      confirmed: {row['confirmed'][found['n']]}")
+    if row["open"]:
+        print(f"ambiguous: at most {WINDOW} lines apart in one round and file, and neither joined nor kept apart")
+        for pair in row["open"]:
+            print(f"   {pair[0]} and {pair[1]}: --same {pair[0]} {pair[1]} if one defect, --apart if two")
+    for record in row["lead"]:
+        refused = any(record is other for other in row["refused"])
+        skipped = "  (not applied: it contradicts the records before it)" if refused else ""
+        print(f"   lead: {record['kind']} {', '.join(map(str, record['numbers']))}{skipped}")
+    print("attempts")
+    for made in row["attempts"]:
+        seconds = f"{made['seconds']:7.1f} s" if made["timed"] else "      ? s"
+        joined_to = made["reading"]
+        index = next((at for at, record in enumerate(row["readings"], 1) if record is joined_to), 0)
+        read_as = f"reading {index}, {joined_to.get('status')}" if joined_to else "no reading known"
+        print(
+            f"   {made['id'][:8] or '-':8}  {made['vendor']:8} {made['brief']:14} round {made['round']}  "
+            f"{made['status']:8} {seconds}  input: {made['input']}; {read_as}"
+        )
+    if not row["attempts"]:
+        print("   none in the run log: the time is unknown, not nothing")
+    worker = sum(made["seconds"] for made in row["attempts"])
+    spent = elapsed([made["span"] for made in row["attempts"]])
+    timed = row["timed"]
+    print(f"   worker time {number(worker, timed)} s, elapsed {number(spent, timed)} s")
+    for record in row["missing"]:
+        print(f"   unknown: {record['vendor']}'s reading in round {record['round']} has an attempt the run log lacks")
+    for record in row["unjoined"]:
+        print(
+            f"   unknown: {record['vendor']}'s reading in round {record['round']} ({record.get('status')}) joins no "
+            "one attempt"
+        )
+
+
+def shared(defect: dict) -> bool:
+    """Whether two reviewers or more raised a defect."""
+    return len({who[:2] for who in defect["by"]}) > 1
+
+
+def judge(args: argparse.Namespace) -> int:
+    """Record the lead's word on findings: one defect, two, or one reproduced. No record decides a stamp."""
+    if args.review:
+        review = args.review
+        state = None
+    else:
+        state = load()
+        if state is None:
+            print("review: no review is held here, so name one: --review ID")
+            return 1
+        review = state["id"]
+    mine = [record for record in entries() if record.get("review") == review]
+    numbers = {record["n"] for record in mine if record.get("kind") == "finding"}
+    if not mine:
+        print(f"review: review {review} is not in the review log")
+        return 1
+    if args.same:
+        kind, named, how = SAME, list(dict.fromkeys(args.same)), ""
+    elif args.apart:
+        kind, named, how = APART, list(dict.fromkeys(args.apart)), ""
+    else:
+        kind, named, how = CONFIRMED, [], args.confirmed[1].strip()
+        if not args.confirmed[0].isdigit():
+            given = args.confirmed[0]
+            print(f"review: --confirmed takes a finding's number and then how it was reproduced, not `{given}`")
+            return 2
+        named = [int(args.confirmed[0])]
+        if len(how.split()) < REASON_WORDS:
+            print(f"review: say how finding {named[0]} was reproduced, in words the dev can read, not `{how}`")
+            return 1
+    if kind != CONFIRMED and len(named) < 2:
+        print("review: name two findings or more, and no finding twice")
+        return 2
+    unknown = [number for number in named if number not in numbers]
+    if unknown:
+        print(f"review: review {review} has no finding {', '.join(map(str, unknown))}")
+        return 1
+    if kind == CONFIRMED:
+        facts: dict[str, object] = {"n": named[0], "how": how}
+    else:
+        facts = {"numbers": named}
+        lead = [record for record in mine if record.get("kind") in (SAME, APART)]
+        new = {"kind": kind, **facts}
+        _, refused = verdicts(numbers, [*lead, new])
+        if refused and refused[-1] is new:
+            print(
+                f"review: that would make one defect of two findings the lead keeps apart: --apart or --same the pair "
+                f"that joins them first. `--tally {review}` shows the records"
+            )
+            return 1
+    # The record names the review's own issue and branch, never this worktree's when it holds another review.
+    held = state or next((record for record in mine if "branch" in record), mine[0])
+    owner = {"id": review, "author": held.get("author", "")}
+    owner |= {name: held[name] for name in ("issue", "branch") if name in held}
+    try:
+        append(kind, owner, **facts)
+    except OSError as error:
+        print(f"review: nothing is recorded, as the review log could not be written: {error}")
+        return 1
+    said = {SAME: "one defect", APART: "two defects", CONFIRMED: f"reproduced: {how}"}[kind]
+    print(f"review: recorded for review {review}: finding(s) {', '.join(map(str, named))}, {said}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="review.py", description="The landing gate: the reviewers read a change.")
     parser.add_argument("--author", choices=VENDORS)
@@ -1238,7 +1852,20 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--dismiss", nargs=2, action="append", default=[], metavar=("N", "WHY"))
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--scratch", action="store_true")
+    parser.add_argument("--tally", nargs="?", const="", metavar="ID")
+    parser.add_argument("--same", type=int, nargs="+", default=[], metavar="N")
+    parser.add_argument("--apart", type=int, nargs=2, default=[], metavar="N")
+    parser.add_argument("--confirmed", nargs=2, default=[], metavar=("N", "HOW"))
+    parser.add_argument("--review", metavar="ID")
     args = parser.parse_args(argv)
+    if sum(map(bool, (args.same, args.apart, args.confirmed))) > 1:
+        parser.error("give one of --same, --apart and --confirmed")
+    lead = args.same or args.apart or args.confirmed
+    if args.review and not lead:
+        parser.error("--review names the review of --same, --apart or --confirmed, and of nothing else")
+    others = (args.status, args.scratch, args.tally is not None, args.fixed, args.dismiss, args.restart, args.without)
+    if lead and any(others):
+        parser.error("a lead record is a command of its own: give --same, --apart or --confirmed alone")
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     try:
@@ -1246,6 +1873,10 @@ def main(argv: list[str]) -> int:
             return status()
         if args.scratch:
             return scratch()
+        if args.tally is not None:
+            return tally(args.tally)
+        if args.same or args.apart or args.confirmed:
+            return judge(args)
         with alone():
             return close(args) if args.fixed or args.dismiss else step(args)
     except FileExistsError as error:
