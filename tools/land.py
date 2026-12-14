@@ -4,6 +4,7 @@ Usage, from the repo root:
     python tools/land.py --hook REF:SHA ...   what tools/hooks/reference-transaction calls; not for a hand
     python tools/land.py --clear              fetch, then clear what has landed: for when a hook's run could not
     python tools/land.py --last               print the last report again
+    python tools/land.py --after JOB          what a run starts to remove the worktree it was in; not for a hand
 
 git runs the hook when a remote-tracking ref moves, and this script acts on two moves.
 
@@ -19,9 +20,17 @@ git runs the hook when a remote-tracking ref moves, and this script acts on two 
     5. The clear below runs.
 
 `origin/main` moved: a fetch brought a merge in. The clear runs.
-    Local `main` is fast-forwarded to `origin/main`. Each local branch whose pull request GitHub shows as
-    merged, at the branch's tip or at a commit that holds it, is deleted with its remote-tracking ref; if it
-    is the branch checked out, the checkout moves to `main` first.
+    Local `main` is fast-forwarded to `origin/main`, by a merge in the worktree that has it checked out when
+    one does. Each local branch whose pull request GitHub shows as merged, at the branch's tip or at a commit
+    that holds it, is deleted with its remote-tracking ref. If the main worktree has it checked out, that
+    checkout moves to `main` first. If another worktree has it, that worktree is removed first: moved aside,
+    which on Windows fails while a process has the folder open, then removed by `git worktree remove`, after
+    the gate records waiting in its spool are moved into the log.
+    The worktree this run is in, when its branch has landed, cannot go while this run is in it, nor on Windows
+    while the push that started it is. This run starts a process of its own in the main worktree, `--after`,
+    and ends. That process waits 15 seconds, then tries every second for two minutes more to remove the
+    worktree and then the branch. Its report is logged as one of its own that names the landing it follows,
+    so `--last` shows it once it has ended.
 
 What is left alone, each with a line in the report that says why:
     a branch not named `NN-short-name`, or whose NN is not an open issue here: no pull request is opened
@@ -31,8 +40,14 @@ What is left alone, each with a line in the report that says why:
         `origin/main`'s head: not merged, since main takes only a tree verify passed
     a branch whose pull request is open or was closed without a merge, or that holds a commit its merged
         pull request does not: kept
-    a merged branch checked out with uncommitted changes, or in another worktree: kept
+    a merged branch the main worktree has checked out with uncommitted changes: kept
+    a merged branch whose worktree holds a change not committed or a file not tracked, or that git could not
+        move aside or remove: kept, with its worktree. A file git ignores goes with the worktree
+    a merged branch that moved on from the commit found merged before it could go, or whose worktree no
+        longer has it checked out: kept, with its worktree
     `main`, when it holds a commit `origin/main` does not: it changes only by a fast-forward
+    `main`, when git refuses the merge in the worktree that has it: as when the merge would overwrite a change
+        not committed or a file not tracked there
 
 The model's text is refused, and the plain title used, when the title is not one line `Issue #NN: ...` of at
 most 100 characters with this branch's number; when the description is empty or over 4,000 characters; when
@@ -90,6 +105,8 @@ Exit codes: 0 done; 1 a `!!` line under --clear; 2 usage.
 
 from __future__ import annotations
 
+import functools
+import itertools
 import json
 import os
 import re
@@ -144,6 +161,9 @@ BACKTICKS = re.compile(r"`+")
 FIELDS = "number,state,headRefOid,url,isCrossRepository,baseRefName"
 # GitHub works out whether a new pull request can merge a moment after it is opened.
 WAITS, WAIT_SECONDS = 10, 3
+# How after() waits to remove the worktree a run was in, in seconds: before it first tries, so that the push's
+# caller is done with the folder; how long it goes on trying after that; and how often.
+AFTER_FIRST, AFTER_WAIT, AFTER_EVERY = 15, 120, 1
 
 
 class Report:
@@ -154,6 +174,9 @@ class Report:
         # The pull request that merged each branch's pushed commit into main, in this run or before it: what
         # tells a landed push from one that did not.
         self.merged: dict[str, int] = {}
+        # The worktree this run is in, when its branch has landed: removed by a process of its own once this
+        # run is over, since nothing can remove a folder that a running process is in. after() has the rest.
+        self.later: list[dict] = []
 
     def _add(self, mark: str, text: str) -> None:
         if not self.lines:
@@ -190,26 +213,53 @@ def log_path() -> Path:
     return gatelog.log_path().with_name(LOG)
 
 
-def git(*args: str) -> subprocess.CompletedProcess[str]:
-    """Run git in the repo, marked so that the hook which started this script does not start it again."""
-    env = {**os.environ, GUARD: "1"}
+@functools.cache
+def located() -> tuple[str, ...]:
+    """The variables by which git finds a repository, as git itself lists them."""
+    done = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=False)
+    return tuple(done.stdout.split()) or ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX")
+
+
+def apart() -> dict[str, str]:
+    """This process's environment without git's repository variables.
+
+    git sets GIT_DIR and GIT_WORK_TREE for the hook that starts this script, naming the worktree of the push.
+    Left set, they would send a git command meant for another worktree to that one.
+    """
+    return {key: value for key, value in os.environ.items() if key not in located()}
+
+
+def git(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
+    """Run git in the repo, marked so that the hook which started this script does not start it again.
+
+    `cwd` is the worktree git runs in: this one, unless the caller names another.
+    """
+    env = {**apart(), GUARD: "1"}
     return subprocess.run(
-        ["git", *args], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
 
 
-def ask(*args: str) -> str | None:
+def ask(*args: str, cwd: Path = ROOT) -> str | None:
     """What a git command printed, or None if git refused it."""
-    done = git(*args)
+    done = git(*args, cwd=cwd)
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def refusal(*args: str) -> str:
-    """Run a git command that changes something: empty if it worked, else the last line git said."""
-    done = git(*args)
+def refusal(*args: str, cwd: Path = ROOT) -> str:
+    """Run a git command that changes something: empty if it worked, else why not.
+
+    Why is git's first `error:` or `fatal:` line, which names the fault where the lines under it list files
+    or say what to do, else the last line git said.
+    """
+    done = git(*args, cwd=cwd)
     if done.returncode == 0:
         return ""
-    return (done.stderr.strip().splitlines() or [f"exit {done.returncode}"])[-1]
+    said = done.stderr.strip().splitlines() or [f"exit {done.returncode}"]
+    first = next((index for index, line in enumerate(said) if line.startswith(("error:", "fatal:"))), len(said) - 1)
+    # A line that ends on a colon is followed by what it names, a file to a line, each indented.
+    named = [line.strip() for line in itertools.takewhile(lambda line: line[:1].isspace(), said[first + 1 :])]
+    return " ".join([said[first], ", ".join(named)]) if said[first].endswith(":") and named else said[first]
 
 
 def holds(ancestor: str, descendant: str) -> bool:
@@ -672,8 +722,36 @@ def landed_by(tip: str, found: list[dict]) -> tuple[dict | None, str]:
     return None, "it has no pull request"
 
 
-def forward(current: str | None, report: Report) -> None:
-    """Fast-forward local main to origin/main, checked out or not. Nothing else ever moves main."""
+def worktrees(cwd: Path = ROOT) -> list[dict]:
+    """Each worktree git lists, the main one first: its folder under `path`, and the branch it has checked out."""
+    listed = ask("worktree", "list", "--porcelain", cwd=cwd)
+    if listed is None:
+        raise RuntimeError("git could not list the worktrees")  # an empty list would read as every one gone
+    found = []
+    for block in listed.split("\n\n"):
+        said = dict(line.partition(" ")[::2] for line in block.splitlines())
+        if "worktree" in said:
+            found.append({"path": Path(said["worktree"]), "branch": said.get("branch", "").removeprefix("refs/heads/")})
+    return found
+
+
+def same(one: Path, other: Path) -> bool:
+    """Whether two paths name one folder."""
+    return one.resolve() == other.resolve()
+
+
+def shown(folder: Path, main: Path) -> str:
+    """A worktree as the report names it: `the main worktree`, or its folder from the main worktree's root."""
+    if same(folder, main):
+        return "the main worktree"
+    try:
+        return folder.resolve().relative_to(main.resolve()).as_posix()
+    except ValueError:
+        return folder.as_posix()
+
+
+def forward(report: Report) -> None:
+    """Fast-forward local main to origin/main, where it is checked out or not. Nothing else ever moves main."""
     local = ask("rev-parse", "-q", "--verify", "refs/heads/main")
     remote = ask("rev-parse", "-q", "--verify", f"refs/remotes/{MAIN}")
     if not local or not remote or local == remote:
@@ -681,22 +759,116 @@ def forward(current: str | None, report: Report) -> None:
     if not holds(local, remote):
         report.left(f"main holds a commit {MAIN} does not, and it changes only by a fast-forward")
         return
-    if current == "main":
-        said = refusal("merge", "-q", "--ff-only", MAIN)
-    else:
-        # A fetch from this clone into main: git refuses it unless it is a fast-forward, and refuses it when
-        # another worktree has main checked out.
+    trees = worktrees()
+    holder = next((tree["path"] for tree in trees if tree["branch"] == "main"), None)
+    if holder is None:
+        # A fetch from this clone into main: git refuses it unless it is a fast-forward.
         said = refusal("fetch", "-q", "--no-write-fetch-head", ".", f"refs/remotes/{MAIN}:refs/heads/main")
-    if said:
-        report.left(f"main was not fast-forwarded: {said}")
+        where = ""
     else:
-        report.did(f"fast-forwarded main to {MAIN}, {remote[:7]}")
+        # The merge runs in the worktree that has main checked out, whichever one this run is in. git refuses
+        # it there unless it is a fast-forward, and when it would overwrite a change not committed or a file
+        # not tracked; a change to another file is carried over.
+        where = f" in {shown(holder, trees[0]['path'])}"
+        if not holder.is_dir():
+            said = "its folder is not there, so git still counts main checked out: `git worktree prune` clears that"
+        elif ask("symbolic-ref", "-q", "HEAD", cwd=holder) != "refs/heads/main":
+            said = "it no longer has main checked out"  # it moved since it was listed: a merge would move another
+        else:
+            said = refusal("merge", "-q", "--ff-only", MAIN, cwd=holder)
+    if said:
+        report.left(f"main was not fast-forwarded{where}: {said}")
+    else:
+        report.did(f"fast-forwarded main{where} to {MAIN}, {remote[:7]}")
+
+
+def unclean(folder: Path) -> str:
+    """Why a worktree is kept for what it holds, or empty: a change not committed, or a file not tracked.
+
+    A file git ignores is no reason: it goes with the worktree, as `git worktree remove` has it.
+    """
+    if not folder.is_dir():
+        return "its folder is not there, so git still counts it checked out: `git worktree prune` clears that"
+    # Named here, so that a setting of the repository's or the user's cannot hide a file from the count.
+    said = ask("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", cwd=folder)
+    # A file marked assume-unchanged (a lower-case tag) or skip-worktree (`S`) has changes status does not show.
+    tags = ask("ls-files", "-v", cwd=folder)
+    if said is None or tags is None:
+        return "git could not read its status"
+    if said:
+        return "it holds files that are not committed or not tracked"
+    if any(line[:1].islower() or line[:1] == "S" for line in tags.splitlines()):
+        return "it holds files marked assume-unchanged or skip-worktree, whose changes git does not show"
+    return ""
+
+
+def removed(folder: Path, main: Path, name: str, tip: str) -> tuple[str, bool]:
+    """Remove the worktree of branch `name`, landed at `tip`; never the main one. Empty if it is gone, else why not.
+
+    The second value is whether to try again later: only when something had the folder open.
+    """
+    why = unclean(folder)
+    if why:
+        return why, False
+    # What was found landed is what goes: the worktree still has that branch checked out, at that commit. One
+    # git process reads both, from one reading of HEAD's name.
+    head = (ask("rev-parse", "HEAD", "--symbolic-full-name", "HEAD", cwd=folder) or "").splitlines()
+    if len(head) != 2 or head[1] != f"refs/heads/{name}":
+        return f"it no longer has {name} checked out", False
+    if head[0] != tip:
+        return f"{name} moved on from {tip[:7]}, the commit found merged", False
+    # The gate records that wait in its spool go to the log first, or they would go with the folder.
+    try:
+        gatelog._sweep([folder])
+    except Exception:  # noqa: BLE001 - the spool is checked for below, whatever stopped the move
+        pass
+    if (folder / gatelog.SPOOL).exists():
+        return "its spool of gate records could not be moved into the log", False
+    # It is moved aside first. On Windows a folder that a process is in, or holds a file of, cannot be moved,
+    # and git would otherwise delete every file it could before finding that the folder itself will not go.
+    aside = folder.with_name(f"{folder.name}.landed-{os.urandom(3).hex()}")
+    said = refusal("worktree", "move", str(folder), str(aside), cwd=main)
+    if said:
+        return f"git could not move it aside to remove it, as when a process has the folder open: {said}", True
+    said = refusal("worktree", "remove", str(aside), cwd=main)
+    if said:
+        back = refusal("worktree", "move", str(aside), str(folder), cwd=main)
+        left = f"; it is left at {aside.name}, as git would not move it back: {back}" if back else ""
+        return f"git would not remove it: {said}{left}", False
+    return "", False
+
+
+def delete(name: str, tip: str, pr: dict, report: Report, cwd: Path = ROOT) -> None:
+    """Delete a local branch that `pr` merged, found at `tip`, with its remote-tracking ref when that is at the
+    merged head."""
+    # Deleted only if it is still at `tip`: git checks that and deletes in one step. A branch a worktree has
+    # checked out is not deleted: its worktree goes first, or it stays.
+    trees = worktrees(cwd)
+    where = next((tree["path"] for tree in trees if tree["branch"] == name), None)
+    if where is not None:
+        shown_as = shown(where, trees[0]["path"])
+        report.left(f"kept {name}: #{pr['number']} merged it, but {shown_as} has it checked out")
+        return
+    said = refusal("update-ref", "-d", f"refs/heads/{name}", tip, cwd=cwd)
+    if said:
+        if ask("rev-parse", "-q", "--verify", f"refs/heads/{name}", cwd=cwd) is None:
+            report.did(f"{name} was already gone: another run deleted it")
+        else:
+            report.left(f"kept {name}: it is no longer at {tip[:7]}, the commit #{pr['number']} was found to hold")
+        return
+    refusal("config", "--remove-section", f"branch.{name}", cwd=cwd)  # its upstream, if it had one
+    report.did(f"deleted {name}: #{pr['number']} merged it")
+    remote = f"refs/remotes/origin/{name}"
+    if ask("rev-parse", "-q", "--verify", remote, cwd=cwd) == pr["headRefOid"]:
+        refusal("update-ref", "-d", remote, cwd=cwd)  # GitHub deletes the branch at the merge; this is its record
 
 
 def clear(report: Report) -> None:
-    """Fast-forward main, and delete each local branch that GitHub shows as merged."""
+    """Fast-forward main, and delete each local branch that GitHub shows as merged, with its worktree."""
     current = ask("symbolic-ref", "-q", "--short", "HEAD")
-    gone: list[tuple[str, dict]] = []
+    trees = worktrees()
+    main = trees[0]["path"] if trees else ROOT
+    gone: list[tuple[str, str, dict]] = []
     try:
         rows = ask("for-each-ref", "refs/heads", "--format=%(refname:short) %(objectname)") or ""
         for row in rows.splitlines():
@@ -707,33 +879,122 @@ def clear(report: Report) -> None:
             if pr is None:
                 report.left(f"kept {name}: {why}")
             else:
-                gone.append((name, pr))
+                gone.append((name, tip, pr))
     except issue.GhError as error:
         report.failed(f"GitHub could not be asked which branches have landed, so none was cleared: {error}")
         gone = []
-    for name, pr in list(gone):
+    for name, tip, pr in list(gone):
         if name != current:
+            continue
+        if not same(ROOT, main):
+            # The branch is this worktree's own, and this run is in its folder: a process of its own removes
+            # them both once this run is over (after()).
+            gone.remove((name, tip, pr))
+            where = shown(ROOT, main)
+            why = unclean(ROOT)
+            if why:
+                report.left(f"kept {name} and its worktree {where}: #{pr['number']} merged it, but {why}")
+                continue
+            at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            report.later.append(
+                {"branch": name, "tip": tip, "pr": pr, "path": ROOT.as_posix(), "main": main.as_posix(), "at": at}
+            )
+            report.did(
+                f"{where} and {name} go once nothing has the folder open, as this run and the command that started "
+                f"it do: #{pr['number']} merged it. `python tools/land.py --last`, from another folder, says when"
+            )
             continue
         said = "it is checked out with changes that are not committed"
         if ask("status", "--porcelain", "--untracked-files=no") == "":
             said = refusal("checkout", "-q", "main")
             said = f"git would not switch to main: {said}" if said else ""
         if said:
-            gone.remove((name, pr))
+            gone.remove((name, tip, pr))
             report.left(f"kept {name}: #{pr['number']} merged it, but {said}")
         else:
-            current = "main"
             report.did(f"switched from {name} to main")
-    forward(current, report)
-    for name, pr in gone:
-        said = refusal("branch", "-D", name)
-        if said:
-            report.left(f"kept {name}: #{pr['number']} merged it, but git would not delete it: {said}")
-            continue
-        report.did(f"deleted {name}: #{pr['number']} merged it")
-        remote = f"refs/remotes/origin/{name}"
-        if ask("rev-parse", "-q", "--verify", remote) == pr["headRefOid"]:
-            refusal("update-ref", "-d", remote)  # GitHub deletes the branch at the merge; this is its record
+    forward(report)
+    # A branch another worktree has checked out goes with that worktree; the main worktree is never removed.
+    held = {tree["branch"]: tree["path"] for tree in worktrees()[1:] if tree["branch"]}
+    for name, tip, pr in gone:
+        folder = held.get(name)
+        if folder is not None:
+            why, _ = removed(folder, main, name, tip)
+            if why:
+                report.left(f"kept {name} and its worktree {shown(folder, main)}: #{pr['number']} merged it, but {why}")
+                continue
+            report.did(f"removed the worktree {shown(folder, main)}: #{pr['number']} merged {name}")
+        delete(name, tip, pr, report)
+
+
+def after(job: dict) -> int:
+    """Remove the worktree a run of this script was in, and its branch, once nothing has the folder open.
+
+    Started by that run, as a process of its own in the main worktree, when its branch had landed: no process
+    can remove the folder it is in, and on Windows none can while another is in it, as the push that started
+    that run is. It waits AFTER_FIRST seconds, so that what the push's caller does next in the folder is done,
+    then tries every AFTER_EVERY seconds for AFTER_WAIT more. Its report is a block of its own in the log, which
+    names the landing it follows, since another run may have logged one since.
+    """
+    report = Report()
+    folder, main = Path(job["path"]), Path(job["main"])
+    name, tip, pr = job["branch"], job["tip"], job["pr"]
+    try:
+        log_path()  # found now, from the worktree's own files, while they are there
+        where = shown(folder, main)
+        report.did(f"after the landing of {name} by #{pr['number']}, at {job['at']}: its worktree {where}")
+        time.sleep(AFTER_FIRST)
+        ends = time.monotonic() + AFTER_WAIT
+        while True:
+            listed = next((tree for tree in worktrees(main) if same(tree["path"], folder)), None)
+            if listed is None:
+                # Another run removed the worktree meanwhile; the branch goes, if it is still there as it was.
+                if ask("rev-parse", "-q", "--verify", f"refs/heads/{name}", cwd=main) is None:
+                    report.did(f"{where} and {name} were already gone: another run removed them")
+                else:
+                    report.did(f"{where} was already gone: another run removed it")
+                    delete(name, tip, pr, report, cwd=main)
+                break
+            why, again = removed(folder, main, name, tip)
+            if not why:
+                report.did(f"removed the worktree {where}: #{pr['number']} merged {name}")
+                delete(name, tip, pr, report, cwd=main)
+                break
+            if not again or time.monotonic() > ends:
+                report.left(f"kept {name} and its worktree {where}: #{pr['number']} merged it, but {why}")
+                break
+            time.sleep(AFTER_EVERY)
+    except Exception as error:  # noqa: BLE001 - nothing waits on this process, so the log is where a crash goes
+        report.failed(f"the removal of {name}'s worktree stopped ({type(error).__name__}: {error})")
+    report.keep()
+    return 0
+
+
+def hand_on(report: Report) -> None:
+    """Start after() for the worktree this run is in, when its branch has landed. Never raises."""
+    for job in report.later:
+        try:
+            if os.name == "nt":
+                # Not tied to this run's console or process group, so the push returns without waiting for it.
+                detached = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+            else:
+                detached = {"start_new_session": True}
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), "--after", json.dumps(job)],
+                cwd=job["main"],
+                env={**apart(), GUARD: "1"},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                **detached,
+            )
+        except Exception as error:  # noqa: BLE001 - the worktree stays, and the report says so
+            report.left(
+                f"kept {job['branch']} and its worktree: the process that removes them could not start "
+                f"({type(error).__name__}: {error})"
+            )
+    report.later = []
 
 
 # --- entry
@@ -774,6 +1035,8 @@ def main(argv: list[str]) -> int:
         stream.reconfigure(encoding="utf-8", errors="replace")
     if argv == ["--last"]:
         return last()
+    if len(argv) == 2 and argv[0] == "--after":
+        return after(json.loads(argv[1]))
     by_hand = argv == ["--clear"]
     if not by_hand and (argv[:1] != ["--hook"] or len(argv) < 2):
         print(__doc__)
@@ -791,6 +1054,9 @@ def main(argv: list[str]) -> int:
             hooked(argv[1:], report)
     except Exception as error:  # noqa: BLE001 - a crash is a line of the report: the push or the fetch stands
         report.failed(f"land.py stopped ({type(error).__name__}: {error}); what is above was done")
+    # Started before this run's report is kept, so that a failure to start is a line of it. The report after()
+    # logs comes well after this one: it waits AFTER_FIRST seconds first.
+    hand_on(report)
     report.keep()
     return 1 if by_hand and report.failures else 0
 
