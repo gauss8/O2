@@ -315,8 +315,9 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   own choice, not as a question.
 - A pass for now is filed as an issue labelled `needs-dev`, and the build report lists its number. The lead
   passes no question of its own.
-- What holds it: the `open-question` check, which refuses a push until the report's slot reads `none`, and
-  step 7 of the `work-issue` skill, which orders the steps.
+- What holds it: the `open-question` check, which refuses a push until the report's slot reads `none`; the form
+  of a question is at the top of the `work-issue` skill, and its step 7 orders the questions before the build
+  report.
 - It is never a line in the decisions log or in a design file. The ready view already leaves those issues out.
 - The questions the decisions log held before this are issue #28.
 
@@ -632,6 +633,15 @@ and design, a design review before a build, the build in a worktree, the landing
 only on Tyler's word. The push agent then opens the pull request and merges it. The
 `work-issue` skill holds the lead's steps for one issue, each with the tool that holds it. Where Tyler's
 in-person checks sit once they resume is not decided.
+
+**A correction** (no ruling; the `work-issue` skill's step 4)
+
+- When Tyler gives a correction, the lead pauses or sets aside the work that rests on the premise he corrects,
+  and the rest goes on. It states the corrected requirement, and traces the decisions, callers, code, tests and
+  workers' tasks built on the old premise. It asks what it would build knowing the correction from the start,
+  and weighs repair against replacement by the cost to come, risk and fit, never by work already spent; it says
+  what stays, what changes and why. A question from Tyler that corrects nothing changes nothing.
+- Its one trial is a scratch run on 2026-12-14; "Not checked" has what was not tried.
 
 **How a named issue starts** (Tyler, 2026-12-13)
 
@@ -1357,6 +1367,13 @@ From the stack study, and accepted by Tyler:
 - The `work-issue` skill, the lead's steps for one issue. It was followed once, by a Claude Code lead, on
   issue #20 itself, on a branch that already existed. Not tried: a lead in Codex or Antigravity following
   it; step 3's new branch; step 4's `engine` path; and step 6 on a change that owes no review.
+- The correction bullet, last in step 4 of the `work-issue` skill. A scratch trial on 2026-12-14: one fresh
+  Claude Code native subagent played the lead of a toy issue at step 4, and three messages played Tyler's part,
+  one at a time: a correction the design could not hold, which it replaced; a correction the design fitted,
+  which it met by changing one constant; and a question, which changed no code. The trial ran on the bullet's
+  first wording, which the review changed. Not tried: a live build with a correction from Tyler; a lead in Codex
+  or Antigravity; a correction during review (step 6) or after the docs hand-over (step 7); a worker still
+  running when the correction comes.
 - A session's start as a background hook that shows no open issues, built under #94. Tried once: a headless
   Claude Code session, version 2.1.346, in a scratch clone; its start was recorded in the session log. Not
   tried: an interactive session of any CLI; an Antigravity session; and a Codex session at all, since Codex
