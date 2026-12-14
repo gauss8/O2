@@ -146,6 +146,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **build order** — the numbered steps the harness is built in, in `docs/design/harness.md`.
 - **change** — what a branch holds that `origin/main` does not: the unit that is verified, reviewed and
   landed.
+- **base** — where a branch left `origin/main`: the commit its change is measured from. A stamp names the tree of
+  its base, with `docs/` left out, beside its own tree.
 - **tree** — the files of a commit or of the working directory, as git hashes them. `verify` and the stamp
   each name the tree they passed.
 - **worktree** — a git worktree of this repository: the main one, where the clone was made, or one under
@@ -169,7 +171,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **dismissal** — the lead's written reason for leaving a finding unfixed. Tyler sees each one.
 - **waiver** — Tyler's word that a review goes on without a vendor that cannot answer.
 - **stamp** — the record `tools/review.py` writes once a change's review is complete, keyed by the tree
-  with `docs/` left out. `pre-push` refuses a tree that has none.
+  with `docs/` left out, and naming the base its review measured from. `pre-push` refuses a tree that has
+  none, or one stamped from another base.
 - **push agent** — `tools/land.py`, as git's `reference-transaction` hook starts it. It is a script and
   not a model: it opens the pull request, posts the review, merges and clears.
 - **land** — a change lands when its pull request is merged into `main` by squash.

@@ -70,6 +70,10 @@ made from one reading of the tree's Python, which tools/names.py does and keeps.
 The diff runs from where the branch left origin/main to the working tree, with docs/ left out: a change
 under docs/ is not reviewed. The stamp is keyed the same way, by the hash of the tree without docs/, so a
 decisions entry written after the review leaves the stamp standing and any other edit makes it stale.
+It also names the base its review measured from, keyed the same way (Tyler, 2026-12-09): one tree can be
+reached from two bases, and the diff from the second is not the one that was read. So a stamp is stale for
+the same tree measured from another base, as it is when a branch that took in main kept its own side of
+every file, and with no base to measure from no stamp stands.
 A push is refused without it: the pre-push hook runs the `review-stamp` check (tools/check/reviewed.py),
 which reads the stamp through standing() here.
 
@@ -89,6 +93,7 @@ What is refused, each with a line that says why:
     a tree that changed since it was last read when no fix is waiting to be read back, or while one
         reviewer has still to read it: every reviewer reads the one change, so --restart reads it
     a report on a tree that changed while its reviewer read: what it read is not one tree
+    a stamp when where the branch left origin/main moved while the change was read, as a fetch can move it
     a review opened on another branch, or from another place on origin/main
     a restart while a finding is neither fixed nor dismissed: a finding is never dropped unanswered
     a stamp for a change that touches crates/ from a review that began before it did, and so has no
@@ -97,9 +102,9 @@ What is refused, each with a line that says why:
 
 Where things are kept, none of it committed:
     the open review        `o2-review.json` in this worktree's git directory
-    the stamp              `o2-reviewed-tree` beside verify's record: the key, the whole tree, the reviewers
-                           with each reading and what it gave as unread and as its fault, who was waived,
-                           each fix no reviewer read back, and the counts. One read by a single
+    the stamp              `o2-reviewed-tree` beside verify's record: the key, the base's key, the whole tree,
+                           the reviewers with each reading and what it gave as unread and as its fault, who
+                           was waived, each fix no reviewer read back, and the counts. One read by a single
                            bug-reviewer stands only for a change that is prose from the base it is asked from
     the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading with its unread and its
                            fault, each finding and each outcome under the reviewer's vendor, model and
@@ -232,13 +237,14 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
 
     `base` is the key of the tree the change is measured from: where the branch left main. The answer is
     UNOWED when the two keys are one, so nothing outside docs/ changed; STAMPED when the stamp is for
-    `key`; STALE when it is for another tree; UNSTAMPED when no stamp is here. `base` is empty when the
-    change can be measured from nowhere, and a review is then owed. tools/check/reviewed.py and
-    tools/doctor.py ask this too, so a push, the report and --status give one answer.
+    `key` from `base`; STALE when it is for another tree, or for this one from another base; UNSTAMPED when
+    no stamp is here. `base` is empty when the change can be measured from nowhere: a review is then owed,
+    and no stamp stands for it. tools/check/reviewed.py and tools/doctor.py ask this too, so a push, the
+    report and --status give one answer; stale_why() says which of the two a STALE stamp is for.
 
-    A record that lacks what stamp() always writes is no stamp: its tree, its review, the time, and who
-    read the change or was waived. Neither is one for this tree whose review had no `house-reviewer`, read
-    or waived, when the change from `base` touches crates/: the same tree can be reached from another base.
+    A record that lacks what stamp() always writes is no stamp: its tree, its base, its review, the time,
+    and who read the change or was waived. Neither is one for this tree whose review had no
+    `house-reviewer`, read or waived, when the change from `base` touches crates/.
     """
     if key == base:
         return UNOWED, None
@@ -246,11 +252,12 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
         held = load(STAMP)
     except ValueError:
         held = None  # not JSON, so nothing here wrote it
-    if not isinstance(held, dict) or not all(held.get(name) for name in ("key", "at", "review")):
+    if not isinstance(held, dict) or not all(held.get(name) for name in ("key", "base", "at", "review")):
         return UNSTAMPED, None
     if not held.get("reviewers") and not held.get("waived"):
         return UNSTAMPED, None
-    if held["key"] != key:
+    # One tree can be reached from two bases, and its review read the diff from one of them alone.
+    if held["key"] != key or held["base"] != base:
         return STALE, held
     # The author's vendor is a reviewer only as the house-reviewer, so its waiver is that brief's.
     house = any(isinstance(row, dict) and row.get("brief") == HOUSE for row in held.get("reviewers") or [])
@@ -264,6 +271,17 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
     if not others <= bugs and not (base and prose(base, key)):
         return UNSTAMPED, None
     return STAMPED, held
+
+
+def stale_why(held: dict, key: str, base: str) -> str:
+    """Why a stamp that standing() calls STALE for `key` from `base` stands for no review of it, in a clause."""
+    if held["key"] != key:
+        return f"the stamp is for tree {str(held['key'])[:12]}, and this tree is {key[:12]}"
+    now_from = f"from {base[:12]}" if base else f"from nowhere, as where it left {MAIN} is not known"
+    return (
+        f"the stamp's review measured this tree from base {str(held['base'])[:12]}, and the change is now "
+        f"measured {now_from}: the diff is not the one that was read"
+    )
 
 
 def write(name: str, text: str) -> None:
@@ -775,6 +793,8 @@ def stamp(state: dict, tree: str, key: str) -> int:
     count = {outcome: sum(found["outcome"] == outcome for found in findings) for outcome in ("fixed", "dismissed")}
     held = {
         "key": key,
+        # The open review is refused on another base (elsewhere()), so this is the base every reading measured from.
+        "base": state["base"],
         "tree": tree,
         "head": git("rev-parse", "HEAD").strip(),
         "at": now(),
@@ -884,6 +904,8 @@ def step(args: argparse.Namespace) -> int:
         if how == STAMPED:
             print(f"review: this tree has its stamp, from review {held['review']}")
             return 0
+        if how == STALE:
+            print(f"   {stale_why(held, key, base)}")
         started = begin(args, base, key)
         if isinstance(started, int):
             return started
@@ -983,6 +1005,14 @@ def step(args: argparse.Namespace) -> int:
             if any(last_key(state, vendor) != key for vendor in second):
                 print("no stamp: a second reading is still owed. Run this again; --without is the dev's word")
                 return 1
+    # A fetch while the reviewers read can move where the branch left main with the tree unchanged: a stamp for
+    # the base they read from would be stale as soon as it was written.
+    if left_main() != state["base"]:
+        print(
+            f"no stamp: where the branch left {MAIN} moved while the change was read, so the readings measured it "
+            f"from another base: --restart reads it from where it left {MAIN} now"
+        )
+        return 1
     return stamp(state, tree, key)
 
 
@@ -1045,16 +1075,17 @@ def status() -> int:
         show(state)
     else:
         print("no review has been run here")
-    # With nowhere to measure the change from, left_main() has said so, and the stamp is still told.
-    how, held = standing(key, left_main() or "")
+    # With nowhere to measure the change from, left_main() has said so, and no stamp stands.
+    base = left_main() or ""
+    how, held = standing(key, base)
     if how == UNOWED:
         print(f"nothing outside {UNREVIEWED}/ differs from where the branch left {MAIN}: no review is owed")
         return 0
     if how == STAMPED:
-        print(f"the stamp is for this tree: {key[:12]}, review {held['review']}")
+        print(f"the stamp is for this tree from where it left {MAIN}: {key[:12]}, review {held['review']}")
         return 0
     if how == STALE:
-        print(f"the stamp is stale: it is for tree {str(held['key'])[:12]}, and this tree is {key[:12]}")
+        print(f"the stamp is stale: {stale_why(held, key, base)}")
     else:
         print("this tree has no stamp")
     return 1
