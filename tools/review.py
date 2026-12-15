@@ -37,9 +37,17 @@ The next step is the first of these that applies:
        reading's record in the review log has `apart: false`, which the tally does not read. A reading's
        record made before `apart` was kept has none.
     3. A finding is neither fixed nor dismissed. Nothing runs: the findings print, numbered.
-    4. The tree has changed since a reviewer read it. Each reviewer with a finding marked fixed reads the
-       diff since the tree it read, once; one whose findings were all dismissed does not read again. There
-       is no third reading. This holds for either brief.
+    4. The tree has changed since a reviewer read it. A reviewer with a finding marked fixed reads the diff
+       since the tree it read once more, only when those fixes call for it (Tyler, 2026-12-14): when they
+       change more than FIX_LINES lines, added and removed, or a line more than FIX_REACH lines from every
+       line that a finding marked fixed names, whichever reviewer raised it, a file none names included; or
+       when a finding of its own marked fixed has no change within FIX_REACH lines of it, a fix made elsewhere.
+       Otherwise it does not read again, and the stamp names its fixes as not read back. Why: a small fix at
+       the place a finding named is checked by that finding, the lead's reproduction of it and verify, and a
+       second reading costs minutes; a fix that grows or reaches elsewhere is code no reviewer has read, and
+       that is where second readings found things: 325 of the 758 findings in the review log by 2026-12-14
+       were raised in one. calls_for() holds the rule. One whose findings were all dismissed does not read
+       again. There is no third reading. This holds for either brief.
     5. The stamp is written, and the dismissals print for the lead's report to Tyler.
 
 While reviewers read side by side, each report is previewed as it comes in: once its run has ended, its
@@ -244,8 +252,21 @@ UNREVIEWED = "docs"
 UNOWED, STAMPED, STALE, UNSTAMPED = "unowed", "stamped", "stale", "unstamped"
 # A reviewer reads the whole diff and the files around it, on its vendor's large model.
 TIMEOUT = 1800
-# How often one reviewer reads one change: the whole of it, then the fixes.
+# How often one reviewer reads one change at most: the whole of it, then the fixes when they call for it.
 READINGS = 2
+# How many lines the fixes since a reviewer read may change, added and removed, and how far each line they change
+# may lie from a line a fixed finding named, before the reviewer reads them: step 4 of the docstring has why.
+FIX_LINES = 20
+FIX_REACH = 5
+# What git reads from the environment that would change which lines calls_for() is shown: the lines of context,
+# above `--unified`, and how a path given to it is matched.
+DIFF_ENV = (
+    "GIT_DIFF_OPTS",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+)
 # The vendors in the order they read a change, fastest first by the run log: the one reviewer of a prose change
 # is the first of them that did not write it.
 FAST = ("chatgpt", "claude", "gemini")
@@ -271,7 +292,7 @@ ENDING = "end of diff: {word}"
 RULEBOOK = re.compile(r"SKILL\.md|(?<![\w/.-])rulebook(?!\.\w|[\w/-])", re.IGNORECASE)
 # A slot of the brief's report block left as the brief has it.
 UNFILLED = re.compile(r"<[^<>]*>")
-PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*\d+)?")
+PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*(?P<through>\d+))?")
 # A hunk's header in a diff: where it starts on each side, and how many lines it holds there.
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 # How a row of the names list ends where the name is defined.
@@ -739,6 +760,9 @@ def parsed(answer: str, word: str) -> tuple[list[dict], str, str] | str:
         if not all(entry[slot] and not UNFILLED.fullmatch(entry[slot]) for slot in ("claim", "fails")):
             return f"the finding at {entry['place']} does not give both its claim and how it fails"
         entry["path"], entry["line"] = place["path"].strip().replace("\\", "/"), int(place["line"])
+        # A finding that names lines, not one, keeps the last too: a fix among them is at the place it named.
+        if place["through"] and int(place["through"]) > entry["line"]:
+            entry["through"] = int(place["through"])
         del entry["place"]
     return found, held["unread"], fault_in(lines)
 
@@ -767,6 +791,67 @@ def unread_back(state: dict) -> list[dict]:
     """The findings marked fixed whose reviewer has not read since they were marked."""
     fixed = [found for found in state["findings"] if found["outcome"] == "fixed"]
     return [found for found in fixed if len(state["reviewers"][found["vendor"]]["readings"]) == found["seen"]]
+
+
+def calls_for(state: dict, vendor: str, key: str) -> tuple[bool, str]:
+    """Whether the fixes since `vendor` last read call for its second reading, and why, in a clause.
+
+    The fixes are the diff it would be given, from the tree it last read to `key`; for the house-reviewer, the
+    part under crates/ alone. They call for it when they change more than FIX_LINES lines; when they change a line
+    more than FIX_REACH lines from each line that a finding marked fixed names, whichever reviewer raised it, for a
+    fix at another's finding is checked at its place as this reviewer's own is (Tyler, 2026-12-14); and when one
+    of this reviewer's own findings marked fixed has no line they change within FIX_REACH of it, a fix made
+    elsewhere or not at all. A finding's lines are in the tree it was raised on, so each finding raised on the tree
+    this reviewer last read, the diff's old side, names its lines here, read back by its own reviewer or not: its
+    fix is in this diff either way. A hunk is held to the lines it changes there, and one that only adds to the
+    line it adds after. A file no such finding names, a binary file and a file whose mode changes are far.
+    """
+    start = last_key(state, vendor)
+    scope = ("--", f"{HOUSED}/") if role(state["reviewers"][vendor]) == HOUSE else ()
+    fixed = [found for found in state["findings"] if found["outcome"] == "fixed" and found["key"] == start]
+    # Each finding's lines as their two ends: a range a reviewer gave may run far past the file.
+    named: dict[str, list[tuple[int, int]]] = {}
+    for found in fixed:
+        named.setdefault(place(found["path"]), []).append((found["line"], found.get("through", found["line"])))
+    plain = ("--no-ext-diff", "--no-color", "--no-renames")
+    rows = [row for row in git("diff", "--numstat", "-z", *plain, start, key, *scope).split("\0") if row]
+    files = [row.split("\t", 2) for row in rows]
+    changed = sum(int(added) + int(removed) for added, removed, _ in files if added != "-")
+    if changed > FIX_LINES:
+        return True, f"they change {changed} lines, more than {FIX_LINES}"
+    # `--raw -z` gives each file as `:MODE MODE OBJECT OBJECT STATUS`, then its path.
+    raw_rows = git("diff", "--raw", "-z", *plain, start, key, *scope).split("\0")
+    for head, path in zip(raw_rows[0::2], raw_rows[1::2], strict=False):
+        old, new = head.lstrip(":").split(" ")[:2]
+        if old != new and "000000" not in (old, new):
+            return True, f"they change the mode of {path}"
+    touched: dict[str, list[int]] = {}
+    for added, _, path in files:
+        if added == "-":
+            return True, f"they change {path}, a binary file, with no line to show"
+        if path not in named:
+            return True, f"they change {path}, which no finding marked fixed names"
+        # The path is a literal, never a pattern; and no hunk holds a line of context or is joined to another,
+        # whatever git is set to or given in the environment.
+        asked = ["git", "diff", *plain, "--unified=0", "--inter-hunk-context=0", start, key, "--", f":(literal){path}"]
+        env = {name: value for name, value in os.environ.items() if name not in DIFF_ENV}
+        hunks = HUNK.finditer(subprocess.run(asked, cwd=ROOT, env=env, capture_output=True, check=True).stdout)
+        spans = [(int(hunk[1]), int(hunk[2] if hunk[2] is not None else 1)) for hunk in hunks]
+        if not spans:
+            return True, f"they change {path} with no line to show"
+        for first, count in spans:
+            for line in range(first, first + max(count, 1)):
+                if not any(low - FIX_REACH <= line <= high + FIX_REACH for low, high in named[path]):
+                    return True, f"they change {path}:{line}, more than {FIX_REACH} lines from each line named"
+                touched.setdefault(path, []).append(line)
+    for found in fixed:
+        if found["vendor"] != vendor:
+            continue
+        low, high = found["line"], found.get("through", found["line"])
+        if not any(low - FIX_REACH <= line <= high + FIX_REACH for line in touched.get(place(found["path"]), [])):
+            where = f"{place(found['path'])}:{found['line']}"
+            return True, f"finding {found['n']} names {where}, and they change no line within {FIX_REACH} of it"
+    return False, f"they change {changed} lines, each within {FIX_REACH} of a line a fixed finding names"
 
 
 def read_before(state: dict, vendor: str) -> list[str]:
@@ -1264,7 +1349,12 @@ def step(args: argparse.Namespace) -> int:
         second = {}
         for vendor in behind:
             if vendor in raised and len(reviewers[vendor]["readings"]) < READINGS:
-                second[vendor] = last_key(state, vendor)
+                due, why = calls_for(state, vendor, key)
+                if due:
+                    print(f"   {vendor} reads the fixes since it read: {why}")
+                    second[vendor] = last_key(state, vendor)
+                else:
+                    print(f"   {vendor} does not read again, and the stamp names its fixes as not read back: {why}")
             elif vendor in raised:
                 print(f"   {vendor} has read this change {READINGS} times and reads no more: there is no third reading")
         if second:

@@ -435,6 +435,12 @@ class Report(Review):
 class Finding(Review):
     """A finding holds the stamp until the lead closes it, and a malformed second reading earns none."""
 
+    # A fix of tools/sample.py:3 that reaches a file no finding names, so its reviewer reads it.
+    FIX = {
+        "tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return w * h\n',
+        "tools/extra.py": "SIGNED = True\n",
+    }
+
     def test_a_dismissed_finding_lets_the_stamp_through_and_the_stamp_counts_it(self) -> None:
         self.change(AFTER)
         self.runs.script(OTHERS[0], scripted(FOUND))
@@ -465,7 +471,7 @@ class Finding(Review):
         self.runs.script(OTHERS[1], scripted(GOOD))
         code, out = self.step()
         self.assertEqual(code, 1, out)
-        self.change({"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return w * h\n'})
+        self.change(self.FIX)
         code, out = self.main("--fixed", "1")
         self.assertEqual(code, 0, out)
         self.runs.script(OTHERS[0], MALFORMED["no unread line"][0])
@@ -593,17 +599,19 @@ class Preview(Review):
         self.assertNotIn(review.WAIVED, out)
         self.assertEqual([entry["n"] for entry in self.logged() if entry["kind"] == "finding"], [1, 2])
         self.assert_unstamped()
-        # The fix found in the clone is made in the worktree once the run has ended, and read back as ever.
+        # The fix found in the clone is made in the worktree once the run has ended. It changes the line both
+        # findings named and nothing else, so neither reviewer reads it, and the stamp names both fixes.
         self.change(self.FIX)
         code, said = self.main("--fixed", "1", "2")
         self.assertEqual(code, 0, said)
-        for vendor in (first, last):
-            self.runs.script(vendor, scripted(GOOD))
         self.runs.held.clear()
+        calls = len(self.runs.calls)
         code, out = self.step()
         self.assertEqual(code, 0, out)
         held = self.assert_stamped(out)
-        self.assertEqual((held["fixed"], held["dismissed"], held["unread_back"]), (2, 0, []))
+        self.assertEqual((held["fixed"], held["dismissed"]), (2, 0))
+        self.assertEqual([found["n"] for found in held["unread_back"]], [1, 2])
+        self.assertEqual(len(self.runs.calls), calls)
 
     def test_the_first_report_is_previewed_while_the_second_reviewer_reads(self) -> None:
         self.previewed(OTHERS[0], OTHERS[1])
@@ -827,6 +835,221 @@ class Alone(Review):
         self.assertNotIn(f"-- {refused} reads round 1 alone", out)
         again = [entry for entry in self.logged() if entry["kind"] == "reading" and entry["status"] == "ok"]
         self.assertEqual({entry["vendor"]: entry["apart"] for entry in again}, {refused: True, late: False})
+
+
+def found_at(*places: str) -> str:
+    """A report in the brief's shape with a finding at each of `places`, in order."""
+    entries = [line for place in places for line in (f"Finding: {place}", CLAIM, FAILS, "")]
+    return report("Diff end: {word}", "", *entries, "Unread: none", "", "Fault: none")
+
+
+# A change whose file is long enough for a fix to lie far from the line a finding names, and the finding there.
+LONG = [
+    "def area(w, h):",
+    '    """The area of a rectangle."""',
+    "    return abs(w * h)",
+    "",
+    *(f"# note {number}" for number in range(5, 16)),
+]
+NAMED = "tools/sample.py:3"
+
+
+def edited(*lines: int, more: dict[str, str] | None = None) -> dict[str, str]:
+    """LONG with each of `lines` changed, by number from 1, and the files of `more` beside it."""
+    text = [f"{line}  # fixed" if number in lines else line for number, line in enumerate(LONG, 1)]
+    return {"tools/sample.py": "\n".join(text) + "\n", **(more or {})}
+
+
+class OneReading(Review):
+    """A reviewer reads a change once, and the fixes since only when they call for it (calls_for())."""
+
+    def fixed(
+        self,
+        fix: dict[str, str],
+        raised: dict[str, tuple[str, ...]],
+        second: tuple[str, ...] = (),
+        start: dict[str, str] | None = None,
+        between: Callable[[], None] = lambda: None,
+    ) -> str:
+        """Each reviewer raises the findings `raised` gives it on the change `start`, edited() unless given; the
+        lead calls `between`, makes `fix` and marks every finding fixed; each vendor of `second` answers a second
+        reading. The output of the step after, which stamps."""
+        self.change(start or edited())
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(found_at(*raised[vendor]) if raised.get(vendor) else GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        between()
+        self.change(fix)
+        numbers = [str(found["n"]) for found in review.load()["findings"]]
+        code, out = self.main("--fixed", *numbers)
+        self.assertEqual(code, 0, out)
+        for vendor in second:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual(len(self.runs.calls), len(OTHERS) + len(second))
+        self.assertEqual(sorted(call["vendor"] for call in self.runs.calls[len(OTHERS) :]), sorted(second))
+        self.assertTrue(all("Reading: the second" in call["prompt"] for call in self.runs.calls[len(OTHERS) :]))
+        read_back = {found["vendor"] for found in held["unread_back"]}
+        self.assertFalse(read_back & set(second))
+        return out
+
+    def once(self, fix: dict[str, str], *places: str, start: dict[str, str] | None = None) -> None:
+        """OTHERS[0] raises a finding at each of `places`, and the fix of them is read by nobody: the stamp says so."""
+        out = self.fixed(fix, {OTHERS[0]: places}, start=start)
+        self.assertIn(f"{OTHERS[0]} does not read again, and the stamp names its fixes as not read back", out)
+        self.assertEqual([found["n"] for found in self.stamp()["unread_back"]], list(range(1, len(places) + 1)))
+
+    def twice(self, fix: dict[str, str], why: str, *places: str, **given: object) -> None:
+        """OTHERS[0] raises a finding at each of `places`, NAMED unless given, and the fix of them is read a second
+        time, for `why`. `given` goes to fixed()."""
+        out = self.fixed(fix, {OTHERS[0]: places or (NAMED,)}, second=(OTHERS[0],), **given)
+        self.assertIn(f"{OTHERS[0]} reads the fixes since it read: {why}", out)
+        self.assertEqual(self.stamp()["unread_back"], [])
+
+    def test_a_fix_at_the_line_named_is_stamped_after_one_reading_by_each_reviewer(self) -> None:
+        self.once(edited(3), NAMED)
+
+    def test_a_fix_within_the_reach_of_the_line_named_is_read_by_nobody(self) -> None:
+        self.once(edited(3, 3 + review.FIX_REACH), NAMED)
+
+    def test_a_fix_past_the_reach_of_the_line_named_is_read_a_second_time(self) -> None:
+        far = 3 + review.FIX_REACH + 1
+        self.twice(edited(3, far), f"they change tools/sample.py:{far}, more than {review.FIX_REACH} lines")
+
+    def test_a_fix_in_a_file_no_finding_names_is_read_a_second_time(self) -> None:
+        self.twice(edited(3, more={"tools/extra.py": "SIGNED = True\n"}), "they change tools/extra.py, which no")
+
+    def test_a_fix_of_more_lines_than_the_limit_is_read_a_second_time_however_near(self) -> None:
+        # Lines added right after the line named, one more than the limit allows.
+        many = review.FIX_LINES + 1
+        lines = [*LONG[:3], *(f"# added {number}" for number in range(many)), *LONG[3:]]
+        self.twice({"tools/sample.py": "\n".join(lines) + "\n"}, f"they change {many} lines, more than")
+
+    def test_a_fix_inside_the_lines_a_finding_names_is_read_by_nobody(self) -> None:
+        self.once(edited(12), "tools/sample.py:2-12")
+
+    def test_a_repository_that_colours_its_diffs_gives_the_same_answer(self) -> None:
+        self.git("config", "color.diff", "always")
+        self.once(edited(3), NAMED)
+
+    def test_a_path_spelled_another_way_is_the_same_file(self) -> None:
+        self.once(edited(3), "./tools/sample.py:3")
+
+    def test_fixes_at_each_reviewers_own_findings_are_read_by_neither(self) -> None:
+        out = self.fixed(edited(3, 14), {OTHERS[0]: (NAMED,), OTHERS[1]: ("tools/sample.py:14",)})
+        for vendor in OTHERS:
+            self.assertIn(f"{vendor} does not read again", out)
+        self.assertEqual(sorted(found["vendor"] for found in self.stamp()["unread_back"]), sorted(OTHERS))
+
+    def test_a_finding_marked_fixed_with_no_change_near_it_is_read_a_second_time(self) -> None:
+        why = "finding 2 names tools/sample.py:14, and they change no line within"
+        self.twice(edited(3), why, NAMED, "tools/sample.py:14")
+
+    def test_a_range_to_a_huge_line_is_held_as_its_ends(self) -> None:
+        self.once(edited(3), f"tools/sample.py:3-{10**15}")
+
+    def test_a_change_of_a_files_mode_beside_a_near_edit_is_read_a_second_time(self) -> None:
+        def executable() -> None:
+            # A mode is the index's where git keeps no file mode, as on Windows, and the file's elsewhere: set both.
+            self.git("update-index", "--chmod=+x", "tools/sample.py")
+            (self.root / "tools/sample.py").chmod(0o755)
+
+        self.twice(edited(3), "they change the mode of tools/sample.py", between=executable)
+
+    def test_a_path_is_never_read_as_a_pattern(self) -> None:
+        body = "".join(f"line {number}\n" for number in range(1, 46))
+        start = {"tools/file[1].py": body, "tools/file1.py": body}
+        fix = {
+            "tools/file[1].py": body.replace("line 3\n", "line 3 fixed\n"),
+            "tools/file1.py": body.replace("line 40\n", "line 40 fixed\n"),
+        }
+        self.once(fix, "tools/file[1].py:3", "tools/file1.py:40", start=start)
+
+    def test_hunks_git_would_join_by_its_configuration_are_held_apart(self) -> None:
+        self.git("config", "diff.interHunkContext", "30")
+        body = "".join(f"line {number}\n" for number in range(1, 46))
+        fix = body.replace("line 3\n", "line 3 fixed\n").replace("line 30\n", "line 30 fixed\n")
+        start = {"tools/sample.py": body}
+        self.once({"tools/sample.py": fix}, NAMED, "tools/sample.py:30", start=start)
+
+    def set_env(self, **given: str) -> Callable[[], None]:
+        """What sets `given` in the environment for the rest of the test, as a lead's shell may have it set."""
+
+        def setting() -> None:
+            for name, value in given.items():
+                self.addCleanup(os.environ.pop, name, None)
+                os.environ[name] = value
+
+        return setting
+
+    def test_context_the_environment_asks_for_is_never_counted_as_changed(self) -> None:
+        body = "".join(f"line {number}\n" for number in range(1, 46))
+        fix = {"tools/sample.py": body.replace("line 10\n", "line 10 fixed\n")}
+        why = "finding 2 names tools/sample.py:17, and they change no line within"
+        between = self.set_env(GIT_DIFF_OPTS="--unified=3")
+        places = ("tools/sample.py:10", "tools/sample.py:17")
+        self.twice(fix, why, *places, start={"tools/sample.py": body}, between=between)
+
+    def test_a_literal_path_the_environment_asks_for_still_finds_its_file(self) -> None:
+        self.fixed(edited(3), {OTHERS[0]: (NAMED,)}, between=self.set_env(GIT_LITERAL_PATHSPECS="1"))
+
+    def test_a_binary_file_a_finding_names_is_said_to_be_binary(self) -> None:
+        start = {**edited(), "tools/blob.bin": "\0one\n"}
+        why = "they change tools/blob.bin, a binary file"
+        self.twice({"tools/blob.bin": "\0two\n"}, why, "tools/blob.bin:1", start=start)
+
+    def test_a_fix_another_reviewer_read_back_still_counts_as_near(self) -> None:
+        # OTHERS[1] read its fix at line 3 back; OTHERS[0] has read once, and its fix at line 14 is not read back.
+        # The diff from the tree OTHERS[0] read holds both fixes, and both are at a line a finding named.
+        self.change(edited())
+        first = review.key_of(verify.working_tree())
+        self.change(edited(3, 14))
+        now = review.key_of(verify.working_tree())
+        reviewer = {"brief": review.BUG, "waived": ""}
+        state = {
+            "reviewers": {
+                OTHERS[0]: {**reviewer, "readings": [{"key": first}]},
+                OTHERS[1]: {**reviewer, "readings": [{"key": first}, {"key": now}]},
+            },
+            "findings": [
+                {"n": n, "vendor": vendor, "path": "tools/sample.py", "line": line, "key": first, "outcome": "fixed"}
+                for n, vendor, line in ((1, OTHERS[1], 3), (2, OTHERS[0], 14))
+            ],
+        }
+        for found in state["findings"]:
+            found["seen"] = 1
+        self.assertEqual(review.unread_back(state), [state["findings"][1]])
+        due, why = review.calls_for(state, OTHERS[0], now)
+        self.assertFalse(due, why)
+
+    def test_the_stamp_is_refused_while_a_finding_is_open_under_one_reading(self) -> None:
+        self.change(edited())
+        self.runs.script(OTHERS[0], scripted(found_at(NAMED, "tools/sample.py:14")))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        # The first is fixed at its line, which calls for no second reading; the second is neither fixed nor
+        # dismissed, so nothing runs and no stamp is written.
+        self.change(edited(3))
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no stamp: 1 finding(s) neither fixed nor dismissed", out)
+        self.assertNotIn("does not read again", out)
+        self.assert_unstamped()
+        self.assertEqual(len(self.runs.calls), len(OTHERS))
+        code, out = self.main("--dismiss", "2", "the note is no code to fix")
+        self.assertEqual(code, 0, out)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual((held["fixed"], held["dismissed"]), (1, 1))
+        self.assertEqual([found["n"] for found in held["unread_back"]], [1])
+        self.assertEqual(len(self.runs.calls), len(OTHERS))
 
 
 class Stamp(Review):
