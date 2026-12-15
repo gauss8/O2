@@ -38,7 +38,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **main agent** — in Claude Code, the session Tyler talks to. It starts a lead for each issue he names,
   puts the lead's questions to him unchanged and sends his answers back, and commits and pushes on his word.
 - **lead hand-over** — a lead's hand-over of its issue to a fresh lead, between design and build or between build and
-  review, through `local/handover.md`. It is not the hand-over of the docs at step 7 of the `work-issue` skill, which
+  review, through `local/handover.md`: filled from the template beside the `work-issue` skill and held by
+  `python tools/check --handover FILE`. It is not the hand-over of the docs at step 7 of the `work-issue` skill, which
   gives the docs to the `doc-keeper`.
 - **worker** — a model run that the lead or a tool starts under a brief, and that reports back. Not:
   subagent.
@@ -149,8 +150,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   what was tripped, what was not tried, the review's dismissals, each question put to the dev with his
   ruling or its issue, each choice that was the lead's own, and each reader a build did not run, and why. Its
   slot "Open, for the dev" must read `none` for a push to pass. Not: lead's report.
-- **slot** — a named part of a template, an issue's or a report's, that is always filled. An empty one
-  reads "none".
+- **slot** — a named part of a template, an issue's, a report's or a lead hand-over's, that is always filled. An
+  empty one reads "none". A hand-over's slots are the `## ` headings of its template.
 - **fault** — what a worker's environment did to it in one run: a tool call that was refused or failed, a command
   that printed nothing, a file its brief names that is not there. A report names each in its `Fault:` slot. It is
   not a fault in what the worker was handed, which `Unread`, `Missing`, `Could not place` and `Guessed` hold. A

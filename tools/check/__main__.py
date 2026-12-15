@@ -4,6 +4,7 @@ Usage, from the repo root:
     python tools/check                  run every check over the whole tree; exit 1 on any hit
     python tools/check --push           run the checks that run at a push alone (the pre-push hook)
     python tools/check --subject FILE   check one commit message file (the commit-msg hook)
+    python tools/check --handover FILE  check one lead's hand-over against its template, before a fresh lead starts
     python tools/check --list           print every rule id, what enforces it, and the rule
 
 The first form never touches the network, so verify never does. A check that has to ask origin or GitHub is
@@ -35,6 +36,7 @@ import core  # noqa: E402
 import cratelist  # noqa: E402, F401
 import gatelog  # noqa: E402
 import glossary  # noqa: E402, F401
+import handover  # noqa: E402
 import instructions  # noqa: E402, F401
 import layout  # noqa: E402, F401
 import leaks  # noqa: E402, F401
@@ -87,6 +89,11 @@ def main(argv: list[str]) -> int:
         # What commits.message_hits holds a subject to: the second only on an issue's branch.
         rules = ["commit-subject"] + (["commit-issue"] if commits.current_issue() is not None else [])
         return checked("commit-msg", rules, lambda: commits.message_hits(lines[0] if lines else ""))
+    if argv[:1] == ["--handover"] and len(argv) == 2:
+        code = checked("", [handover.RULE], lambda: handover.hits(argv[1]))
+        if code == 0:
+            print(f"hand-over: every slot of {handover.TEMPLATE} is there and filled")
+        return code
     at_push = argv == ["--push"]
     if argv and not at_push:
         print(__doc__)
