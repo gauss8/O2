@@ -141,6 +141,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **entry** — one dated block of the decisions log: a ruling, the course it beat, why, and what holds it.
 - **register** — the table of the rulings that stand, one row each. A plan in `docs/design/harness.md`.
 - **report** — what a worker returns, ending in its brief's template. It gives findings and no verdict.
+- **evidence record** — what `python tools/verify.py --evidence FILE` prints and keeps: the issue, the base, and the lead's line for each changed path, each kept against that path's blob. The hand-over's "What changed", the build report's "What was built" and the `pr-writer`'s lines are read from it. A path whose line is missing, stale or not in the change is marked `!!`, and no line is used for it.
 - **build report** — the lead's account of one build, posted as a comment on its issue: what was built,
   what was tripped, what was not tried, the review's dismissals, each question put to the dev with his
   ruling or its issue, and each choice that was the lead's own. Its slot "Open, for the dev" must read

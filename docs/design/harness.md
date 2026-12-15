@@ -1535,7 +1535,8 @@ the gate was not tried.
   ended. The steps and their checks are in the docstring of `tools/land.py`, its manual.
 - **A script drives and a model writes.** `tools/land.py` does every step, each call of `gh` among
   them. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
-  commits and their diff; the script checks that text, its words against the glossary among the rest,
+  commits and their diff, and from the lead's line for each changed path when the evidence record matches the
+  pushed commit (see "Where each repeated fact comes from" below); the script checks that text, its words against the glossary among the rest,
   adds `Closes #NN` itself and posts it. So no brief class means "may call `gh`", and the clean-up uses no
   model. The writer's `Fault:` line is taken off the text before any check, and the description ends where that
   line begins, so it never reaches the pull request. The slot begins at the last `Fault:` line below the title, or
@@ -1562,14 +1563,21 @@ the gate was not tried.
 
 - Three accounts of one change say some of the same things: the docs hand-over at step 7 of the `work-issue`
   skill, the build report at step 8, and the pull request. The `pr-writer` writes the pull request's title and
-  description at the push, from the commits, the changed paths and as much of the diff as fits in its prompt
-  (`prompt_for` in `tools/land.py`).
+  description at the push, from the commits, the lead's line for each changed path where the evidence record
+  matches the pushed commit, the changed paths and as much of the diff as fits in its prompt (`prompt_for` in
+  `tools/land.py`). A record that is missing, unreadable, for another issue or base, missing a path, holding a
+  path the push does not change, or holding lines longer than a third of the writer's prompt, is not used; the
+  writer then reads the commits and the diff as before, and the report says why.
 - Each fact the three repeat has one of three sources. **The change and its review** are read from git, from
   `verify`'s record and from the review's record, so no agent states them from memory. **The lead's judgement**
   is written by the lead, once. **Tyler's word** is his message or the choice he picked, kept as he gave it.
 - A fact marked reusable is stated once, where it comes from. Each account that repeats it reads it from there
-  and does not write it again. This sorting is built. The one record the three accounts read is a plan, issue
-  #130; until it is built, the lead writes each account as the `work-issue` skill has it.
+  and does not write it again. This sorting is built. The one record the three accounts read is the evidence
+  record (issue #130): `python tools/verify.py --evidence FILE` prints it, with the issue, the base and
+  the lead's line for each changed path. Each line is kept against that path's mode and blob, so a path changed
+  after its line was given makes the line unusable: the tool marks it `!!`, and the push does not use it. The
+  same mark goes to a path whose line is missing or not in the change. The hand-over's "What changed" and the
+  build report's "What was built" are that block.
 
 | Fact | Source | Read from | Repeated by | Reusable |
 |---|---|---|---|---|
@@ -1582,7 +1590,7 @@ the gate was not tried.
 | The review: each reviewer's vendor, model and brief, its readings, the count of findings and what became of each, each `Fault:` line | The review | The review's record, through the stamp | The build report's "The review"; the comments `tools/land.py` posts on the pull request | Yes |
 | A dismissal's reason | The lead's judgement | The review's record, where `tools/review.py --dismiss` keeps it when the lead gives it | The build report; the pull request's comments | Yes, as recorded |
 | A waiver | Tyler's word | The review's record, where `tools/review.py` keeps it | The build report; the pull request's comments | Yes, as recorded |
-| What each changed path now does | The lead's judgement | The lead, once | The hand-over's "What changed"; the build report's "What was built"; the pull request's description, which the `pr-writer` writes again from the diff | Yes |
+| What each changed path now does | The lead's judgement | The lead, once, into the evidence record (`python tools/verify.py --evidence FILE`) | The evidence record's block, which the hand-over's "What changed" and the build report's "What was built" print; the pull request's description, which the `pr-writer` writes again from the diff and the lines it is given | Yes |
 | Each box and what shows it | The lead's judgement, pointing at a fact above: a path, a check, `verify`'s result | The lead | The build report alone | No: not repeated |
 | What was tripped once, what was not tried, the lead's own choices | The lead's judgement | The lead; a trip in a scratch clone leaves no record here, since the clone keeps its own logs | The build report alone | No: not repeated |
 | A worker's fault | The `Fault:` line is the worker's report, kept in the record of the tool that ran it; what became of it is the lead's judgement | That tool's record, and the lead | The build report's "Not tried"; the lead's return | The line: yes. What became of it: no |
@@ -1725,6 +1733,9 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
+- The evidence record (issue #130). No live run of the `pr-writer` with the lead's lines has been made. The push
+  leg was tried with the model stood in for, in `tools/tests/test_land.py` and in a scratch clone. Whether the
+  reuse saves anything is measured under issue #135; what is kept out of a reused line is issue #133.
 - A review in which a reviewer's fixes called for no second reading: built, and not tried in a live review. In the one
   live review run with this code (issue #163's own), the fixes changed 140 lines, so both reviewers read a second time.
 - `verify` itself on a Python older than 3.12, where the `tooltest` step refuses to run. None on this PC can run it:

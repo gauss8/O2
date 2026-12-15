@@ -3,6 +3,7 @@
 Usage, from the repo root:
     python tools/verify.py                  run the steps in order; stop at the first that fails
     python tools/verify.py --if-changed     the same, unless the tree is the one verify last passed here
+    python tools/verify.py --evidence [FILE]  print the evidence record; with FILE, give the lead's lines first
 
 The steps, each a gate with two exceptions, both below:
     pins      every tool is installed and at its pinned version (tools/pins.py)
@@ -65,6 +66,28 @@ hash git gives the working tree as it stands: every tracked file plus every file
 taken before the steps and again after them; if the two differ, something edited the tree while verify ran,
 the run checked neither tree whole, and it fails. tools/doctor.py reads the record.
 
+The evidence record (#130) is what the docs hand-over, the build report and the pull request each read of one
+change, so that none of them works the change out again. It runs no step and writes nothing to the full output
+file or the gate log. It is `o2-evidence.json`, beside the record: the issue, from the branch's name; the base,
+where the branch left origin/main; and the lead's line for each path the change holds, with the blob of that path
+as it stood when the line was given. The change is the diff from the base to the working tree as `tree` hashes
+it, so a file git would track counts, and a rename is its two paths. FILE holds a line a path, `PATH: what it now
+does`, with `- ` before it and backticks around PATH if the lead likes. A line that does not parse, a path given
+twice, or a path the change does not hold refuses the whole FILE, and nothing is stored. Otherwise its lines
+replace the record's for those paths; a line for a path the change no longer holds is dropped, and when the
+record is another issue's, or was given from another base, its lines are all dropped first.
+    The block it prints names the issue, the branch, the base and the tree; then a line for each path, `- ` and
+the lead's line where it can be used, and `!!` where it cannot: no line given, changed since its line was given,
+or the change does not hold it. A FILE line in the `!!` shape is refused, so a status cannot come back as the lead's
+words. Then whether verify passed on this tree, and tools/review.py's line for the stamp. It exits 0 only when
+every path has a line that can be used and verify passed on this tree. The lead gives lines for the paths the
+doc-keeper adds once it has written, and runs verify again, so the block in the build report is the change as
+it then stands.
+    tools/land.py gives the `pr-writer` the lead's lines only when the record matches the pushed commit: the
+branch's issue, the base the push leaves main at, the same paths, and each path's blob in the commit. Otherwise
+the prompt is as it was without the record: a record missing, unreadable, stale or at odds with the push falls
+back to the commits and the diff, and land's report says why.
+
 Not here yet, and added with the code they check: the shader build, the host-and-shader layout step, the GPU
 tests under the validation layer, and each kernel against its CPU reference.
 """
@@ -93,6 +116,14 @@ import pins  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
 RECORD = "o2-verified-tree"
+EVIDENCE = "o2-evidence.json"
+SHOW = "--evidence"
+# A line of the lead's FILE: the path, in backticks or bare, then a colon and what the path now does. A path that
+# holds a backtick is given bare.
+GIVEN = re.compile(r"(?:[-*]\s+)?(?:`([^`]+)`|(\S.*?)):\s+(\S.*)")
+# What the block marks a path with whose line cannot be used, before the path in backticks; a FILE line that
+# opens so is refused, so a status cannot come back as the lead's words.
+UNUSABLE = "!!"
 TOOLTEST = "tooltest"
 NO_TESTS_RAN = 5  # unittest's exit code when it found no test, from Python 3.12
 FINDS_NONE = (3, 12)  # the first Python whose unittest fails a run that found no test
@@ -331,6 +362,195 @@ def recorded() -> tuple[str, str, str] | None:
     return (parts[0], parts[1], parts[2]) if len(parts) == 3 else None
 
 
+# --- the evidence record: the docstring has what it holds and who reads it
+
+
+def read_evidence() -> dict | None:
+    """The evidence record, or None when there is none. Raises ValueError when the file is not one."""
+    path = git_path(EVIDENCE)
+    if not path.is_file():
+        return None
+    held = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_once)
+    lines = held.get("lines") if isinstance(held, dict) else None
+    if not (
+        isinstance(lines, dict)
+        and isinstance(held.get("issue"), int)
+        and isinstance(held.get("base"), str)
+        and all(
+            isinstance(line, dict) and isinstance(line.get("blob"), str) and _one_line(line.get("does"))
+            for line in lines.values()
+        )
+    ):
+        raise ValueError(f"{EVIDENCE} is not an evidence record")
+    return held
+
+
+def _one_line(does: object) -> bool:
+    """Whether a path's line is words on one line, as a FILE gives them."""
+    return isinstance(does, str) and does == does.strip() and bool(does) and len(does.splitlines()) == 1
+
+
+def _once(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object whose every key is given once: a path with two lines is no record."""
+    held = dict(pairs)
+    if len(held) != len(pairs):
+        raise ValueError(f"{EVIDENCE} gives a key twice")
+    return held
+
+
+def write_evidence(record: dict) -> None:
+    """Put the record in place whole, so that a reader never finds half of one. A path that is not UTF-8 is kept
+    escaped, as JSON writes a lone surrogate."""
+    path = git_path(EVIDENCE)
+    scratch = path.with_name(f"{path.name}.new")
+    scratch.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    scratch.replace(path)
+
+
+def changed_blobs(base: str, tree: str) -> dict[str, str]:
+    """Each path that differs between `base` and `tree`, a commit or a tree, with its mode and blob in `tree`:
+    empty for a path `tree` does not hold. A rename is its two paths. A path's bytes that are not UTF-8 are kept
+    apart, as surrogates, so no two paths read as one."""
+    asked = ["diff", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "-z", base, tree]
+    done = subprocess.run(["git", *asked], cwd=ROOT, capture_output=True, check=True)
+    fields = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    blobs: dict[str, str] = {}
+    # Each entry is `:old-mode new-mode old-blob new-blob status`, then the path. The mode is kept with the blob:
+    # a file whose executable bit moved is not the file its line was given for.
+    for meta, path in zip(fields[0::2], fields[1::2], strict=False):
+        if not meta.startswith(":"):
+            break
+        parts = meta.split()
+        mode, new = parts[1], parts[3]
+        blobs[path] = "" if not new.strip("0") else f"{mode} {new}"
+    return blobs
+
+
+def unusable(lines: dict, blobs: dict[str, str]) -> dict[str, str]:
+    """Each path whose line cannot be used, and why: it has none, it changed since its line was given, or the
+    change does not hold it."""
+    why = {path: "no line given for it" for path in blobs if path not in lines}
+    why |= {path: "the change does not hold it" for path in lines if path not in blobs}
+    moved = (path for path in lines.keys() & blobs.keys() if lines[path]["blob"] != blobs[path])
+    why |= {path: "changed since its line was given" for path in moved}
+    return dict(sorted(why.items()))
+
+
+def evidence_for(number: int, commit: str) -> tuple[list[tuple[str, str]], str]:
+    """The lead's line for each path `commit` changes, from the record, when it matches the commit; otherwise no
+    lines and why not. What tools/land.py gives the `pr-writer`. Never raises for a record or a commit it cannot
+    read: that is one more reason to fall back to the source."""
+    try:
+        record = read_evidence()
+    except (OSError, ValueError) as error:
+        return [], f"it could not be read ({error})"
+    if record is None:
+        return [], "this checkout holds none"
+    if record["issue"] != number:
+        return [], f"it is issue #{record['issue']}'s"
+    try:
+        base = _git("merge-base", MAIN, commit)
+        blobs = changed_blobs(base, commit)
+    except (OSError, subprocess.CalledProcessError) as error:
+        return [], f"the pushed change could not be read ({error})"
+    if record["base"] != base:
+        return [], f"its lines were given from main at {record['base'][:12]}, and the push leaves it at {base[:12]}"
+    faults = unusable(record["lines"], blobs)
+    if faults:
+        path, why = next(iter(faults.items()))
+        more = f", and {len(faults) - 1} more" if len(faults) > 1 else ""
+        return [], f"`{path}`: {why}{more}"
+    return [(path, record["lines"][path]["does"]) for path in sorted(blobs)], ""
+
+
+def given_lines(text: str, blobs: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The lead's lines in a FILE's text, by path, and each fault that refuses the FILE."""
+    lines: dict[str, str] = {}
+    faults: list[str] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        found = GIVEN.fullmatch(line.strip())
+        path = (found[1] or found[2]) if found else ""
+        if line.strip().startswith(f"{UNUSABLE} `"):
+            faults.append(f"line {number} is a status the block printed, not a line of the lead's words")
+        elif found is None:
+            faults.append(f"line {number} is not `PATH: what it now does`: {line.strip()[:80]}")
+        elif path in lines:
+            faults.append(f"line {number} gives `{path}` a second time")
+        elif path not in blobs:
+            faults.append(f"line {number} names `{path}`, which the change does not hold")
+        else:
+            lines[path] = found[3].strip()
+    return lines, faults
+
+
+def evidence(file: str | None) -> int:
+    """`--evidence [FILE]`: give the lead's lines from FILE, then print the record checked against its sources."""
+    # review.py imports this module, so it is imported here, once this one is loaded. It holds commits.py's
+    # reading of a branch's name.
+    import review
+
+    commits = review.commits
+    with contextlib.suppress(AttributeError):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        branch = _git("symbolic-ref", "-q", "--short", "HEAD")
+    except subprocess.CalledProcessError:
+        branch = ""
+    number = commits.issue_of(branch)
+    if number is None:
+        print(f"evidence: the branch is not named NN-short-name ({branch or 'detached'}), so it is no issue's")
+        return 1
+    try:
+        base = _git("merge-base", MAIN, "HEAD")
+        tree = working_tree()
+        blobs = changed_blobs(base, tree)
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"evidence: the change could not be read from where the branch left origin/main ({error})")
+        return 1
+    try:
+        record = read_evidence()
+    except (OSError, ValueError) as error:
+        print(f"evidence: the record could not be read, so its lines are set aside ({error})")
+        record = None
+    if record and (record["issue"], record["base"]) != (number, base):
+        given_from = f"#{record['issue']}'s from main at {record['base'][:12]}"
+        print(f"evidence: the record is {given_from}: its lines are set aside")
+        record = None
+    lines = dict(record["lines"]) if record else {}
+    if file is not None:
+        try:
+            given, faults = given_lines(Path(file).read_text(encoding="utf-8"), blobs)
+        except (OSError, ValueError) as error:
+            given, faults = {}, [f"{file} could not be read ({error})"]
+        if faults:
+            print(*(f"evidence: {fault}" for fault in faults), f"evidence: nothing was stored from {file}", sep="\n")
+            return 1
+        lines = {path: line for path, line in lines.items() if path in blobs}
+        lines |= {path: {"blob": blobs[path], "does": does} for path, does in given.items()}
+        record = {"issue": number, "base": base, "lines": lines}
+        try:
+            write_evidence(record)
+        except OSError as error:
+            print(f"evidence: the record could not be written ({error})")
+            return 1
+    faults = unusable(lines, blobs)
+    print(f"evidence: #{number}, branch {branch}, from origin/main at {base[:12]}, tree {tree[:12]}")
+    for path in sorted({*blobs, *lines}):
+        print(f"{UNUSABLE} `{path}`: {faults[path]}" if path in faults else f"- `{path}`: {lines[path]['does']}")
+    passed = _again(tree)
+    print(f"verify: passed on this tree at {passed}" if passed else "verify: has not passed on this tree")
+    said = review.summary(tree)
+    if said:
+        print(said)
+    if faults:
+        print(f"next: give a line for each path marked {UNUSABLE}: python tools/verify.py {SHOW} FILE")
+    elif not passed:
+        print(f"next: python tools/verify.py, then python tools/verify.py {SHOW}")
+    return 1 if faults or not passed else 0
+
+
 def _step(steps: list[dict], name: str, action: Callable[[], int], marks: dict[str, int]) -> int:
     """Print a step's heading, run it, and note its result and seconds for the run's record. `marks` gets where
     the step's output begins in what is kept, when the run is held."""
@@ -493,8 +713,10 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks:
 
 def main(argv: list[str] | None = None) -> int:
     given = sys.argv[1:] if argv is None else argv
+    if given[:1] == [SHOW] and len(given) <= 2:
+        return evidence(given[1] if len(given) == 2 else None)
     if given not in ([], [AGAIN]):
-        print(f"usage: python tools/verify.py [{AGAIN}]")
+        print(f"usage: python tools/verify.py [{AGAIN} | {SHOW} [FILE]]")
         return 2
     with contextlib.suppress(AttributeError):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

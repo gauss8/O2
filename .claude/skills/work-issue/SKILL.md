@@ -80,7 +80,7 @@ Done when no question waits and "Handing over" in `keep-docs` is done.
 Write the build report under `local/`, to the public bar; run `gh issue comment NN --body-file FILE`
 and `python tools/notify.py built NN`. Its slots:
 
-- **What was built**: each path and what it does; each box and what shows it, or why not.
+- **What was built**: `python tools/verify.py --evidence` at exit 0; each box and what shows it, or why not.
 - **Tripped once**, **Not tried** and **The lead's own choices**: the list from step 4.
 - **The review**: the counts, and each dismissal's reason.
 - **Asked of the dev**: each question, with his ruling or its issue.
