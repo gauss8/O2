@@ -128,13 +128,20 @@ def _git(*args: str, env: dict[str, str] | None = None) -> str:
 def working_tree() -> str:
     """The hash git gives the working tree as it stands: tracked files plus those git would track.
 
-    The files are added to a scratch copy of the index, so the real index and the tree are left alone.
+    The files are added to a scratch copy of the index, so the real index and the tree are left alone. The copy
+    keeps the modification time of the index its bytes were read from, both taken through one open file, so an
+    index git swaps in meanwhile cannot lend its time: git hashes a file again only when it is no older than the
+    index, so a copy with a newer time would trust a stale entry for a file rewritten at the same size in that
+    second (#171).
     """
     index = git_path("index")
     with tempfile.TemporaryDirectory() as folder:
         scratch = Path(folder) / "index"
         if index.is_file():
-            shutil.copyfile(index, scratch)
+            with index.open("rb") as source, scratch.open("wb") as copy:
+                shutil.copyfileobj(source, copy)
+                held = os.fstat(source.fileno())
+            os.utime(scratch, ns=(held.st_atime_ns, held.st_mtime_ns))
         env = {**os.environ, "GIT_INDEX_FILE": str(scratch)}
         _git("add", "--all", env=env)
         return _git("write-tree", env=env)

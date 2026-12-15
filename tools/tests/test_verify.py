@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -188,6 +189,24 @@ class Skips(unittest.TestCase):
         code, ran, said = self.verify()
         self.assertEqual((code, ran), (0, NO_RUST), said)
         self.assertIn("== fmt, clippy, docs, test, deps skipped: no Rust-owned path differs from where the", said)
+
+    def test_a_file_rewritten_in_the_second_the_index_was_written_is_hashed_as_it_stands(self) -> None:
+        # What made the test above fail now and then (#171). git trusts an index entry whose size and modification
+        # time match the file unless the file is no older than the index itself, and here it compares whole seconds.
+        # `A = 1` became `A = 2`, at the same size and in the same second as the index was written. A scratch index
+        # copied with a new time then trusted the stale entry and kept the old blob; one copied in that same second
+        # did not, so verify's two hashes of one tree differed. Here the file and the index share a past second.
+        # git also compares ctime, which off Windows a rewrite moves: it is set aside, so the case holds there too.
+        self.git("config", "core.trustctime", "false")
+        sample = self.root / "tools" / "sample.py"
+        past = int(time.time()) - 100
+        os.utime(sample, (past, past))
+        self.git("add", "tools/sample.py")
+        self.put({"tools/sample.py": "A = 2\n"})
+        os.utime(sample, (past, past))
+        os.utime(verify.git_path("index"), (past, past))
+        hashed = self.git("rev-parse", f"{verify.working_tree()}:tools/sample.py").strip()
+        self.assertEqual(hashed, self.git("hash-object", "tools/sample.py").strip())
 
     def test_a_change_to_any_rust_owned_path_runs_every_step(self) -> None:
         for path in ("crates/a/src/lib.rs", "Cargo.lock", ".cargo/config.toml", "tools/pins.toml"):
