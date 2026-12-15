@@ -28,6 +28,8 @@ class AtPin(unittest.TestCase):
             ("0.9.152", "cargo-nextest 0.9.152 (26ebeda79 2026-11-13)\nrelease: 0.9.152"),
             ("2026.17", "2026.17-25-gc7954ebd1"),
             ("1.100.1", "rustc 1.100.1 (20ddd0171 2026-11-25)"),
+            ("16.0.0", "ripgrep 16.0.0\n\nfeatures:-pcre2"),
+            ("16.0.0", "ripgrep 16.0.0 (rev 1234abcd)\n\nfeatures:+pcre2"),
         ):
             with self.subTest(output=output):
                 self.assertTrue(pins.at_pin(version, output))
@@ -39,6 +41,7 @@ class AtPin(unittest.TestCase):
             ("1.14.1", "Version: 1.14.1-rc.1"),
             ("2026.17", "2026.170"),
             ("2026.17", "2026.17.1"),
+            ("16.0.0", "ripgrep 16.0.10"),
         ):
             with self.subTest(output=output):
                 self.assertFalse(pins.at_pin(version, output))

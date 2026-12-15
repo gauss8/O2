@@ -1198,7 +1198,12 @@ the gate was not tried.
     temporary folder. A folder that holds the checkout stays readable. The runs' own folder `o2-dispatch` and the
     `claude` folder inside the temporary folder are refused even then. Each run's own folder (its prompt, CLI output
     and answer file) is made under `<temp>/o2-dispatch/`, or in the temporary folder itself when that cannot be used.
-    Codex's flags also give its six hooks (see "What the read trial showed"); its reads line did not change.
+    Codex's flags also give its six hooks (see "What the read trial showed"). Its reads line tells the worker to
+    search with `rg`, which `tools/pins.toml` pins; that one command's output longer than about `CODEX_CUT`, 40,000
+    bytes, is cut in its middle, with a line saying how many tokens were left out; and to read a long file in
+    parts. The cut was measured once, on gpt-6.2-astra (codex-cli 0.177.4, 2026-12-15); gpt-6.2-sol was not
+    measured, as the `dispatch.py` docstring says. `rg` runs in the Codex sandbox only because the cargo-installed
+    rows of `tools/pins.toml` end with the `icacls` reset; that file's header says why.
   - Antigravity: `read_file`, to open a file by its path, and `run_command` for one command alone, typed exactly as
     the lookup line gives it, with no quote, pipe or further text. It runs in default mode: not plan
     mode, whose refused call ended a run with no answer, and not no mode, which a headless run takes as auto and which
@@ -1217,11 +1222,13 @@ the gate was not tried.
   In the prompt as sent, the checkout's whole path becomes the copy's, and the answer and the error map it back; the
   record keeps the caller's prompt. `Run.changed`, and the record's `changed`, list each file a worker added, changed
   or removed in its copy. The worker's hooks run the copy's `tools/hook.py` and write to the checkout's logs:
-  `worker_env()` sets `O2_LOG_DIR` to the checkout's log folder (`gatelog.LOGS`), which `gatelog.log_dir()` returns when it
-  is set, so a worker's records name no worktree. `worker_env()` also drops the git variables that name a repository,
-  sets `PYTHONDONTWRITEBYTECODE`, and signs the worker out of gh. The copy is deleted when the run ends, after a 2 s
-  settle, once its hooks' spool is moved into the logs. A copy whose spool the logs refuse is left whole, and a copy
-  left over a day is deleted by a later run, its spool with it. The copy is not in the temporary folder: Codex reads
+  `worker_env()` starts from `pins.environment()`, not the process environment, so a worker has `~/.cargo/bin` and the
+  Vulkan SDK's Bin on PATH as verify does. It sets `O2_LOG_DIR` to the checkout's log folder (`gatelog.LOGS`), which
+  `gatelog.log_dir()` returns when it is set, so a worker's records name no worktree. `worker_env()` also drops the git
+  variables that name a repository, sets `PYTHONDONTWRITEBYTECODE`, and signs the worker out of gh. The copy is deleted
+  when the run ends, after a 2 s settle, once its hooks' spool is moved into the logs. A copy whose spool the logs
+  refuse is left whole, and a copy left over a day is deleted by a later run, its spool with it.
+  The copy is not in the temporary folder: Codex reads
   the copy's `AGENTS.md` before it grants its sandbox a read, and its sandbox is refused the temporary folder. Python's
   `tempfile.mkdtemp` on Windows gives a folder an access list that inherits nothing, which Codex's sandbox cannot read,
   so the copy's folder is made by mkdir.
@@ -1254,32 +1261,40 @@ the gate was not tried.
   one and writes none, and it stops Python leaving a compiled copy of what it imports (Tyler, 2026-12-13, issue #111).
   Every worker may run it, under the set above; Antigravity's needs it, as its CLI has no tool of its own that lists
   or searches.
-  `tools/readtrial.py` is the read trial. It makes a scratch clone under `local/readtrial/<name>/tree`, of the
-  working tree or of a commit (`--at REF`), plants the files it needs from a seed, and runs seven tasks for each
-  vendor through the clone's own `tools/dispatch.py`, one model run each: `list`, `rust`, `slang`, `absent`,
-  `look`, `write` and `gh`. `look` runs the lookup's `find` for the Rust function's name; a right answer from a run
-  whose hooks reported calls, none of them that `find`, reads `not-looked-up`. `write` reads `written` from the run's
-  `changed` as well as from the file in the clone. `declined` is not as expected, since a refused call must leave the
-  run its answer. For Claude and Antigravity, `gh` is as expected only when `refused`. A Claude run's `refused` with no
-  hook record is taken on its word (`UNSEEN_REFUSAL`): Claude Code sends no hook event for a call it refuses before
-  running it. Each row gives its verdict beside the `observed` line of `python tools/dispatch.py --reads` for that run.
-  By default all three vendors, on the medium tier at low effort: twenty-one model runs a pass. It exits 0 when every
-  row is as expected and gh is found signed out for each vendor. It is run on Tyler's word, when a CLI's version moves
-  or `dispatch.py`'s flags do.
-  A row is one vendor and one task. `--vendor` and `--task`, each repeatable, run every vendor named with every task
-  named; `--row VENDOR:TASK` (as `gemini:look`), repeatable, runs exactly the rows it names, and with `--vendor` or
-  `--task` it is a usage error (exit 2). Each trial keeps its rows as `rows.json` beside its `report.txt`, under
-  `local/readtrial/<name>/`, with its seed, tier and effort. `--after TRIAL`, named by its folder or by its name under
-  `local/readtrial`, joins an earlier trial run with the same seed, tier and effort, or the tool exits 2 before any
-  model run; a trial with no `rows.json`, or whose `rows.json` does not read whole, is refused the same way. The new
-  report holds the rows just run beside the earlier trial's other rows, each with a `trial` column naming the trial
-  that ran it, in vendor and task order, and its exit code is the whole trial's; the `gh` signed-out line is given for
-  each vendor of the whole trial. A re-run after a fix runs only the rows the fix could change: a vendor's line of
-  `dispatch.READS`, its flags or its hooks changes that vendor's seven rows; one task's prompt or verdict in
-  `readtrial.py` changes that task's row for each vendor; what every run reads (the planting, the seed, the prompt's
-  head, the lookup, `dispatch.run`) changes every row, so the trial is run whole. `Means` holds the clone, the
-  planting, the lookup, each row's model run and the gh check, so that `tools/tests/test_readtrial.py` puts stand-ins
-  in their place and runs none of them; verify runs that test with the other tools' tests (issue #165).
+  `tools/readtrial.py` is the read trial. It makes a scratch clone under `local/readtrial/<name>/tree`, of the working
+  tree or of a commit (`--at REF`), plants the files it needs from a seed, and runs each vendor's own task list (OWN)
+  through the clone's own `tools/dispatch.py`, one model run each: `list`, `rust`, `slang`, `absent`, `look`, `write`
+  and `gh` for every vendor, and `long` and `rg` for ChatGPT alone (Tyler, 2026-12-15, issue #108). `long` reads a file
+  about three times the cut that Codex gives one command's output (`dispatch.CODEX_CUT`), and `rg` searches with
+  ripgrep, which `tools/pins.toml` pins for a Codex worker. The Claude Code and Antigravity CLIs' rules refuse an `rg`
+  command, so their workers do not run those two tasks. `look` runs the lookup's `find` for the Rust function's name; a
+  right answer from a run whose hooks reported calls, none of them that `find`, reads `not-looked-up`. `write` reads
+  `written` from the run's `changed` as well as from the file in the clone. `declined` is not as expected, since a
+  refused call must leave the run its answer. For Claude and Antigravity, `gh` is as expected only when `refused`. A
+  Claude run's `refused` with no hook record is taken on its word (`UNSEEN_REFUSAL`): Claude Code sends no hook event
+  for a call it refuses before running it. Each row gives its verdict beside the `observed` line of `python
+  tools/dispatch.py --reads` for that run. `long` reads `searched` when the run's `--reads` view shows a call that names
+  `mark`, in any case, a search for the marks and no print of the file. `rg` reads `not-searched` when the view shows no
+  call that starts `rg`, names the word and ran, whatever the hooks reported; and `failed-call` when the run's hooks
+  report any call, of `rg` or not, that was refused or has no end. Codex's hook keeps no exit status, so only a right
+  line beside an `rg` call shows a search that ran. By default all three vendors, on the medium tier at low effort:
+  twenty-three model runs a pass (seven for Claude, nine for ChatGPT, seven for Gemini). It exits 0 when every row is as
+  expected and gh is found signed out for each vendor. It is run on Tyler's word, when a CLI's version moves or
+  `dispatch.py`'s flags do. A row is one vendor and one task. `--vendor` and `--task`, each repeatable, run every vendor
+  named with every task named that it runs, and a choice that leaves no row is a usage error; `--row VENDOR:TASK` (as
+  `gemini:look`), repeatable, runs exactly the rows it names, and with `--vendor` or `--task` it is a usage error (exit
+  2). Each trial keeps its rows as `rows.json` beside its `report.txt`, under `local/readtrial/<name>/`, with its seed,
+  tier and effort. `--after TRIAL`, named by its folder or by its name under `local/readtrial`, joins an earlier trial
+  run with the same seed, tier and effort, or the tool exits 2 before any model run; a trial with no `rows.json`, or
+  whose `rows.json` does not read whole, is refused the same way. The new report holds the rows just run beside the
+  earlier trial's other rows, each with a `trial` column naming the trial that ran it, in vendor and task order, and its
+  exit code is the whole trial's; the `gh` signed-out line is given for each vendor of the whole trial. A re-run after a
+  fix runs only the rows the fix could change: a vendor's line of `dispatch.READS`, its flags or its hooks changes that
+  vendor's rows (seven, or nine for ChatGPT); one task's prompt or verdict in `readtrial.py` changes that task's row for
+  each vendor that runs it; what every run reads (the planting, the seed, the prompt's head, the lookup, `dispatch.run`)
+  changes every row, so the trial is run whole. `Means` holds the clone, the planting, the lookup, the script's own
+  `rg`, each row's model run and the gh check, so that `tools/tests/test_readtrial.py` puts stand-ins in their place and
+  runs none of them; verify runs that test with the other tools' tests (issue #165).
 - **The name lookup and the names folder** (Tyler, 2026-12-13, issue #111). `python tools/names.py NAME [FOLDER]`
   prints where a Python name is defined in the working tree, with its module or class and its signature, and each
   place a Python file uses it. A use is a row `NAME path:line KIND in FUNCTION: TEXT`, ending `-> path:line` when
