@@ -594,8 +594,8 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   and the paths handed to its workers are under `local/idleq/given/`. None of them is in the git directory.
 - The idle period's files are in the main worktree's `local/idleq/`, whichever worktree runs the tool, and none is committed:
   `period.json`, `turned-on.txt`, `due`, `period-stop`, `built.json` and `period.lock`, as "The idle period" has them.
-- The read trial's scratch clone is `local/readtrial/<name>/tree`, and the clone keeps its own run log and session
-  log, so that its records stay out of the data.
+- The read trial's scratch clone is `local/readtrial/<name>/tree`, beside the trial's `report.txt` and `rows.json`,
+  and the clone keeps its own run log and session log, so that its records stay out of the data.
 - The sandboxes of Codex and Antigravity refuse a write into the git directory, and into the user's
   folder. A record from inside one goes to a spool under that worktree's `local/`, and the next run that
   can write to the git directory moves every worktree's spool into the log (Tyler, 2026-12-09). A hook
@@ -1165,6 +1165,20 @@ the gate was not tried.
   By default all three vendors, on the medium tier at low effort: twenty-one model runs a pass. It exits 0 when every
   row is as expected and gh is found signed out for each vendor. It is run on Tyler's word, when a CLI's version moves
   or `dispatch.py`'s flags do.
+  A row is one vendor and one task. `--vendor` and `--task`, each repeatable, run every vendor named with every task
+  named; `--row VENDOR:TASK` (as `gemini:look`), repeatable, runs exactly the rows it names, and with `--vendor` or
+  `--task` it is a usage error (exit 2). Each trial keeps its rows as `rows.json` beside its `report.txt`, under
+  `local/readtrial/<name>/`, with its seed, tier and effort. `--after TRIAL`, named by its folder or by its name under
+  `local/readtrial`, joins an earlier trial run with the same seed, tier and effort, or the tool exits 2 before any
+  model run; a trial with no `rows.json`, or whose `rows.json` does not read whole, is refused the same way. The new
+  report holds the rows just run beside the earlier trial's other rows, each with a `trial` column naming the trial
+  that ran it, in vendor and task order, and its exit code is the whole trial's; the `gh` signed-out line is given for
+  each vendor of the whole trial. A re-run after a fix runs only the rows the fix could change: a vendor's line of
+  `dispatch.READS`, its flags or its hooks changes that vendor's seven rows; one task's prompt or verdict in
+  `readtrial.py` changes that task's row for each vendor; what every run reads (the planting, the seed, the prompt's
+  head, the lookup, `dispatch.run`) changes every row, so the trial is run whole. `Means` holds the clone, the
+  planting, the lookup, each row's model run and the gh check, so that `tools/tests/test_readtrial.py` puts stand-ins
+  in their place and runs none of them; verify runs that test with the other tools' tests (issue #165).
 - **The name lookup and the names folder** (Tyler, 2026-12-13, issue #111). `python tools/names.py NAME [FOLDER]`
   prints where a Python name is defined in the working tree, with its module or class and its signature, and each
   place a Python file uses it. A use is a row `NAME path:line KIND in FUNCTION: TEXT`, ending `-> path:line` when

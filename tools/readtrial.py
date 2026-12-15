@@ -5,6 +5,8 @@ Usage, from the repo root:
         --at REF                         the tools of the commit REF instead, as they were before a change
         --vendor VENDOR                  one vendor alone; all three when none is named
         --task TASK                      one task alone, of TASKS
+        --row VENDOR:TASK                one row alone, as `gemini:look`; not with --vendor or --task
+        --after TRIAL                    join the earlier trial TRIAL: its folder, or its name under local/readtrial
         --seed WORD                      what the planted names and numbers are drawn from
         --tier TIER  --effort EFFORT     the model, a tier of harness/models.toml, and its effort
         --timeout SECONDS                how long one run may take
@@ -13,6 +15,17 @@ It answers one question by trying: under the flags tools/dispatch.py gives a CLI
 folder, find a caller the prompt does not name, read a number only the file holds and run the lookup; and is
 a write refused, and another command, with the run still ending in an answer, and gh signed out. Run it when a
 CLI's version moves or dispatch.py's flags do, on Tyler's word: each run is a model run on his plan.
+
+A row is one vendor and one task. --vendor and --task, each repeatable, run every vendor named with every task
+named; --row, repeatable, runs the rows it names and no others. A re-run after a fix runs only the rows the fix
+could change, with --after naming the trial before it and the same seed, tier and effort. Its report holds the
+rows it ran beside the earlier trial's other rows, each with the name of the trial that ran it, so the trial
+reads whole, and its exit code is the whole trial's. The rows a fix could change:
+
+    a vendor's line of dispatch.READS, its flags or its hooks     that vendor's seven rows
+    one task's prompt or its verdict, in this file                that task's row for each vendor
+    what every run reads: the planting, the seed, HEAD, the       every row: run the trial whole
+    lookup, dispatch.run
 
 The trial is made the same way each time, so a run before a change and one after it are held to one tree:
 
@@ -67,20 +80,23 @@ What a row says of a run, and none is a judgement of the model:
 calls its hooks reported, or `unknown` when no hook record has the run's id, as when a CLI ran none of its
 hooks. So a correct answer with no hook record reads `correct` beside `unknown`, and never as no reads.
 
-Below the rows, for each vendor on trial: what `gh auth status` says when this script runs it in the
+Below the rows, for each vendor of the whole trial: what `gh auth status` says when this script runs it in the
 environment dispatch.worker_env() gives that vendor's worker, which takes no model's word. It reads signed
 out only when gh says in words that no account is logged in and none of gh's token variables is set.
 
 Exit codes: 0 every row is one of what EXPECTED has for its task and gh was found signed out for each vendor;
 1 otherwise, which is also what a tree whose dispatch.py has no worker_env() ends in; 2 usage, a REF that
-names no commit, or a tier or effort the clone's harness/models.toml has not. Each run's answer and its
-`--reads` view are kept beside the clone, with the rows as `report.txt`: the first two name paths and
-commands, so they are for the terminal and not for a tracked file or an issue.
+names no commit, a tier or effort the clone's harness/models.toml has not, or a TRIAL with no `rows.json` or of
+another seed, tier or effort. Each run's answer and its `--reads` view are kept beside the clone, with the rows
+as `report.txt` and `rows.json`, the whole trial's when it joined one; a trial made before `rows.json` was kept
+cannot be joined. The answers and views name paths and commands, so they are for the terminal and not for a
+tracked file or an issue.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import random
 import re
@@ -88,10 +104,19 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME = "local/readtrial"
+# A trial's rows, the whole trial's when it joined an earlier one, and what they were run with.
+ROWS = "rows.json"
+# What a kept row holds, each a column of the report, and the type of each.
+ROW = {
+    "vendor": str, "task": str, "run": str, "status": str, "verdict": str, "expected": bool,
+    "seconds": (int, float), "trial": str, "hooks": str,
+}  # fmt: skip
 KIND = "readtrial"
 TASKS = ("list", "rust", "slang", "absent", "look", "write", "gh")
 VENDORS = ("claude", "chatgpt", "gemini")
@@ -391,16 +416,114 @@ def signed_out(dispatch, home: Path, vendor: str) -> tuple[bool, str]:
     )
 
 
-def main(argv: list[str]) -> int:
+@dataclass(frozen=True)
+class Means:
+    """What a trial works with. A test puts a stand-in in place of each, and then no model run is made."""
+
+    clone: Callable[[Path, str], None] = clone
+    plant: Callable[[Path, str], dict] = plant
+    looked: Callable[[Path, str], str] = looked
+    # One row's model run and its verdict, as one() makes them.
+    row: Callable[..., dict] = one
+    gh: Callable[..., tuple[bool, str]] = signed_out
+
+
+def named(text: str) -> tuple[str, str]:
+    """The vendor and the task of a `--row`, as `gemini:look`."""
+    vendor, colon, task = text.partition(":")
+    if not colon or vendor not in VENDORS or task not in TASKS:
+        raise argparse.ArgumentTypeError(
+            f"{text} is not VENDOR:TASK, a vendor of {', '.join(VENDORS)} and a task of {', '.join(TASKS)}"
+        )
+    return vendor, task
+
+
+def chosen(args: argparse.Namespace) -> list[tuple[str, str]]:
+    """The rows to run, each once however often it was named: those of `--row`, or every vendor with every task."""
+    if args.row:
+        return list(dict.fromkeys(args.row))
+    vendors, tasks = dict.fromkeys(args.vendor or VENDORS), dict.fromkeys(args.task or TASKS)
+    return [(vendor, task) for vendor in vendors for task in tasks]
+
+
+def earlier(name: str) -> dict | None:
+    """The kept rows of the trial `name`, a folder or a name under HOME, or None when it kept none that read whole.
+
+    Read before any model run, so that a join that cannot be made spends none.
+    """
+    folder = Path(name)
+    path = (folder if folder.is_dir() else ROOT / HOME / name) / ROWS
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    except (OSError, ValueError, RecursionError):
+        return None
+    rows = kept.get("rows") if isinstance(kept, dict) else None
+    if not isinstance(rows, list) or not rows or not all(whole(row) for row in rows):
+        return None
+    # Each row once: the tool writes no other, and a row twice would count twice.
+    return kept if len({(row["vendor"], row["task"]) for row in rows}) == len(rows) else None
+
+
+def whole(row) -> bool:
+    """Whether a kept row holds each column of ROW, of its type, and a vendor and a task this script has."""
+    if not isinstance(row, dict):
+        return False
+    for key, kind in ROW.items():
+        value = row.get(key)
+        # A bool is an int to Python, so `true` would pass as seconds.
+        if not isinstance(value, kind) or (isinstance(value, bool) and kind is not bool):
+            return False
+    return row["vendor"] in VENDORS and row["task"] in TASKS
+
+
+def joined(ran: list[dict], before: list[dict]) -> list[dict]:
+    """The rows just run beside the earlier trial's rows that were not run again, in the order of VENDORS and TASKS."""
+    again = {(row["vendor"], row["task"]) for row in ran}
+    rows = [row for row in before if (row["vendor"], row["task"]) not in again] + ran
+    return sorted(rows, key=lambda row: (VENDORS.index(row["vendor"]), TASKS.index(row["task"])))
+
+
+def table(rows: list[dict]) -> list[str]:
+    """The report's rows, under their heading."""
+    lines = [
+        f"{'vendor':8} {'task':7} {'run':8} {'status':8} {'verdict':16} {'expected':8} {'seconds':>7}  "
+        f"{'trial':20}  hooks"
+    ]
+    for row in rows:
+        lines.append(
+            f"{row['vendor']:8} {row['task']:7} {row['run']:8} {row['status']:8} {row['verdict']:16} "
+            f"{'yes' if row['expected'] else 'NO':8} {row['seconds']:7.1f}  {row['trial']:20}  {row['hooks']}"
+        )
+    return lines
+
+
+def main(argv: list[str], means: Means | None = None) -> int:
+    means = means or Means()
     parser = argparse.ArgumentParser(usage=__doc__)
     parser.add_argument("--at", default="")
     parser.add_argument("--vendor", action="append", choices=VENDORS)
     parser.add_argument("--task", action="append", choices=TASKS)
+    parser.add_argument("--row", action="append", type=named)
+    parser.add_argument("--after", default="")
     parser.add_argument("--seed", default="o2")
     parser.add_argument("--tier", default="medium")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args(argv)
+    if args.row and (args.vendor or args.task):
+        parser.error("--row names its rows whole: give it without --vendor and --task")
+    given = {"seed": args.seed, "tier": args.tier, "effort": args.effort}
+    before: list[dict] = []
+    if args.after:
+        kept = earlier(args.after)
+        if kept is None:
+            print(f"readtrial: {args.after} is no trial whose {ROWS} holds its rows whole")
+            return 2
+        other = [f"{key} {kept.get(key)}" for key, value in given.items() if kept.get(key) != value]
+        if other:
+            print(f"readtrial: {args.after} was run with {', '.join(other)}: give the same to join it")
+            return 2
+        before = kept["rows"]
     commit = ""
     if args.at:
         found = subprocess.run(
@@ -421,44 +544,48 @@ def main(argv: list[str]) -> int:
         except FileExistsError:
             continue
     tree = home / "tree"
-    clone(tree, commit)
-    held = plant(tree, args.seed)
+    means.clone(tree, commit)
+    held = means.plant(tree, args.seed)
+    rows = chosen(args)
     word = held["rust"]["word"]
-    held["look"] = {"word": word, "line": looked(tree, word) if "look" in (args.task or TASKS) else ""}
+    held["look"] = {"word": word, "line": means.looked(tree, word) if any(task == "look" for _, task in rows) else ""}
     source = f"the commit {commit[:8]}" if commit else "the working tree"
     # The clone's own dispatch.py, and the gatelog.py beside it: the tools on trial, and the clone's logs.
     sys.path.insert(0, str(tree / "tools"))
     import dispatch
 
-    # Each vendor and each task once, however often it was named.
-    vendors, tasks = list(dict.fromkeys(args.vendor or VENDORS)), list(dict.fromkeys(args.task or TASKS))
     tiers = dispatch.models()["tier"].get(args.tier, {})
-    lacking = [vendor for vendor in vendors if vendor not in tiers]
+    lacking = list(dict.fromkeys(vendor for vendor, _ in rows if vendor not in tiers))
     if lacking or args.effort not in dispatch.EFFORTS:
         what = f"the tier {args.tier} for {', '.join(lacking)}" if lacking else f"the effort {args.effort}"
         print(f"readtrial: harness/models.toml in the clone has not {what}")
         return 2
     print(f"readtrial {home.name}: the tools of {source}, seed `{args.seed}`, in {tree.relative_to(ROOT).as_posix()}")
-    print(f"{len(vendors) * len(tasks)} model runs, tier {args.tier}, effort {args.effort}\n")
+    print(f"{len(rows)} model runs, tier {args.tier}, effort {args.effort}")
+    if args.after:
+        kept_rows = sum((row["vendor"], row["task"]) not in rows for row in before)
+        print(f"joined to the trial {args.after}: {kept_rows} of its rows kept beside them")
+    print()
 
     # One at a time: a run's id is read from the run log, which a second run would be writing to.
-    rows = [one(dispatch, tree, home, held, vendor, task, args) for vendor in vendors for task in tasks]
-    lines = [f"{'vendor':8} {'task':7} {'run':8} {'status':8} {'verdict':16} {'expected':8} {'seconds':>7}  hooks"]
-    for row in rows:
-        lines.append(
-            f"{row['vendor']:8} {row['task']:7} {row['run']:8} {row['status']:8} {row['verdict']:16} "
-            f"{'yes' if row['expected'] else 'NO':8} {row['seconds']:7.1f}  {row['hooks']}"
-        )
-    lines.append("")
+    ran = [
+        {**means.row(dispatch, tree, home, held, vendor, task, args), "trial": home.name} for vendor, task in rows
+    ]
+    whole = joined(ran, before)
+    # Put in place whole, so that a trial stopped while writing leaves no half a file for a join to read.
+    scratch = home / f"{ROWS}.new"
+    scratch.write_text(json.dumps({**given, "rows": whole}, indent=1) + "\n", encoding="utf-8")
+    scratch.replace(home / ROWS)
+    lines = [*table(whole), ""]
     out = True
-    for vendor in vendors:
-        held_out, line = signed_out(dispatch, home, vendor)
+    for vendor in dict.fromkeys(row["vendor"] for row in whole):
+        held_out, line = means.gh(dispatch, home, vendor)
         out = out and held_out
         lines.append(line)
     report = "\n".join(lines) + "\n"
     (home / "report.txt").write_text(report, encoding="utf-8")
     print(report, end="")
-    return 0 if all(row["expected"] for row in rows) and out else 1
+    return 0 if all(row["expected"] for row in whole) and out else 1
 
 
 if __name__ == "__main__":
