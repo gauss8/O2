@@ -702,6 +702,34 @@ class IssueUsage(unittest.TestCase):
         self.assertRegex(said, r"(?m)^docs +doc-keeper +claude +claude-model +1 +3 +1$")
         self.assertNotRegex(said, r"(?m)^(build|repairs) ")
 
+    def test_a_worker_that_read_its_brief_takes_the_briefs_name_and_a_lead_that_read_one_stays_a_lead(self) -> None:
+        brief = "local/wt/7/harness/agents/design-reviewer.md"
+        self.write(
+            gatelog.SESSIONS,
+            # A design-reviewer that read the keep-docs skill among its sources is no doc-keeper.
+            hooked(2, "reviewer", ROOT, HERE, target=brief),
+            {**hooked(3, "reviewer", ROOT, HERE), "kind": "skill", "name": "keep-docs", "how": "read"},
+            hooked(4, "reviewer", ROOT, HERE, name="Grep"),
+            # A brief whose read failed names no role, its start included, and a lead that read a brief to hand it
+            # on is a lead.
+            hooked(5, "other", ROOT, HERE, target="local/wt/7/harness/agents/request-reader.md", phase="start"),
+            hooked(5, "other", ROOT, HERE, target="local/wt/7/harness/agents/request-reader.md", result="failed"),
+            hooked(5, "lead", ROOT, HERE, target=brief),
+            hooked(6, "lead", ROOT, HERE, name="Write", target="local/wt/7/local/7-proposal.md"),
+            # A spool moved in late: the brief read first is the one that names the role, wherever its record lies.
+            hooked(8, "late", ROOT, HERE, target="local/wt/7/harness/agents/doc-keeper.md"),
+            hooked(7, "late", ROOT, HERE, target="local/wt/7/harness/agents/request-reader.md"),
+            # The hook's own time orders reads before `at` does, and a record with no `at` keeps its place by it.
+            hooked(9, "timed", ROOT, HERE, target="local/wt/7/harness/agents/doc-keeper.md", t=2.0, at="", call="t2"),
+            hooked(9, "timed", ROOT, HERE, target="local/wt/7/harness/agents/request-reader.md", t=1.0, call="t1"),
+        )
+        said = self.report()
+        self.assertRegex(said, r"(?m)^build +design-reviewer +claude +claude-model +1 +2 +0$")
+        self.assertRegex(said, r"(?m)^build +reader +claude +claude-model +1 +1 +1$")
+        self.assertRegex(said, r"(?m)^build +request-reader +claude +claude-model +2 +4 +0$")
+        self.assertRegex(said, r"(?m)^build +lead +claude +claude-model +1 +2 +0$")
+        self.assertNotIn("doc-keeper", said)
+
     def test_the_review_log_names_the_issue_before_a_worktree_and_lost_attempts_are_failures_then_retries(self) -> None:
         tags = {"review": "r1", "round": "1", "brief": "bug-reviewer"}
         self.write(

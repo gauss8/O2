@@ -118,8 +118,9 @@ set of issues, and a record is NN's when that set is NN alone.
     verify, check  its `issue`; a review's records, the issue of their review
 
 Stages: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
-subagent's role is read from what it wrote, a write that failed not counted: a file outside docs/, a `lead`; files
-under docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at `docs`; none, a `reader`. A lead's write
+subagent's role is read from what it wrote and read, a write or read that failed not counted: a file outside docs/, a
+`lead`; else the first brief under harness/agents/ it read, by its name, as a `design-reviewer`; else files under
+docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at `docs`; none, a `reader`. A lead's write
 under docs/ is at `docs`. The rest of its records, a lead session's own and verify are `build` before the issue's
 first review began and `repairs` from then on; a tool call's start and end are one call, at its start's stage. A
 run's role is its brief, else its kind; a review run with no brief is the `bug-reviewer`'s, as review.py reads it.
@@ -1499,12 +1500,24 @@ def _wrote(record: dict) -> bool:
     return record.get("kind") == "tool" and record.get("name") in WRITES and ended_well
 
 
-def _role(records: list[dict]) -> str:
-    """A native subagent's role, from what it wrote: outside docs/, a `lead`; under docs/ alone, or nothing after
-    loading `keep-docs`, the `doc-keeper`; nothing, a `reader`."""
+def _role(records: list[dict], briefs: str) -> str:
+    """A native subagent's role, from what it wrote and read: a write outside docs/, a `lead`; else the first brief
+    it read, a file under `briefs`, by its name; else writes under docs/ alone, or none after loading `keep-docs`,
+    the `doc-keeper`; nothing, a `reader`."""
     written = [_tree_path(record) for record in records if _wrote(record)]
     if any(not path.startswith("docs/") for path in written):
         return "lead"
+    # A read counts at its end, when it did not fail; the records in the order their calls ended, by the hook's own
+    # time when it gave one, else by `at`. Both are seconds since the epoch.
+    def finished(made: dict) -> float:
+        return made["t"] if isinstance(made.get("t"), float) and made["t"] else _moment(made.get("at")) or 0.0
+
+    for record in sorted(records, key=finished):
+        path = _tree_path(record)
+        ended_well = record.get("phase") != "start" and record.get("result") != "failed"
+        read = record.get("kind") == "tool" and record.get("name") in FILE_READS and ended_well
+        if read and path.startswith(briefs) and path.endswith(".md") and "/" not in path[len(briefs) :]:
+            return path[len(briefs) : -len(".md")]
     loaded = any(record.get("kind") == "skill" and record.get("name") == "keep-docs" for record in records)
     return "doc-keeper" if written or loaded else "reader"
 
@@ -1725,7 +1738,8 @@ def issue_usage(argv: list[str]) -> int:
             first_at[call] = min(first_at.get(call, moment), moment)
         if record.get("model"):
             call_model.setdefault(call, record["model"])
-    roles = {key: _role(agents[key]) for key in {key for key, _ in mine if key[2]}}
+    briefs = review.BRIEFS.relative_to(review.ROOT).as_posix() + "/"
+    roles = {key: _role(agents[key], briefs) for key in {key for key, _ in mine if key[2]}}
     leads = {key[:2] for key, record in mine if not key[2] and _wrote(record)}
     leads |= {session for session, place in began_in.items() if _issues_named({"worktree": place}) == {number}}
     common = {key: Counter(r.get("model") for r in agents[key] if r.get("model")).most_common(1) for key in roles}
