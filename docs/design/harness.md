@@ -673,11 +673,18 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   on origin/main whose subject starts `Issue #NN:`. Within the window, each record that no rule ties to one issue is
   counted and not added, as "Which issue a record belongs to" sets out.
 - Stage: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
-  subagent's role is read from its writes that did not fail: a file outside docs/ makes it a `lead`; files under
-  docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at stage `docs`; none, a `reader`. A lead's
-  write under docs/ is at stage `docs`. The rest, a session's own records and verify runs, is `build` before the
-  issue's first review began and `repairs` from then on; a tool call's start and end are one call, at its start's
-  stage. A run's role is its brief, else its kind; a review run with no brief is the `bug-reviewer`.
+  subagent's role is read from its records in this order: a write outside docs/ that did not fail makes it a `lead`;
+  else the first brief it read, a file directly under `harness/agents/` of a worktree of this repository, as the hook
+  found it (the record's `target_worktree`), that its reads reach in the order their calls ended, by the hook's own
+  time, whole or fractional, names its role by that file's name (a read that failed, a read's start record,
+  or a read whose `target_cut` is set names none, since a cut name may not be the brief's whole name);
+  else writes under docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at stage `docs`; else a `reader`.
+  A role named by a brief other than `doc-keeper` is at stage `build` or `repairs` by its time, as a `reader`'s is. Only
+  a lead's write under docs/, and a `doc-keeper`'s calls, are at stage `docs`; a write under docs/ by a native subagent
+  whose role a brief named, failed or not, stays at `build` or `repairs` by its time. The rest, a session's own records
+  and verify runs, is `build` before the issue's first review began and `repairs` from then on; a tool call's start and
+  end are one call, at its start's stage. A run's role is its brief, else its kind; a review run with no brief is the
+  `bug-reviewer`.
 - A model run is counted once, whatever number of records carry its id. Per row of stage, role, vendor and model:
   attempts; failed, meaning a status other than `ok`; retries, meaning a run with the kind, vendor, model, tags and
   prompt of a run of the issue that had ended before it began, failed or not, and each attempt after a review
@@ -2127,9 +2134,19 @@ From the stack study, and accepted by Tyler:
 - Tried for the review's three changes of 2026-12-14: `prose()` on past landings, true for #69's skill and docs change
   and false for #85's and #67's, which change `tools/`; the reviewer `FAST` picks for each author; `neon` as Gemini's
   `large` model. Not tried: a prose review or a second reading skipped for dismissed findings, in a live review.
-- The usage report for one issue (issue #131). Not held against a hand count for one landed issue: that is #109's
-  other sub-issue.
-- A native subagent's role is read from its writes. Not tried: a lead that stopped before any write (it shows as a
+- The usage report for one issue (issue #131), held against a hand count of the four logs (run, session, gate, review)
+  for #131, whose runs carry the run record's `worktree` field. Agreed: the model runs (5, their failures and retries),
+  the token total and each field apart, the verify runs per stage, the lead's tool calls (161) and failed calls (6), the
+  doc-keeper's calls, and the records tied to no one issue. Put right in this check: the design-reviewer's role, now read
+  from its brief. Still differs: the line between `build` and `repairs`. The report takes the first review's start as the
+  earliest of its review records and its reviewer runs' starts (a run's end less its seconds); the first reviewer run
+  started about five seconds after `tools/review.py` began the review, so 3 of the lead's 161 calls fell between and the
+  report counts them at `build`. Not covered: the main agent's own records while it landed the issue (the commit and the
+  push). They name the checkout the session began in, not the issue's worktree, so no rule ties them to the issue; the
+  report counts them in the window and does not add them.
+- A native subagent's role is read from its records, as the stage rule above sets out. Tested by `tools/tests/test_dispatch.py`
+  on constructed records: a design-reviewer that loaded `keep-docs`, a brief whose read failed, a lead that read a brief
+  before writing, and reads whose records lie out of order. Not tried: a lead that stopped before any write (it shows as a
   `reader`), a lead of an issue that changes only docs/ (it shows as the `doc-keeper`), and Codex's `apply_patch` or
   Antigravity's `edit_file` as a write, whose records' shape no record here has shown.
 - The rule that a session begun in, or writing into, the issue's worktree is a lead's has not met a real record:
