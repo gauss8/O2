@@ -15,6 +15,7 @@ import contextlib
 import importlib.util
 import io
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -75,6 +76,11 @@ class TheTemplate(unittest.TestCase):
         self.assertEqual(template_faults("## Names\n\n<!-- each -->\n\n##  \n\n<!-- what -->\n"), [
             "a `## ` heading with no name"
         ])
+
+    def test_guidance_of_fence_marks_alone_says_nothing(self) -> None:
+        found = template_faults("## Names\n\n~~~\n~~~\n")
+        self.assertEqual(len(found), 1)
+        self.assertIn("says nothing", found[0])
 
     def test_guidance_of_empty_comment_marks_alone_says_nothing(self) -> None:
         found = template_faults("## Names\n\n<!-- -->\n")
@@ -162,6 +168,22 @@ class AHandOver(unittest.TestCase):
         multiline = filled().replace("## Names\n\nnone", "## Names\n\n<!--\nhint\n-->")
         self.assertIn('"## Names" is empty', faults(multiline)[0])
 
+    def test_a_comment_mark_in_a_code_span_opens_no_comment(self) -> None:
+        for built in ("Strips `<!--` outside fences.", "Reads ``a `<!--` b`` and ` `` ` <!-- x -->, then text."):
+            text = filled().replace("## What is built\n\nnone", f"## What is built\n\n{built}")
+            self.assertEqual(faults(text), [], built)
+
+    def test_a_backtick_run_with_no_close_is_text_and_a_comment_after_it_opens(self) -> None:
+        self.assertEqual(handover.uncommented("none ` <!-- x", False), ("none ` ", True))
+        self.assertEqual(handover.uncommented("a ``<!--`` b <!-- c --> d", False), ("a ``<!--`` b  d", False))
+
+    def test_an_empty_fence_fills_no_slot_and_one_with_a_line_does(self) -> None:
+        for fence in ("~~~\n~~~", "~~~\n\n   \n~~~"):
+            empty = filled().replace("## Questions and answers\n\nnone", f"## Questions and answers\n\n{fence}")
+            self.assertIn('"## Questions and answers" is empty', faults(empty)[0])
+        full = filled().replace("## Questions and answers\n\nnone", "## Questions and answers\n\n~~~\nnone\n~~~")
+        self.assertEqual(faults(full), [])
+
     def test_a_heading_the_template_lacks_and_any_order_are_allowed(self) -> None:
         slots = re.split(r"(?m)^(?=## )", filled())
         text = "".join([slots[0], *reversed(slots[1:])]) + "\n## Extra notes\n\nmore\n"
@@ -181,6 +203,37 @@ class TheFile(unittest.TestCase):
             path = Path(folder, "handover.md")
             path.write_bytes(b"\xef\xbb\xbf" + filled().replace("\n", "\r\n").encode("utf-8"))
             self.assertEqual(handover.hits(str(path)), [])
+
+
+class WhereItSits(unittest.TestCase):
+    def test_a_hand_over_git_would_commit_is_a_hit_and_one_it_ignores_is_not(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            run = ["git", "-C", folder]
+            subprocess.run([*run, "init", "-q"], check=True)
+            Path(folder, "local").mkdir()
+            Path(folder, ".gitignore").write_text("/local/\n/target/\n", encoding="utf-8")
+            Path(folder, "target").mkdir()
+            for where in ("handover.md", "-handover.md", "target/handover.md", "local/handover.md"):
+                Path(folder, where).write_text(filled(), encoding="utf-8")
+            for where in ("handover.md", "-handover.md", "target/handover.md"):
+                messages = [hit.message for hit in handover.hits(str(Path(folder, where)))]
+                self.assertEqual(messages, [handover.NOT_PLACED], where)
+            self.assertEqual(handover.hits(str(Path(folder, "local", "handover.md"))), [])
+
+    def test_a_place_git_cannot_judge_is_a_hit(self) -> None:
+        answers = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 128)]
+        with mock.patch.object(handover.subprocess, "run", side_effect=answers):
+            self.assertIn("git could not say", handover.placed("local/handover.md") or "")
+
+    def test_a_template_that_is_not_utf8_is_a_hit_and_not_a_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, handover.TEMPLATE).parent.mkdir(parents=True)
+            Path(folder, handover.TEMPLATE).write_bytes(b"## Names\n\n\xff\n")
+            with mock.patch.object(handover, "ROOT", Path(folder)):
+                found = list(handover.template_held())
+                self.assertEqual(len(found), 1)
+                self.assertIn("cannot be read", found[0].message)
+                self.assertIn("cannot be read", handover.hits(str(Path(folder, "h.md")))[0].message)
 
 
 class TheCommand(unittest.TestCase):

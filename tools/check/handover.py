@@ -10,15 +10,18 @@ One rule, `handover-slots`, held two ways:
     by hand      `python tools/check --handover FILE` holds one hand-over to the template of the tree it runs in.
                  The lead that hands over runs it before it returns the file's path, and the main agent runs it
                  in the issue's worktree before it starts the fresh lead. The file is under `local/`, which git
-                 ignores, so it is in no commit, no push and no tree that verify reads.
-    in verify    the template itself: it is there, it heads at least one slot and none twice, and each slot
-                 says what it holds.
+                 ignores, so it is in no commit, no push and no tree that verify reads; a hand-over that git
+                 could take into a commit, or that sits in no `local/` folder, is a hit, and so is one whose
+                 place git cannot say. One in no repository is not held to that.
+    in verify    the template itself: it is there and UTF-8, it heads at least one slot and none twice, and
+                 each slot says what it holds.
 
 What is read, line by line, the template and a hand-over alike:
     a fence      as tools/check/report.py reads one, through its patterns: it closes on its own mark, at least
-                 as long, with nothing after it, and one never closed runs to the end. What is inside is text.
-    a comment    outside a fence, from `<!--` to the next `-->`, across lines; one never closed runs to the end.
-                 It is guidance, not text, and a heading inside it heads nothing.
+                 as long, with nothing after it, and one never closed runs to the end. What is inside is text;
+                 the fence's own marks are not, so an empty fence fills no slot.
+    a comment    outside a fence and outside a code span, from `<!--` to the next `-->`, across lines; one never
+                 closed runs to the end. It is guidance, not text, and a heading inside it heads nothing.
     a slot       a level-2 heading of the template, `## Name`. A hand-over's level-2 heading heads that slot when
                  the names match, with case, emphasis, a closing colon and a closing run of `#` aside. The
                  template is the one home of the slot names, and no list here repeats them.
@@ -36,6 +39,8 @@ read: "the default" in `Names` is the lead's to catch.
 
 from __future__ import annotations
 
+import re
+import subprocess
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,7 +51,13 @@ from report import CLOSING, FENCE, HEADING
 TEMPLATE = ".agents/skills/work-issue/handover.md"
 RULE = "handover-slots"
 MISSING = "missing: the hand-over's slots are read from it"
+NOT_PLACED = (
+    "it is not in a `local/` folder that git ignores, so a commit could take it or a clean could remove it: "
+    "write the hand-over as `local/handover.md` in the issue's worktree"
+)
 OPEN, SHUT = "<!--", "-->"
+# What may come first on a line outside a comment: a run of backticks, which opens a code span, or a comment.
+CODE_OR_OPEN = re.compile(r"`+|<!--")
 
 
 @dataclass
@@ -67,7 +78,11 @@ def key(name: str) -> str:
 
 
 def uncommented(line: str, inside: bool) -> tuple[str, bool]:
-    """The part of a line outside comments, and whether a comment is still open at its end."""
+    """The part of a line outside comments, and whether a comment is still open at its end.
+
+    A `<!--` inside a code span, as in `` `<!--` ``, opens nothing: a span runs from a run of backticks to the next
+    run of the same length on the line, and a run with no such close is plain text.
+    """
     kept = []
     while line:
         if inside:
@@ -75,20 +90,27 @@ def uncommented(line: str, inside: bool) -> tuple[str, bool]:
             if end < 0:
                 return "".join(kept), True
             line, inside = line[end + len(SHUT) :], False
-        else:
-            start = line.find(OPEN)
-            if start < 0:
-                kept.append(line)
-                break
-            kept.append(line[:start])
-            line, inside = line[start + len(OPEN) :], True
+            continue
+        found = CODE_OR_OPEN.search(line)
+        if found is None:
+            kept.append(line)
+            break
+        if found[0] == OPEN:
+            kept.append(line[: found.start()])
+            line, inside = line[found.end() :], True
+            continue
+        close = re.compile(rf"(?<!`){found[0]}(?!`)").search(line, found.end())
+        stop = close.end() if close else found.end()
+        kept.append(line[:stop])
+        line = line[stop:]
     return "".join(kept), inside
 
 
 def read(text: str) -> Iterator[tuple[int, str, str | None]]:
     """Each line that is read: its number, its text outside comments, and the name it heads at level 2 or None.
 
-    A line inside a fence is read whole and heads nothing; a line that is all comment is not read.
+    A line inside a fence is read whole and heads nothing. A blank line, a line that is all comment and a fence's
+    own opening or closing line are not read, so an empty fence fills no slot.
     """
     fence: tuple[str, int] | None = None
     inside = False
@@ -97,13 +119,13 @@ def read(text: str) -> Iterator[tuple[int, str, str | None]]:
             mark = FENCE.fullmatch(line)
             if mark and mark[1][0] == fence[0] and len(mark[1]) >= fence[1] and not mark[2].strip():
                 fence = None
-            yield number, line, None
+            elif line.strip():
+                yield number, line, None
             continue
         if not inside:
             mark = FENCE.fullmatch(line)
             if mark and (mark[1][0] == "~" or "`" not in mark[2]):
                 fence = (mark[1][0], len(mark[1]))
-                yield number, line, None
                 continue
         was_inside = inside
         line, inside = uncommented(line, inside)
@@ -148,8 +170,9 @@ def has_guidance(template: str, slot: Slot) -> bool:
     """Whether a template's slot says what it holds: text, or a comment with words in it, before the next slot."""
     lines = template.splitlines()
     following = [other.line for other in slots(template) if other.line > slot.line]
-    under = "\n".join(lines[slot.line : (following[0] - 1) if following else len(lines)])
-    return bool(slot.text) or bool(under.replace(OPEN, "").replace(SHUT, "").strip())
+    under = lines[slot.line : (following[0] - 1) if following else len(lines)]
+    words = "\n".join(line for line in under if not FENCE.fullmatch(line))
+    return bool(slot.text) or bool(words.replace(OPEN, "").replace(SHUT, "").strip())
 
 
 def faults(text: str, template: str) -> Iterable[tuple[int, str]]:
@@ -169,17 +192,44 @@ def faults(text: str, template: str) -> Iterable[tuple[int, str]]:
             yield under[0].line, f'"## {slot.name}" is empty: write what it holds, or `none`'
 
 
-def read_template() -> str | None:
-    """The template's text, or None if it is not there."""
+def read_template() -> tuple[str | None, str]:
+    """The template's text, or None and why it cannot be read: it is not there, or it is not UTF-8."""
     path = ROOT / TEMPLATE
-    return path.read_text(encoding="utf-8") if path.is_file() else None
+    try:
+        if not path.is_file():
+            return None, MISSING
+        return path.read_text(encoding="utf-8"), ""
+    except (OSError, UnicodeDecodeError) as error:
+        return None, f"cannot be read: {error}"
+
+
+def placed(path: str) -> str | None:
+    """Why a hand-over sits where it should not, or None: in a repository it is a file in a folder named `local`
+    that git ignores, so no commit takes it and no build step cleans it away.
+
+    A file in no repository, as a test's temporary one, is not held here. The path is not resolved, so a link is
+    judged where it sits, as git would judge it.
+    """
+    file = Path(path).absolute()
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=file.parent, capture_output=True, text=True, check=False)
+
+    if git("rev-parse", "--is-inside-work-tree").returncode != 0:
+        return None
+    ignored = git("check-ignore", "-q", "--", file.name).returncode
+    if ignored not in (0, 1):
+        return "git could not say whether it ignores it, so a commit might take it"
+    if ignored == 1 or file.parent.name != "local":
+        return NOT_PLACED
+    return None
 
 
 def hits(path: str) -> list[Hit]:
     """The hits on one hand-over file, held to the template of the tree this check runs in."""
-    template = read_template()
+    template, why = read_template()
     if template is None:
-        return [Hit(RULE, TEMPLATE, 0, MISSING)]
+        return [Hit(RULE, TEMPLATE, 0, why)]
     broken = [Hit(RULE, TEMPLATE, line, fault) for line, fault in template_faults(template)]
     if broken:
         return broken
@@ -187,7 +237,11 @@ def hits(path: str) -> list[Hit]:
         text = Path(path).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as error:
         return [Hit(RULE, path, 0, f"cannot be read: {error}")]
-    return [Hit(RULE, path, line, fault) for line, fault in faults(text, template)]
+    found = [Hit(RULE, path, line, fault) for line, fault in faults(text, template)]
+    where = placed(path)
+    if where:
+        found.insert(0, Hit(RULE, path, 0, where))
+    return found
 
 
 @check(
@@ -199,9 +253,9 @@ def hits(path: str) -> list[Hit]:
 )
 def template_held() -> Iterable[Hit]:
     """Yield a hit for each fault of the template, which the hand-over check reads its slots from."""
-    template = read_template()
+    template, why = read_template()
     if template is None:
-        yield Hit(RULE, TEMPLATE, 0, MISSING)
+        yield Hit(RULE, TEMPLATE, 0, why)
         return
     for line, fault in template_faults(template):
         yield Hit(RULE, TEMPLATE, line, fault)
