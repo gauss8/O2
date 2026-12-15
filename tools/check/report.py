@@ -50,7 +50,15 @@ from core import Hit, check, git
 SLOT = "Open, for the dev"
 # The other slots of a build report, as step 8 of the work-issue skill names them. A comment that heads any
 # slot is a report, with the open slot or without, and one of these in bold ends a slot headed in bold.
-OTHERS = ("What was built", "Tripped once", "Not tried", "The review", "The lead's own choices", "Asked of the dev")
+OTHERS = (
+    "What was built",
+    "Tripped once",
+    "Not tried",
+    "Readers",
+    "The review",
+    "The lead's own choices",
+    "Asked of the dev",
+)
 # The commit being pushed, as tools/hooks/pre-push exports it.
 PUSHED = "O2_PUSHED"
 # A heading: its marks, and the text it carries.

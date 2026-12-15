@@ -6,7 +6,7 @@ description: The lead's steps for one issue. Use when Tyler names an issue to st
 # Work one issue
 
 Put each question to Tyler as choices, your recommendation first and "pass for now" among them. Before asking,
-run `python tools/notify.py question NN "what is asked"`.
+run `python tools/notify.py question NN "QUESTION"`.
 
 ## 0. In Claude Code, start fresh
 
@@ -44,7 +44,7 @@ Done when doctor shows that branch.
 - An `engine` issue is a builder worker's; no brief for one exists: ask Tyler.
 - A new gate is tripped once, in a scratch clone.
 - An `AGENTS.md` line waits on Tyler, with its cost against the budget.
-- Keep a list: what was tripped, what was not tried, each choice he did not rule on.
+- Keep a list: what was tripped, what was not tried, readers not run and why, each choice he did not rule on.
 - When Tyler corrects a premise, at any step, pause or set aside what rests on it; the rest goes on. State
   the corrected requirement; trace the decisions, callers, code, tests and workers' tasks built on the old one.
   Ask what you would build knowing it from the start; weigh repair against replacement by cost to come, risk
@@ -68,9 +68,9 @@ Done when the stamp stands, or no review is owed.
 
 ## 7. Ask, then hand over the docs
 
-Put each question still waiting to Tyler. A pass is filed under `needs-dev`; pass none yourself.
+Put each waiting question to Tyler. A pass is filed under `needs-dev`; pass none yourself.
 
-Hand over the docs by `keep-docs`, and read the `doc-keeper`'s report. Say which
+Hand over the docs by `keep-docs`; read the `doc-keeper`'s report. Say which
 of Tyler's answers were rulings.
 
 Done when no question waits and "Handing over" in `keep-docs` is done.
@@ -81,7 +81,7 @@ Write the build report under `local/`, to the public bar; run `gh issue comment 
 and `python tools/notify.py built NN`. Its slots:
 
 - **What was built**: `python tools/verify.py --evidence` at exit 0; each box and what shows it, or why not.
-- **Tripped once**, **Not tried** and **The lead's own choices**: the list from step 4.
+- **Tripped once**, **Not tried**, **Readers** and **The lead's own choices**: the list from step 4.
 - **The review**: the counts, and each dismissal's reason.
 - **Asked of the dev**: each question, with his ruling or its issue.
 - **Open, for the dev**: `none`.
@@ -95,4 +95,4 @@ Tell Tyler what the report holds, its link, and that nothing is committed. Then 
 On his word, commit each path the report names, and run `git push -u origin NN-short-name`. The push
 agent opens and merges the pull request, never by hand.
 
-Done when `python tools/land.py --last` shows the merge, or Tyler has the line that says why not.
+Done when `python tools/land.py --last` shows the merge, or Tyler has the line saying why not.

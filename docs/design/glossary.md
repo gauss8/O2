@@ -68,11 +68,11 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **tracer** — the worker under `harness/agents/tracer.md`: read-only, on the large tier, run by the idle queue.
 - **assignment** — the one thing a `tracer` does in a run: `callers`, `boundary` or `decision`.
 - **design-reviewer** — the worker under `harness/agents/design-reviewer.md`: read-only, on the large tier. The
-  lead starts it before a build, with the issue, the tree and the proposal; it reports each case where the
-  proposal would fail, and changes nothing.
+  lead starts it before a build that meets a case of "Before the build" in `harness.md`, with the issue, the tree
+  and the proposal; it reports each case where the proposal would fail, and changes nothing.
 - **request-reader** — the worker under `harness/agents/request-reader.md`: read-only, on the large tier. The lead
-  starts two apart, before any proposal, with the issue and the tree; each reports the outcome it expects, what must
-  stay true and what it had to assume, and changes nothing.
+  starts two apart, before any proposal, only for an ambiguity it names, with the issue and the tree; each reports
+  the outcome it expects, what must stay true and what it had to assume, and changes nothing.
 
 ## Rules and what holds them
 
@@ -144,8 +144,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **evidence record** — what `python tools/verify.py --evidence FILE` prints and keeps: the issue, the base, and the lead's line for each changed path, each kept against that path's blob. The hand-over's "What changed", the build report's "What was built" and the `pr-writer`'s lines are read from it. A path whose line is missing, stale or not in the change is marked `!!`, and no line is used for it.
 - **build report** — the lead's account of one build, posted as a comment on its issue: what was built,
   what was tripped, what was not tried, the review's dismissals, each question put to the dev with his
-  ruling or its issue, and each choice that was the lead's own. Its slot "Open, for the dev" must read
-  `none` for a push to pass. Not: lead's report.
+  ruling or its issue, each choice that was the lead's own, and each reader a build did not run, and why. Its
+  slot "Open, for the dev" must read `none` for a push to pass. Not: lead's report.
 - **slot** — a named part of a template, an issue's or a report's, that is always filled. An empty one
   reads "none".
 - **fault** — what a worker's environment did to it in one run: a tool call that was refused or failed, a command
