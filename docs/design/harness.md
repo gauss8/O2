@@ -107,6 +107,26 @@ failure and nothing is piped.
 11. The harness checks (`tools/check`), whole tree.
 12. Record the verified tree.
 
+Steps 2 to 5 and 10, the five Rust steps (`fmt`, `clippy`, `docs`, `test`, `deps`), are skipped when no Rust-owned
+path differs between the tree and either of two trees: where the branch left `origin/main`, read from the
+remote-tracking ref `refs/remotes/origin/main` that `git show-ref --verify` finds, so that a local branch of a
+similar name is never taken for it, with no network; or the tree in this worktree's record, the tree `verify` last
+passed here. The record is used only when it can be read and its tree is a full object id; otherwise it is passed
+over and the run writes a new one. With neither tree to measure from, every step runs. Rust-owned means a `.rs`
+file; a `Cargo.toml` or `Cargo.lock` anywhere; anything under `.cargo/`, `.config/` or `crates/`;
+`rust-toolchain.toml`, `clippy.toml`, `.clippy.toml`, `deny.toml`, `rustfmt.toml` or `.rustfmt.toml`; and
+`tools/verify.py`, `tools/pins.py` and `tools/pins.toml`, which hold the steps' commands and tools. A rename counts
+by both its paths, and a submodule's commit by its path. A skipped step has no step entry in the run's record, and
+the record lists it under `skipped`. The cost accepted with `deps` skipped: a new advisory against a pinned crate is
+first seen on the next change that runs the Rust steps.
+
+`python tools/verify.py --if-changed` is what `pre-push` runs. When the working tree is the one the record holds,
+only the `harness` step (step 11) runs, since its `secret` and commit checks read the commits a push sends, not the
+tree alone; then `record` runs, and rewrites the record with the commit now checked out. `tools/land.py` merges only
+a commit the record names. Any other tree runs as with no flag. A lead runs the whole `verify` once before the
+review, and again after each later edit, `docs/` included (step 5 of the `work-issue` skill), so that the record
+holds the tree the review reads.
+
 The harness's own Python has kept tests, under `tools/tests/`. `verify` runs them as its `tooltest` step, after
 `tools` and before `fmt`, as `python -m unittest discover -s tools/tests` (Tyler, 2026-12-13). unittest finds each
 file named `test*.py` there, so a new test file needs no list. A run that finds no test fails the step: unittest
@@ -128,13 +148,19 @@ unittest's `NO TESTS RAN` and verify's line; with the ready view's `--limit` tak
 stopped at `tooltest` with exit 1 and named the three failing tests of `test_issue.Ready`, and with the break undone
 it passed.
 
+`tools/tests/test_review.py` is the one file that runs its tests side by side: through unittest's `load_tests` hook,
+each test in a process of its own, one process per CPU core, so each test's result is reported as its own and a
+failing one is reported with its whole output. A test file that does the same needs a reason; here, git's process
+start-up was nearly all of that file's time. One of its tests run alone with `python -m unittest <id>` runs
+in-process.
+
 The slow tier, run on request and never by `pre-push`: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
 
 Git hooks: `commit-msg` checks the subject (`Issue #NN: …` or `Area: …`) and, on an issue's branch, its
 number; `pre-push` refuses a push to `main` and a dirty tree, runs the checks `verify` cannot
 (`tools/check --push`: the two under "Git checks" below and `open-question` under "The build report", which
-need the network; and `review-stamp`, under "The landing gate"), then runs `verify`, whose `secret` check
+need the network; and `review-stamp`, under "The landing gate"), then runs `verify --if-changed` (above), whose `secret` check
 reads every commit the push can send, and refuses the push if `HEAD` moved while it was checked. When the hook
 refuses a push, it raises a pop-up for Tyler (`failed`, with the reason) and exits with the code it would have. A
 push to a tag passes unchecked, and a tag pushed
@@ -477,7 +503,7 @@ Built: the gates by issue #31, and what a session does between them by issue #32
 **The records**
 
 - **A run of `verify`**, passed, failed or cut short: the tree and the head, the branch and its issue, each
-  step's result and seconds, and the step it stopped at.
+  step's result and seconds, the steps it skipped under `skipped`, and the step it stopped at.
 - **A run of `tools/check`**, from the command line, from `verify` or from a git hook: the rules that ran,
   whether or not one hit. A run that `verify` started names that run as its parent.
 - **A hit**: the rule, the path and the line, and the id of the run that found it.
@@ -577,7 +603,7 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
 **The tally**, `python tools/gatelog.py`
 
 - Each rule's runs beside the runs it fired in and its hits.
-- Each step of `verify`: its runs, and how often a run stopped there.
+- Each step of `verify`: its runs, and how often a run stopped there. A run that skipped a step does not count it.
 - `verify` per CLI: runs, passes, and the first-pass rate. That rate counts attempts: the runs by one CLI
   on one branch up to and including a pass. A run on a tree that already passed, as the one `pre-push`
   makes is, is a repeat and is left out.

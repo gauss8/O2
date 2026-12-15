@@ -26,7 +26,8 @@ import threading
 import time
 import types
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -997,6 +998,83 @@ class Stamp(Review):
                 code, out = self.main("--status")
                 self.assertEqual(code, 1, out)
                 self.assertIn("this tree has no stamp", out)
+
+
+# Set in a process SideBySide starts, which runs one test of this file as unittest would anywhere.
+ALONE = "O2_TEST_REVIEW_ALONE"
+# How long one test may take in its process before it fails: the slowest takes seconds.
+CHILD_TIMEOUT = 600
+
+
+class SideBySide(unittest.TestSuite):
+    """This file's tests, each run by unittest in a process of its own, as many at once as the machine has cores.
+
+    Nearly all of a test's time is git's: a process for each call, which this machine cannot make faster, and
+    no test shares a folder, a log or a variable with another. So they run side by side, and each test's
+    result is given to the caller's result as its own, in the suite's order, a failure with all its process
+    printed. A test of another file, as a loader may give one, runs here as ever.
+    """
+
+    def run(self, result: unittest.TestResult, debug: bool = False) -> unittest.TestResult:
+        cases = list(flat(self))
+        mine = [case for case in cases if type(case).__module__ == __name__]
+        # The folder a module of this name is imported from: the repo root for tools.tests.test_review.
+        home = Path(__file__).resolve().parents[__name__.count(".")]
+        env = {**os.environ, ALONE: "1"}
+
+        def alone(case: unittest.TestCase) -> subprocess.CompletedProcess[str] | str:
+            command = [sys.executable, "-m", "unittest", case.id()]
+            try:
+                done = subprocess.run(
+                    command, cwd=home, env=env, capture_output=True, text=True, errors="replace", timeout=CHILD_TIMEOUT
+                )
+            except subprocess.TimeoutExpired:
+                return f"it ran past {CHILD_TIMEOUT} s, and its process was ended"
+            return done
+
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+            ran = dict(zip(mine, pool.map(alone, mine), strict=True))
+        for case in cases:
+            if result.shouldStop:
+                break
+            if case not in ran:
+                case.run(result)
+                continue
+            result.startTest(case)
+            done = ran[case]
+            if isinstance(done, subprocess.CompletedProcess) and done.returncode == 0:
+                skipped = re.search(r"\(skipped=\d+\)", done.stderr)
+                if skipped:
+                    result.addSkip(case, f"skipped in its own process: {done.stderr.strip().splitlines()[-1]}")
+                else:
+                    result.addSuccess(case)
+            else:
+                why = done if isinstance(done, str) else f"exit {done.returncode}\n{done.stdout}{done.stderr}"
+                try:
+                    raise AssertionError(f"{case.id()} failed in its own process: {why}")
+                except AssertionError:
+                    result.addFailure(case, sys.exc_info())
+            result.stopTest(case)
+        return result
+
+
+def flat(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
+    """Every test of a suite, in its order, out of the suites it is nested in."""
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from flat(test)
+        else:
+            yield test
+
+
+def load_tests(_loader: unittest.TestLoader, tests: unittest.TestSuite, _pattern: str | None) -> unittest.TestSuite:
+    """unittest's hook for this file: its tests side by side, unless this process is one of theirs already.
+
+    Run as a script, the file is __main__, which no other process can import by that name: it runs as ever.
+    """
+    if os.environ.get(ALONE) or __name__ == "__main__":
+        return tests
+    return SideBySide(tests)
 
 
 if __name__ == "__main__":
