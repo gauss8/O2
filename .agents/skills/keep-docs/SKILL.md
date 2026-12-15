@@ -65,7 +65,7 @@ decision is made in the file it changes.
 In Claude Code the lead starts the `doc-keeper` as a native subagent, on the model `harness/models.toml`
 gives Claude for its brief's tier. The prompt is the brief, `harness/agents/doc-keeper.md`, then:
 
-- **What changed**: the paths, and what each now does.
+- **What changed**: what `python tools/verify.py --evidence FILE` prints.
 - **What was ruled**: the ruling as Tyler gave it or picked it; the course it beat; the reason, and whose
   it is; what holds it; the date and the issue.
 - **A study**: its text or its path, and where it came from.
