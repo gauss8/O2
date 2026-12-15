@@ -37,6 +37,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   orchestrator, main context.
 - **main agent** — in Claude Code, the session Tyler talks to. It starts a lead for each issue he names,
   puts the lead's questions to him unchanged and sends his answers back, and commits and pushes on his word.
+- **lead hand-over** — a lead's hand-over of its issue to a fresh lead, between design and build or between build and
+  review, through `local/handover.md`. It is not the hand-over of the docs at step 7 of the `work-issue` skill, which
+  gives the docs to the `doc-keeper`.
 - **worker** — a model run that the lead or a tool starts under a brief, and that reports back. Not:
   subagent.
 - **native subagent** — what a CLI starts by its own means, and not through `tools/dispatch.py`. It is a
