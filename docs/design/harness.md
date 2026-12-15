@@ -1740,7 +1740,8 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
    Parent issue #47.
 6. **Measurement.** The gate log's tally, the run audit, and the per-`(vendor, task_kind)` scoreboard that
    gates vendor specialisation.
-   Parent issue #48, blocked by #45, with no sub-issue yet. Built so far: the review log's tally,
+   Parent issue #48, blocked by #45. Its sub-issues are #63 (closed) and #109, which was split into #125, #131
+   and #134, all three landed. Built so far: the review log's tally,
    `python tools/review.py --tally`, which reads the review log and the run log and no other record; and the
    per-issue usage report, `python tools/dispatch.py --issue NN` (issue #131). Not built: the run audit, and the
    scoreboard's task kinds and first-pass verify rate (issue #48).
