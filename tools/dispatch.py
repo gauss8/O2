@@ -119,11 +119,12 @@ set of issues, and a record is NN's when that set is NN alone.
 
 Stages: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
 subagent's role is read from what it wrote and read, a write or read that failed not counted: a file outside docs/, a
-`lead`; else the first brief under harness/agents/ it read, by its name, as a `design-reviewer`; else files under
-docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at `docs`; none, a `reader`. A lead's write
-under docs/ is at `docs`. The rest of its records, a lead session's own and verify are `build` before the issue's
-first review began and `repairs` from then on; a tool call's start and end are one call, at its start's stage. A
-run's role is its brief, else its kind; a review run with no brief is the `bug-reviewer`'s, as review.py reads it.
+`lead`; else the first brief under harness/agents/ of a worktree of this repository it read, by its name, as a
+`design-reviewer` (a target the hook cut names none); else files under docs/ alone, or none after loading
+`keep-docs`, the `doc-keeper`, at `docs`; none, a `reader`. A lead's write under docs/ is at `docs`, and no other
+role's is. The rest of its records, a lead session's own and verify are `build` before the issue's first review began
+and `repairs` from then on; a tool call's start and end are one call, at its start's stage. A run's role is its brief,
+else its kind; a review run with no brief is the `bug-reviewer`'s, as review.py reads it.
 A call's time and model are those of its first record that gives one. A session's model is the last its records
 gave by the call's time, none before the first; a native subagent's, the call's own, else the one it gives most.
 
@@ -1494,6 +1495,22 @@ def _tree_path(record: dict) -> str:
     return IN_WORKTREE.sub("", target).removeprefix("./")
 
 
+def _in_its_worktree(record: dict) -> str:
+    """A tool call's target as a path of the worktree the hook found it in (`target_worktree`), or "" when the hook
+    found it in none of this repository's. The hook keeps a target inside its own checkout relative to that
+    checkout's root, so a relative target in an issue's worktree may start with `local/wt/NN/`; any other it keeps
+    whole."""
+    root = posixpath.normpath(str(record.get("target_worktree") or "").replace("\\", "/"))
+    target = posixpath.normpath(str(record.get("target") or "").replace("\\", "/"))
+    if root == "." or target == ".":
+        return ""
+    if re.match(r"(?:[A-Za-z]:)?/", target):
+        return target[len(root) + 1 :] if target.casefold().startswith(root.casefold() + "/") else ""
+    if (lead := re.search(r"(?:^|/)(local/wt/[^/]+)$", root)) and target.startswith(lead.group(1) + "/"):
+        return target[len(lead.group(1)) + 1 :]
+    return "" if target.startswith("../") else target
+
+
 def _wrote(record: dict) -> bool:
     """Whether the record is a write that ended and did not fail."""
     ended_well = record.get("phase") != "start" and record.get("result") != "failed"
@@ -1502,21 +1519,27 @@ def _wrote(record: dict) -> bool:
 
 def _role(records: list[dict], briefs: str) -> str:
     """A native subagent's role, from what it wrote and read: a write outside docs/, a `lead`; else the first brief
-    it read, a file under `briefs`, by its name; else writes under docs/ alone, or none after loading `keep-docs`,
-    the `doc-keeper`; nothing, a `reader`."""
+    it read, a file under `briefs` in a worktree of this repository, by its name; else writes under docs/ alone, or
+    none after loading `keep-docs`, the `doc-keeper`; nothing, a `reader`."""
     written = [_tree_path(record) for record in records if _wrote(record)]
     if any(not path.startswith("docs/") for path in written):
         return "lead"
-    # A read counts at its end, when it did not fail; the records in the order their calls ended, by the hook's own
-    # time when it gave one, else by `at`. Both are seconds since the epoch.
+    # A read counts at its end, when it did not fail and its target is whole; the records in the order their calls
+    # ended, by the hook's own time when it gave one, else by `at`. Both are seconds since the epoch, and JSON reads
+    # a whole second as an int.
     def finished(made: dict) -> float:
-        return made["t"] if isinstance(made.get("t"), float) and made["t"] else _moment(made.get("at")) or 0.0
+        own = made.get("t")
+        if type(own) in (int, float) and own:
+            return own  # an int is compared as it is: a float of one too large for it would raise
+        return _moment(made.get("at")) or 0.0
 
     for record in sorted(records, key=finished):
-        path = _tree_path(record)
+        path = _in_its_worktree(record)
         ended_well = record.get("phase") != "start" and record.get("result") != "failed"
         read = record.get("kind") == "tool" and record.get("name") in FILE_READS and ended_well
-        if read and path.startswith(briefs) and path.endswith(".md") and "/" not in path[len(briefs) :]:
+        read = read and not record.get("target_cut")
+        path = path.casefold()  # a path on Windows names its file in any case
+        if read and path.startswith(briefs.casefold()) and path.endswith(".md") and "/" not in path[len(briefs) :]:
             return path[len(briefs) : -len(".md")]
     loaded = any(record.get("kind") == "skill" and record.get("name") == "keep-docs" for record in records)
     return "doc-keeper" if written or loaded else "reader"
@@ -1759,7 +1782,7 @@ def issue_usage(argv: list[str]) -> int:
         if key[2]:
             role = roles[key]
             model = given or (common[key][0][0] if common[key] else NOT_GIVEN)
-            stage = "docs" if role == "doc-keeper" or docs_write else built(moment)
+            stage = "docs" if role == "doc-keeper" or (role == "lead" and docs_write) else built(moment)
         else:
             role = "session"
             model = given or session_model(key, moment)

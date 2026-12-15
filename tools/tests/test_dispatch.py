@@ -710,6 +710,17 @@ class IssueUsage(unittest.TestCase):
             hooked(2, "reviewer", ROOT, HERE, target=brief),
             {**hooked(3, "reviewer", ROOT, HERE), "kind": "skill", "name": "keep-docs", "how": "read"},
             hooked(4, "reviewer", ROOT, HERE, name="Grep"),
+            # Its edit under docs/, failed or not, leaves it at `build`: only a lead's write there is at `docs`.
+            hooked(
+                4,
+                "reviewer",
+                ROOT,
+                HERE,
+                name="Edit",
+                target="local/wt/7/docs/design/harness.md",
+                result="failed",
+                call="e1",
+            ),
             # A brief whose read failed names no role, its start included, and a lead that read a brief to hand it
             # on is a lead.
             hooked(5, "other", ROOT, HERE, target="local/wt/7/harness/agents/request-reader.md", phase="start"),
@@ -722,11 +733,33 @@ class IssueUsage(unittest.TestCase):
             # The hook's own time orders reads before `at` does, and a record with no `at` keeps its place by it.
             hooked(9, "timed", ROOT, HERE, target="local/wt/7/harness/agents/doc-keeper.md", t=2.0, at="", call="t2"),
             hooked(9, "timed", ROOT, HERE, target="local/wt/7/harness/agents/request-reader.md", t=1.0, call="t1"),
+            # JSON reads a whole second as an int, and it is a time all the same.
+            hooked(
+                9, "whole", ROOT, HERE, target="local/wt/7/harness/agents/doc-keeper.md", t=1800000001, at="", call="w2"
+            ),
+            hooked(
+                9, "whole", ROOT, HERE, target="local/wt/7/harness/agents/request-reader.md", t=1800000000.5, call="w1"
+            ),
+            # A time too large for a float is compared all the same.
+            hooked(9, "huge", ROOT, HERE, target="local/wt/7/harness/agents/request-reader.md", t=10**309, call="h1"),
+            # A brief read from the main checkout by its whole path names the role; a file of that name outside the
+            # repository, in no worktree the hook found, names none.
+            hooked(9, "main", ROOT, HERE, call="m1"),
+            hooked(9, "main", ROOT, ROOT, target=f"{ROOT}/harness/agents/design-reviewer.md", call="m2"),
+            hooked(9, "away", ROOT, HERE, call="o1"),
+            hooked(9, "away", ROOT, target="C:/other/local/wt/8/harness/agents/doc-keeper.md", call="o2"),
+            # The hook keeps a target relative to its own checkout, wherever the session began, and a path on
+            # Windows names its file in any case.
+            hooked(9, "begun", HERE, HERE, target="local/wt/7/harness/agents/design-reviewer.md", call="b1"),
+            hooked(9, "upper", ROOT, HERE, target=f"{HERE}/HARNESS/Agents/Design-Reviewer.md", call="u1"),
+            # A target the hook cut short may not be the brief it seems to be.
+            hooked(9, "cut", ROOT, HERE, target="local/wt/7/harness/agents/design-reviewer.md", target_cut=True),
         )
         said = self.report()
-        self.assertRegex(said, r"(?m)^build +design-reviewer +claude +claude-model +1 +2 +0$")
-        self.assertRegex(said, r"(?m)^build +reader +claude +claude-model +1 +1 +1$")
-        self.assertRegex(said, r"(?m)^build +request-reader +claude +claude-model +2 +4 +0$")
+        self.assertRegex(said, r"(?m)^build +design-reviewer +claude +claude-model +4 +7 +1$")
+        self.assertRegex(said, r"(?m)^build +reader +claude +claude-model +3 +4 +1$")
+        self.assertRegex(said, r"(?m)^build +request-reader +claude +claude-model +4 +7 +0$")
+        self.assertNotRegex(said, r"(?m)^docs ")
         self.assertRegex(said, r"(?m)^build +lead +claude +claude-model +1 +2 +0$")
         self.assertNotIn("doc-keeper", said)
 

@@ -674,13 +674,17 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   counted and not added, as "Which issue a record belongs to" sets out.
 - Stage: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
   subagent's role is read from its records in this order: a write outside docs/ that did not fail makes it a `lead`;
-  else the first brief it read, a file directly under `harness/agents/` that its reads reach in the order their calls
-  ended, names its role by that file's name (a read that failed, or a read's start record, names none); else writes
-  under docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at stage `docs`; else a `reader`. A role
-  named by a brief other than `doc-keeper` is at stage `build` or `repairs` by its time, as a `reader`'s is. A lead's
-  write under docs/ is at stage `docs`. The rest, a session's own records and verify runs, is `build` before the
-  issue's first review began and `repairs` from then on; a tool call's start and end are one call, at its start's
-  stage. A run's role is its brief, else its kind; a review run with no brief is the `bug-reviewer`.
+  else the first brief it read, a file directly under `harness/agents/` of a worktree of this repository, as the hook
+  found it (the record's `target_worktree`), that its reads reach in the order their calls ended, by the hook's own
+  time, whole or fractional, names its role by that file's name (a read that failed, a read's start record,
+  or a read whose `target_cut` is set names none, since a cut name may not be the brief's whole name);
+  else writes under docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at stage `docs`; else a `reader`.
+  A role named by a brief other than `doc-keeper` is at stage `build` or `repairs` by its time, as a `reader`'s is. Only
+  a lead's write under docs/, and a `doc-keeper`'s calls, are at stage `docs`; a write under docs/ by a native subagent
+  whose role a brief named, failed or not, stays at `build` or `repairs` by its time. The rest, a session's own records
+  and verify runs, is `build` before the issue's first review began and `repairs` from then on; a tool call's start and
+  end are one call, at its start's stage. A run's role is its brief, else its kind; a review run with no brief is the
+  `bug-reviewer`.
 - A model run is counted once, whatever number of records carry its id. Per row of stage, role, vendor and model:
   attempts; failed, meaning a status other than `ok`; retries, meaning a run with the kind, vendor, model, tags and
   prompt of a run of the issue that had ended before it began, failed or not, and each attempt after a review
