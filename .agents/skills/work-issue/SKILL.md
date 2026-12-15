@@ -16,10 +16,10 @@ Tyler's message, quoted. It is the lead, for steps 1 to 8; an issue whose newest
 goes back to it. It sends back each question for Tyler, then its report, ending with its faults.
 The main agent asks him unchanged, sends on his answer, and does step 9 from the issue's worktree. While Tyler is away, `tools/idleq.py`'s idle period runs instead.
 
-Between design and build, or build and review, a lead may hand over, writing `local/handover.md`: the issue,
-the settled design, each question with Tyler's answer quoted, what is built and open, step 4's list, each
-dismissal and reason, and its faults, then returns the file's absolute path. The main agent starts a fresh
-lead likewise, adding: go on from that file at step 4's edits or step 6.
+Between design and build, or build and review, a lead may hand over, filling `local/handover.md` from this
+skill's `handover.md` (the issue, settled design, Tyler's answers quoted, what is built and open), passing
+`python tools/check --handover FILE` and returning its absolute path. The main agent starts a fresh lead
+likewise once that passes in the worktree, adding: go on from that file at step 4's edits or step 6.
 
 ## 1. Start clean
 

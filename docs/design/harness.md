@@ -56,6 +56,7 @@ harness/                   # neutral sources the per-CLI files are generated fro
   hooks.toml               # which check runs on which event
 
 .agents/skills/<name>/SKILL.md   # skills: the source; Codex and Antigravity read it here
+.agents/skills/<name>/<file>     # a skill may hold files beside its SKILL.md: each has a copy under .claude/skills/
 .claude/   .codex/   .agents/    # generated: agents, skill copies, hook wiring, settings
 
 tools/                     # Python, standard library only; AGENTS.md says when to run each
@@ -416,8 +417,10 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 
 ## Skills and agents
 
-- **Skills** are plain `SKILL.md` procedures, written once under `.agents/skills/`. `generate.py` copies each
-  to `.claude/skills/`; a check fails if a copy differs.
+- **Skills** are plain `SKILL.md` procedures, written once under `.agents/skills/`. A skill folder may hold a
+  file beside its `SKILL.md`, as `work-issue` holds `handover.md`, the template of a lead's hand-over. Each file
+  under `.agents/skills/` has a byte-for-byte copy under `.claude/skills/`; the `skill-copy` check fails when a
+  copy differs or is left behind.
 - **Briefs** are written once in `harness/agents/`. Each declares a class — read-only, builder or
   writer — a tier, and an allow list of tool calls. `generate.py` writes the Claude, Codex and Antigravity
   forms; a check fails if a generated file was edited or is stale.
@@ -920,23 +923,29 @@ in-person checks sit once they resume is not decided.
 - Codex and Antigravity have no such start yet. There the session Tyler talks to is the lead, and does all nine
   steps of the skill itself, as before. A clean start for them needs a headless lead, which is not built: it waits on
   the builder class of issue #45, and an idle period skips that route.
-- **A lead's hand-over** (the lead's design after a design review, not a ruling; issue #168). Between design and build,
-  or between build and review, a lead may hand over to a fresh lead. It writes `local/handover.md` under its own
-  worktree (`local/wt/NN/local/handover.md` from the main checkout), which the `/local/` row of `.gitignore` keeps out
-  of every commit. The file holds the issue, the settled design, each question with Tyler's answer quoted, what is
-  built, what is open, step 4's list, each dismissal with its reason, and its faults. A second hand-over rewrites it
-  whole, carrying forward everything the first held. "Design and build" means before step 4's first edit, once the
-  sort, any readers and the design review, and Tyler's answers to them, are settled. "Build and review" means once
-  step 5's `verify` passes, before step 6. The lead returns the file's absolute path, and the main agent starts a
-  fresh lead as above, adding "go on from that file at step 4's edits or step 6": the boundary it was written at
-  names the step. Whether to hand over is the lead's choice; no token count triggers it. The fresh lead runs no step
-  before that one, steps 1 to 3 included, because doctor, run again after `origin/main` has moved, would stop it on a
-  line only Tyler can clear, which a single lead never meets before step 9. After a hand-over, a message
-  of Tyler's for the issue goes to the issue's newest lead, and the issue goes back to that lead. In an idle period
-  the issue stays the period's active issue across a hand-over: there is no second `--next`, `--watch` keeps running,
-  and `--done` is recorded once, when the last lead returns. The main agent starts the fresh lead only once
-  `python tools/idleq.py --period` shows the time and runs a build needs left, 15 minutes and 5 runs, since each
-  native subagent start counts as a run. Step 4's correction bullet points to "A correction" below.
+- **A lead's hand-over** (the lead's design after a design review, not a ruling; issue #168). Between design and
+  build, or between build and review, a lead may hand over to a fresh lead. It writes `local/handover.md` under its
+  own worktree (`local/wt/NN/local/handover.md` from the main checkout), which the `/local/` row of `.gitignore` keeps
+  out of every commit. Its slots are the `## ` headings of the template `.agents/skills/work-issue/handover.md`, which
+  holds what each slot takes; this design does not list them again. The lead fills the file from the template and runs
+  `python tools/check --handover FILE`, which holds the file to the template: a slot missing, headed twice or empty is
+  a hit, and `none` fills a slot with nothing to say. A worktree cut before that check landed has no `--handover`
+  (exit 2); there the main checkout's `tools/check` is run, and its template is `origin/main`'s. A second hand-over
+  rewrites the file whole, carrying forward everything the first held. "Design and build" means before step 4's first
+  edit, once the sort, any readers and the design review, and Tyler's answers to them, are settled. "Build and review"
+  means once step 5's `verify` passes, before step 6. The lead returns the file's absolute path once the check passes;
+  the main agent runs the check again from the issue's worktree, and on a hit or a checker failure sends the output
+  back to that lead and starts no fresh lead. If the lead can no longer be reached, the hits go to Tyler as choices.
+  The check runs at no commit, no push and in no `verify`, since `local/` is ignored; `verify` holds only the
+  template. Then the main agent starts a fresh lead as above, adding "go on from that file at step 4's edits or step
+  6": the boundary it was written at names the step. Whether to hand over is the lead's choice; no token count
+  triggers it. The fresh lead runs no step before that one, steps 1 to 3 included, because doctor, run again after
+  `origin/main` has moved, would stop it on a line only Tyler can clear, which a single lead never meets before step
+  9. After a hand-over, a message of Tyler's for the issue goes to the issue's newest lead, and the issue goes back to
+  that lead. In an idle period the issue stays the period's active issue across a hand-over: there is no second
+  `--next`, `--watch` keeps running, and `--done` is recorded once, when the last lead returns. The main agent starts
+  the fresh lead only once `python tools/idleq.py --period` shows the time and runs a build needs left, 15 minutes and
+  5 runs, since each native subagent start counts as a run. Step 4's correction bullet points to "A correction" below.
 
 **One worktree per issue** (Tyler, 2026-12-13)
 
@@ -1764,9 +1773,11 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
-- The lead's hand-over (issue #168, under "How a named issue starts"). No issue has yet been run with one. Not tried:
-  a run with a hand-over whose leads' tokens and minutes are posted beside a comparable issue's, which is box 3 of
-  #168; it waits for a session Tyler attends, as his ruling of 2026-12-14 on model trials requires.
+- The lead's hand-over (issue #168, under "How a named issue starts"). Box 3's trial ran on 2026-12-15, on issue
+  #108, with one hand-over at the boundary between design and build, in a session Tyler attended; its figures are
+  posted on #168. The fresh lead went on from the file alone, and each of Tyler's eight answers to the first lead
+  was found in it. Its peak context, 266,118 tokens, was no lower than a one-lead build's. Not tried: the template
+  and the check in a live hand-over, and no lead has yet filled the template.
 - The evidence record (issue #130). No live run of the `pr-writer` with the lead's lines has been made. The push
   leg was tried with the model stood in for, in `tools/tests/test_land.py` and in a scratch clone. Whether the
   reuse saves anything is measured under issue #135; what is kept out of a reused line is issue #133.
