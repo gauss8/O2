@@ -1048,12 +1048,14 @@ the gate was not tried.
   vendor that wrote the change (Tyler, 2026-12-09): what the rulebook's reader needs is a context that
   never held the author's view, and a vendor then has one brief in a review. It is owed when the diff
   touches `crates/`, and its diff file holds that part of the change alone. Its findings are in the
-  bug review's block and take the same course: fixed or dismissed, one reading back, and no stamp while
+  bug review's block and take the same course: fixed or dismissed, read back by a second reading where the rule
+  under "After fixes" calls for one, and no stamp while
   it has not reported. A claim in a comment that it cannot confirm from the code is a finding whose
   claim opens `Not confirmed:`. A review that began before the change touched `crates/` has no
   `house-reviewer`, and writes no stamp: a restart reads the change with one. A report that lists the
-  rulebook as unread is not a review. After a fix it reads again only when something under `crates/`
-  changed, and a finding of its own is marked fixed only then. If the change stops touching `crates/`
+  rulebook as unread is not a review. After a fix it reads again only when the fixes under `crates/` call for
+  it, by the rule under "After fixes" applied to that part of the change alone; otherwise its fixes are named on
+  the stamp as not read back. If the change stops touching `crates/`
   before it has read, it is no longer asked. And a stamp from a review with no `house-reviewer`, read or
   waived, does not stand for a change that touches `crates/`, whatever tree it names:
   `review.standing()` says so to the push check as well.
@@ -1309,10 +1311,18 @@ the gate was not tried.
   takes no lock, and is found again as it was left; the lead deletes it. The lead reproduces a finding there. An
   edit to the worktree itself moves the tree and voids the run. The `Preview` class of
   `tools/tests/test_review.py` shows each of these with stand-in reviewers.
-- **After fixes.** A reviewer with a finding marked fixed reads the diff since the tree it reviewed, once; one
-  whose findings were all dismissed does not read again (Tyler, 2026-12-14). What is still open after that
-  reading goes to Tyler: there is no third. A fix made after a reviewer's second reading is named when the stamp
-  is written, since nobody read it back.
+- **After fixes.** A reviewer with a finding marked fixed reads the fixes since the tree it last read, once more,
+  but only when they call for it (Tyler, 2026-12-14, issue #163); one whose findings were all dismissed does not
+  read again. The call is `calls_for()` in `tools/review.py`, which holds this rule and is stated in step 4 of its
+  docstring. The fixes call for a second reading when any of these holds: (1) they change more than 20 lines,
+  added and removed counted; (2) they change a line more than 5 lines from every line named by a finding marked
+  fixed, whichever reviewer raised it, where a finding that names a range, `path:10-20`, names each line of it;
+  a file no such finding names counts as far, and so does a binary file and a file whose mode changed; (3) one
+  of the reviewer's own findings marked fixed has no changed line within 5 lines of it, which is a fix made
+  elsewhere or not at all. Otherwise it does not read again: its report says so and why, and the stamp names its
+  fixes under "fixed, and not read back by the reviewer that raised it". There is never a third reading
+  (`READINGS = 2`). What is still open after a reading goes to Tyler. A fix that no reading has read back is named
+  when the stamp is written.
 - **A prose change.** When every path the change touches outside `docs/` is a `.md` file outside `crates/` and
   `tools/` (a skill, a brief, an instruction file), one reviewer reads it, once (Tyler, 2026-12-14): the first of
   `FAST` in `tools/review.py`, ChatGPT then Claude then Gemini, that did not write it. Its fixes are not read back,
@@ -1614,6 +1624,8 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
+- A review in which a reviewer's fixes called for no second reading: built, and not tried in a live review. In the one
+  live review run with this code (issue #163's own), the fixes changed 140 lines, so both reviewers read a second time.
 - `verify` itself on a Python older than 3.12, where the `tooltest` step refuses to run. None on this PC can run it:
   3.10 lacks `tomllib`, which `tools/pins.py` imports, and 3.11 is not installed. The refusal was tried only by the
   test in `tools/tests/test_verify.py` that raises the floor above the running Python, with a stand-in for
@@ -1829,8 +1841,8 @@ From the stack study, and accepted by Tyler:
   as the brief has it, a claim of no finding, and a run that never finished. A report that counts earns the stamp.
   A house reviewer whose `Unread:` line names the rulebook earns no stamp. A report on a tree that moved while it
   was read is kept as no reading, for either reviewer; a tree `verify` has not passed runs no reviewer. A finding
-  holds the stamp until it is dismissed with a reason of three words or more, or marked fixed on a changed tree
-  and read back; a malformed second reading earns no stamp. A stamp record that is not JSON, not an object, lacks
+  holds the stamp until it is dismissed with a reason of three words or more, or marked fixed on a changed tree;
+  a fix that no reading reads back is named on the stamp. A malformed second reading earns no stamp. A stamp record that is not JSON, not an object, lacks
   its key, time, review or base, or names no reviewer and no waiver reads as no stamp; a bug reviewer's for a change
   that is not prose reads as no stamp, one for another tree as stale, and one for this tree from another base as
   stale too. A prose change is stamped by one reviewer and never by none.
