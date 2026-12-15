@@ -182,6 +182,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -193,7 +194,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -314,6 +315,27 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+def by_object[T](read: Callable[..., T]) -> Callable[..., T]:
+    """`read`, with what it gives for full object ids kept for the process, per repository.
+
+    What an object id names never changes, so neither does what is read from it alone; a ref such as HEAD,
+    or a short id, is read every time. Each git call costs a process, and a review asks the same many times.
+    """
+    answers: dict[tuple, T] = {}
+
+    @functools.wraps(read)
+    def reader(*ids: str) -> T:
+        if not all(verify.OBJECT_ID.fullmatch(given) for given in ids):
+            return read(*ids)
+        asked = (ROOT, *ids)
+        if asked not in answers:
+            answers[asked] = read(*ids)
+        return answers[asked]
+
+    return reader
+
+
+@by_object
 def key_of(tree: str) -> str:
     """The tree that `tree` names with docs/ left out: what a review covers, and what its stamp is for."""
     rows = [row for row in git("ls-tree", "-z", tree).split("\0") if row]
@@ -324,7 +346,7 @@ def key_of(tree: str) -> str:
 
 def kept(name: str) -> Path:
     """A file of this script's in this worktree's git directory, beside verify's record."""
-    return (ROOT / git("rev-parse", "--git-path", name).strip()).resolve()
+    return verify.git_path(name, ROOT)
 
 
 def load(name: str = STATE) -> dict | None:
@@ -452,11 +474,13 @@ def role(reviewer: dict) -> str:
     return reviewer.get("brief", BUG)
 
 
+@by_object
 def housed(start: str, key: str) -> bool:
     """Whether anything under crates/ differs between two trees, so the change owes a house review."""
     return bool(git("diff", "--no-ext-diff", "--name-only", start, key, "--", f"{HOUSED}/").strip())
 
 
+@by_object
 def prose(start: str, key: str) -> bool:
     """Whether every path that differs between two trees is a `.md` file outside crates/ and tools/.
 
@@ -486,8 +510,13 @@ def issue_text(number: int | None) -> tuple[str, str]:
 
 
 def paths_of(tree: str) -> list[str]:
-    """Every path of a tree."""
-    return [path for path in git("ls-tree", "-r", "-z", "--name-only", tree).split("\0") if path]
+    """Every path of a tree, in a list of the caller's own."""
+    return list(_paths_of(tree))
+
+
+@by_object
+def _paths_of(tree: str) -> tuple[str, ...]:
+    return tuple(path for path in git("ls-tree", "-r", "-z", "--name-only", tree).split("\0") if path)
 
 
 def file_list(key: str) -> tuple[str, int]:
@@ -563,14 +592,14 @@ def names_list(start: str, key: str, sources: dict[str, dict | None] | None = No
     return "\n".join(listed) + "\n", len(rows)
 
 
-def aids_for(review: str, vendor: str, start: str, key: str, folder: Path) -> str:
-    """The lines of a bug-reviewer's prompt that name its reads, its two lists and the names folder.
+def aids_for(review: str, start: str, key: str, folder: Path) -> str:
+    """The lines of a bug-reviewer's prompt that name its two lists and the names folder.
 
     This writes the lists beside the diff, and the folder where names.write_folder() keeps one. Each is
     named by the trees it is made from and not by the reviewer: two reviewers of one diff are given the
-    same files.
+    same files, and read() makes them once for both.
     """
-    text = f"Your reads: {dispatch.READS[vendor]}\n"
+    text = ""
     sources = names.of_tree(key)
     rows = names_list(start, key, sources)
     made = (
@@ -818,6 +847,8 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     prompts: dict[str, str] = {}
     words: dict[str, str] = {}
+    # The lists of each diff a bug-reviewer is given, by the trees it runs between.
+    lists: dict[tuple[str, str], str] = {}
     for vendor, start in due.items():
         # One file per reviewer: each ends on its own word, and neither reviewer can give the other's.
         diff = folder / f"{state['id']}-{vendor}-{start[:8]}-{key[:8]}.diff"
@@ -835,7 +866,9 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         earlier = None
         if state["reviewers"][vendor]["readings"]:
             earlier = [found for found in unread_back(state) if found["vendor"] == vendor]
-        aids = "" if within else aids_for(state["id"], vendor, start, key, folder)
+        if not within and (start, key) not in lists:
+            lists[(start, key)] = aids_for(state["id"], start, key, folder)
+        aids = "" if within else f"Your reads: {dispatch.READS[vendor]}\n{lists[(start, key)]}"
         prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part, aids)
 
     # Each attempt of every reviewer, in the order it ended. Each is held: its record, answer and all, reaches the

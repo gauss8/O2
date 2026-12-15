@@ -13,7 +13,7 @@ run `python tools/notify.py question NN "what is asked"`.
 The session Tyler names an issue to, the main agent, builds none of it. It starts a native subagent:
 `general-purpose`, no fork, neither `model` nor `effort`, prompted with the issue, this skill and
 Tyler's message, quoted. It is the lead, for steps 1 to 8; an issue whose lead still answers goes
-back to it. It sends back each question for Tyler, then its report, ending with each fault it met.
+back to it. It sends back each question for Tyler, then its report, ending with its faults.
 The main agent asks him unchanged, sends on his answer, and does step 9 from the issue's worktree. While Tyler is away, `tools/idleq.py`'s idle period runs instead.
 
 ## 1. Start clean
@@ -40,8 +40,7 @@ Done when `git status -sb` shows that branch.
 
 ## 4. Build
 
-- Before the first edit, sort the issue by "Before the build" in `docs/design/harness.md`; routine work runs
-  nothing more.
+- Before the first edit, sort the issue by "Before the build" in `docs/design/harness.md`.
 - An `engine` issue is a builder worker's; no brief for one exists: ask Tyler.
 - A new gate is tripped once, in a scratch clone.
 - An `AGENTS.md` line waits on Tyler, with its cost against the budget.
@@ -55,7 +54,8 @@ Done when each box that a file can show is met.
 
 ## 5. Verify
 
-Run `python tools/verify.py`; fix what fails.
+Build checking only what it touches; `python tools/verify.py` runs whole before step 6 and after each later
+edit, `docs/` too. Fix what fails.
 
 Done when it passes.
 
@@ -64,8 +64,7 @@ Done when it passes.
 Run `python tools/review.py`, reading previews, and again after each thing it asks for. What a second reading
 leaves open goes to Tyler, as does `--without`.
 
-Done when `python tools/review.py --status` says the stamp stands, or no review is owed; a later edit outside
-`docs/` goes back to step 5.
+Done when `python tools/review.py --status` says the stamp stands, or no review is owed.
 
 ## 7. Ask, then hand over the docs
 
