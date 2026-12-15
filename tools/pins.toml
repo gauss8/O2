@@ -7,19 +7,19 @@
 #
 # `cargo install` builds in the temporary folder and moves the program out with that folder's ACL, which refuses
 # it to a Codex worker's sandbox (dispatch._unread() refuses the folder). `icacls ... /reset` gives the program
-# its own folder's ACL, which a worker may run. The rows of ripgrep, sccache and cargo-shear end with that step.
+# its own folder's ACL, which a worker may run. Every row that `cargo install`s ends with that step.
 #
 # The Rust version is not here: rust-toolchain.toml owns it, and cargo installs it on first use.
 
 [cargo-nextest]
 command = ["cargo", "nextest", "--version"]
 version = "0.9.152"
-install = "cargo install --locked cargo-nextest@0.9.152"
+install = 'cargo install --locked cargo-nextest@0.9.152, then, in PowerShell, icacls $env:USERPROFILE\.cargo\bin\cargo-nextest.exe /reset'
 
 [cargo-deny]
 command = ["cargo", "deny", "--version"]
 version = "0.22.3"
-install = "cargo install --locked cargo-deny@0.22.3"
+install = 'cargo install --locked cargo-deny@0.22.3, then, in PowerShell, icacls $env:USERPROFILE\.cargo\bin\cargo-deny.exe /reset'
 
 [cargo-shear]
 command = ["cargo", "shear", "--version"]
