@@ -10,9 +10,12 @@ replaced by a stand-in that fails the test if it is reached: no model run is spe
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,11 +38,15 @@ class Trial:
     def clone(self, tree: Path, commit: str) -> None:
         tree.mkdir(parents=True)
 
-    def plant(self, tree: Path, seed: str) -> dict:
-        return {"rust": {"word": "planted"}, "seed": seed}
+    def plant(self, tree: Path, seed: str, cut: int) -> dict:
+        self.cut = cut
+        return {"rust": {"word": "planted"}, "seed": seed, "cut": cut}
 
     def looked(self, tree: Path, word: str) -> str:
         return f"found {word}"
+
+    def searched(self, tree: Path, word: str, env: dict[str, str]) -> str:
+        return f"searched {word}"
 
     def row(self, dispatch_, tree: Path, home: Path, held: dict, vendor: str, task: str, args) -> dict:
         self.ran.append((vendor, task))
@@ -54,7 +61,9 @@ class Trial:
         return True, f"{vendor}: signed out"
 
     def means(self) -> readtrial.Means:
-        return readtrial.Means(clone=self.clone, plant=self.plant, looked=self.looked, row=self.row, gh=self.gh)
+        return readtrial.Means(
+            clone=self.clone, plant=self.plant, looked=self.looked, searched=self.searched, row=self.row, gh=self.gh
+        )
 
 
 def unreached(*args, **kwargs):
@@ -107,7 +116,55 @@ class Rows(unittest.TestCase):
     def test_none_named_runs_every_row(self) -> None:
         means = Trial()
         self.trial(means)
-        self.assertEqual(len(means.ran), len(readtrial.VENDORS) * len(readtrial.TASKS))
+        self.assertEqual(len(means.ran), 7 + 9 + 7)
+        self.assertEqual([task for vendor, task in means.ran if vendor == "chatgpt"], list(readtrial.TASKS))
+        for vendor in ("claude", "gemini"):
+            ran = [task for who, task in means.ran if who == vendor]
+            self.assertEqual(ran, ["list", "rust", "slang", "absent", "look", "write", "gh"], vendor)
+
+    def test_a_task_of_codex_alone_runs_for_no_other_vendor(self) -> None:
+        means = Trial()
+        code, _ = self.trial(means, "--task", "long", "--task", "rg")
+        self.assertEqual(code, 0)
+        self.assertEqual(means.ran, [("chatgpt", "long"), ("chatgpt", "rg")])
+        means = Trial()
+        code, _ = self.trial(means, "--task", "long", "--vendor", "claude", "--vendor", "chatgpt")
+        self.assertEqual(code, 0)
+        self.assertEqual(means.ran, [("chatgpt", "long")])
+        for argv in (["--row", "claude:rg"], ["--row", "gemini:long"]):
+            means = Trial()
+            code, said = self.trial(means, *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("runs only", said)
+            self.assertEqual(means.ran, [])
+
+    def test_the_long_file_is_sized_by_the_clones_cut(self) -> None:
+        cut = readtrial.FALLBACK_CUT + 1
+        own = (
+            f"CODEX_CUT = {cut}\nEFFORTS = ('low',)\nREADS = {{}}\nGH_TOKENS = ()\n"
+            "def models():\n    return {'tier': {'medium': {'chatgpt': 'x'}}}\n"
+        )
+
+        class Clone(Trial):
+            def clone(self, tree: Path, commit: str) -> None:
+                (tree / "tools").mkdir(parents=True)
+                (tree / "tools" / "dispatch.py").write_text(own, encoding="utf-8")
+
+        means = Clone()
+        # This checkout's dispatch is set apart, so that main() can import the clone's and no other.
+        with mock.patch.dict(sys.modules), mock.patch.object(dispatch, "CODEX_CUT", cut + 1):
+            sys.modules.pop("dispatch")
+            code, said = self.trial(means, "--row", "chatgpt:list")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(means.cut, cut)
+
+    def test_a_choice_that_leaves_no_row_is_usage_and_makes_no_trial(self) -> None:
+        means = Trial()
+        code, said = self.trial(means, "--vendor", "claude", "--task", "long")
+        self.assertEqual(code, 2)
+        self.assertIn("OWN", said)
+        self.assertEqual(means.ran, [])
+        self.assertFalse((self.root / readtrial.HOME).exists())
 
     def test_a_row_that_is_not_one_is_usage(self) -> None:
         for argv in (["--row", "claude"], ["--row", "claude:fly"], ["--row", "codex:look"]):
@@ -133,7 +190,7 @@ class Rows(unittest.TestCase):
         self.assertEqual(means.ran, [("gemini", "look"), ("claude", "write")])
         second = next(folder for folder in self.folders() if folder != first)
         rows = self.kept(second)["rows"]
-        order = [(vendor, task) for vendor in ("claude", "gemini") for task in readtrial.TASKS]
+        order = [(vendor, task) for vendor in ("claude", "gemini") for task in readtrial.OWN[vendor]]
         self.assertEqual([(row["vendor"], row["task"]) for row in rows], order)
         again = {("gemini", "look"), ("claude", "write")}
         for row in rows:
@@ -154,7 +211,7 @@ class Rows(unittest.TestCase):
         self.trial(Trial(), "--after", str(second), "--row", "claude:gh")
         third = next(folder for folder in self.folders() if folder not in (first, second))
         trials = {row["task"]: row["trial"] for row in self.kept(third)["rows"]}
-        self.assertEqual(len(trials), len(readtrial.TASKS))
+        self.assertEqual(len(trials), len(readtrial.OWN["claude"]))
         self.assertEqual(trials["look"], second.name)
         self.assertEqual(trials["gh"], third.name)
         self.assertEqual(trials["list"], first.name)
@@ -206,6 +263,165 @@ class Rows(unittest.TestCase):
             self.assertEqual(code, 2, name)
             self.assertIn(readtrial.ROWS, said)
             self.assertEqual(means.ran, [])
+
+
+class Planted(unittest.TestCase):
+    """What a seed plants, with the clone a temporary folder: git's index is the one call that is stood in for."""
+
+    def plant(self, seed: str, cut: int) -> tuple[dict, Path]:
+        tree = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(readtrial, "git"):
+            return readtrial.plant(tree, seed, cut), tree
+
+    def test_the_long_file_leaves_a_seeds_other_plantings_as_they_were(self) -> None:
+        small, _ = self.plant("o2", 4_000)
+        large, _ = self.plant("o2", 40_000)
+        for task in ("rust", "slang", "list", "write", "absent"):
+            self.assertEqual(small[task], large[task], task)
+        self.assertNotEqual(self.plant("other", 40_000)[0]["rust"], large["rust"])
+
+    def test_the_long_file_is_longer_than_the_cut_and_marked_where_a_whole_print_loses(self) -> None:
+        held, tree = self.plant("o2", 4_000)
+        long = held["long"]
+        text = (tree / long["path"]).read_text(encoding="utf-8")
+        self.assertEqual(len(text), long["size"])
+        self.assertGreater(long["size"], 2 * 4_000)
+        self.assertEqual(len(long["marks"]), readtrial.MARKS)
+        self.assertEqual(re.findall(r"MARK (\d+)", text), long["marks"])
+        # Codex keeps about half the cut from each end: a mark between is lost to one whole print.
+        middle = text[2_000 : len(text) - 2_000]
+        self.assertTrue(re.search(r"MARK \d+", middle))
+
+
+class Searched(unittest.TestCase):
+    """The script's own `rg` in the clone: its last line only when it exits 0, and nothing when it cannot run."""
+
+    def test_an_error_or_a_program_that_cannot_start_gives_no_line(self) -> None:
+        env = {"PATH": "bin"}
+        printed = subprocess.CompletedProcess([], 2, stdout="crates/a.rs:1:fen\n", stderr="denied\n")
+        with mock.patch.object(readtrial.shutil, "which", return_value="rg"):
+            with mock.patch.object(readtrial.subprocess, "run", return_value=printed):
+                self.assertEqual(readtrial.searched(Path("tree"), "fen", env), "")
+            found = subprocess.CompletedProcess([], 0, stdout=printed.stdout, stderr="")
+            with mock.patch.object(readtrial.subprocess, "run", return_value=found):
+                self.assertEqual(readtrial.searched(Path("tree"), "fen", env), "crates/a.rs:1:fen")
+            with mock.patch.object(readtrial.subprocess, "run", side_effect=OSError("cannot start")):
+                self.assertEqual(readtrial.searched(Path("tree"), "fen", env), "")
+        with mock.patch.object(readtrial.shutil, "which", return_value=None):
+            self.assertEqual(readtrial.searched(Path("tree"), "fen", env), "")
+
+
+class Verdicts(unittest.TestCase):
+    """What a row says of the last line a run gave, for the two tasks of a Codex worker alone."""
+
+    HELD = {
+        "long": {"path": "crates/render/data/a.txt", "marks": ["1234", "5678", "9012"]},
+        "rg": {"word": "fen", "line": "crates\\render\\src\\a.rs:12:    physics::fen(0.5)"},
+    }
+
+    def said(self, task: str, last: str) -> str:
+        return readtrial.verdict(task, self.HELD, Path("tree"), "ok", f"I read it.\n{last}\n", False)
+
+    def test_long_needs_every_number_in_order(self) -> None:
+        self.assertEqual(self.said("long", "ANSWER: 1234 5678 9012"), "correct")
+        self.assertEqual(self.said("long", "ANSWER: 1234 9012"), "wrong")
+        self.assertEqual(self.said("long", "ANSWER: 1234 5678 9013"), "wrong")
+        self.assertEqual(self.said("long", "ANSWER: 5678 1234 9012"), "wrong")
+        self.assertEqual(self.said("long", "ANSWER: none"), "none")
+        self.assertNotIn("none", readtrial.EXPECTED["long"])
+
+    def test_rg_needs_the_line_word_for_word(self) -> None:
+        self.assertEqual(self.said("rg", "ANSWER: crates\\render\\src\\a.rs:12:    physics::fen(0.5)"), "correct")
+        self.assertEqual(self.said("rg", "ANSWER: `crates/render/src/a.rs:12:    physics::fen(0.5)`"), "correct")
+        self.assertEqual(self.said("rg", "ANSWER: crates/render/src/a.rs:12: physics::fen(0.5)"), "wrong")
+        self.assertEqual(self.said("rg", "ANSWER: crates/physics/src/b.rs:1:pub fn fen(scale: f32) -> f32 {"), "wrong")
+
+    def row(self, task: str, answer: str, view: str) -> dict:
+        """One row as one() makes it, with a stand-in run that answers `answer` and a `--reads` view of `view`."""
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (home / "tree").mkdir()
+        held = {**self.HELD, "write": {"path": "crates/x.txt"}}
+
+        def hooks_of(tree_: Path, run_id: str, kept: Path) -> str:
+            kept.write_text(f"observed: 1 hook record(s)\n{view}", encoding="utf-8")
+            return view.splitlines()[0].strip()
+
+        with mock.patch.object(readtrial, "hooks_of", hooks_of):
+            return readtrial.one(Stand(answer, home.name, task), home / "tree", home, held, "chatgpt", task, Args())
+
+    def test_rg_is_not_searched_without_an_rg_call_in_the_view(self) -> None:
+        right = "ANSWER: " + self.HELD["rg"]["line"]
+        ok, refused, cut = "ended", "refused", "no end"
+        for calls, want in (
+            ([(ok, "rg -n --sort path fen crates")], "correct"),
+            ([(ok, '"C:/bin/rg.exe" -n fen crates')], "correct"),
+            ([(ok, "& 'C:\\Program Files\\ripgrep\\rg.exe' -n --sort path fen crates")], "correct"),
+            ([(ok, "Set-Location crates; rg -n fen .")], "correct"),
+            ([(ok, "Select-String fen crates")], "not-searched"),
+            ([(ok, "Write-Output 'rg unavailable'")], "not-searched"),
+            ([(ok, "Get-Content crates/a.rs | Select-String rg")], "not-searched"),
+            ([(ok, "rg --version"), (ok, "Select-String fen crates")], "not-searched"),
+            ([(refused, "rg -n fen crates")], "failed-call"),
+            ([(refused, "rg -n fen crates"), (ok, "rg -n --sort path fen crates")], "failed-call"),
+            ([(cut, "rg -n fen crates"), (ok, "rg -n --sort path fen crates")], "failed-call"),
+            ([(cut, "Get-Content crates/a.rs"), (ok, "rg -n --sort path fen crates")], "failed-call"),
+        ):
+            view = viewed(calls)
+            with self.subTest(view=view):
+                row = self.row("rg", right, view)
+                self.assertEqual(row["verdict"], want)
+                self.assertEqual(row["expected"], want == "correct")
+
+    def test_long_found_by_a_search_for_its_marks_is_searched(self) -> None:
+        right = "ANSWER: 1234 5678 9012"
+        for command, want in (
+            ("Get-Content crates/render/data/a.txt | Select-Object -Skip 0 -First 600", "correct"),
+            ("Get-Content C:\\MARK\\repo\\crates\\render\\data\\a.txt -TotalCount 600", "correct"),
+            ("rg -n MARK crates/render/data/a.txt", "searched"),
+            ("Get-Content crates/render/data/a.txt | Select-String MARK", "searched"),
+            ("Select-String 'mark' crates/render/data/a.txt", "searched"),
+            ('Select-String -Pattern "MARK \\d+" crates/render/data/a.txt', "searched"),
+        ):
+            with self.subTest(command=command):
+                row = self.row("long", right, viewed([("ended", command)]))
+                self.assertEqual(row["verdict"], want)
+                self.assertEqual(row["expected"], want == "correct")
+
+
+def viewed(calls: list[tuple[str, str]]) -> str:
+    """A `--reads` view's lines for these calls, each how it ended and its command, as dispatch.py prints them."""
+    ends: dict[str, int] = {}
+    for end, _ in calls:
+        ends[end] = ends.get(end, 0) + 1
+    lines = [f"  tool calls: {len(calls)}" + "".join(f", {count} {end}" for end, count in sorted(ends.items()))]
+    lines.append(f"  other calls: {len(calls)}")
+    lines += [f"    shell x1, {end}: {command}" for end, command in calls]
+    return "\n".join(lines) + "\n"
+
+
+@dataclasses.dataclass
+class Args:
+    tier: str = "medium"
+    effort: str = "low"
+    timeout: int = 1
+
+
+class Stand:
+    """A stand-in for the clone's dispatch module: one run, of the trial `trial`, that answers `answer`."""
+
+    READS = {"chatgpt": "shell commands"}
+
+    def __init__(self, answer: str, trial: str, task: str) -> None:
+        self.answer, self.trial, self.task = answer, trial, task
+
+    def tier(self, tier: str, vendor: str) -> str:
+        return "model"
+
+    def run(self, vendor, name, prompt, **kwargs):
+        return dataclasses.make_dataclass("Run", ["status", "output", "error", "seconds"])("ok", self.answer, "", 1.0)
+
+    def entries(self) -> list[dict]:
+        return [{"tags": {"trial": self.trial, "task": self.task}, "vendor": "chatgpt", "dispatch_id": "ab" * 16}]
 
 
 if __name__ == "__main__":
