@@ -23,7 +23,7 @@ sonnet = "claude-sonnet-5-5"
 haiku = "claude-haiku-5-5"
 
 [chatgpt] # codex exec -m NAME -c model_reasoning_effort=EFFORT
-astra = "gpt-6.2-astra"
+astra = "gpt-6.3-astra"
 sol = "gpt-6.2-sol"
 
 [gemini] # agy --model NAME-EFFORT
