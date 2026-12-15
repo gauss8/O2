@@ -928,9 +928,10 @@ in-person checks sit once they resume is not decided.
   whole, carrying forward everything the first held. "Design and build" means before step 4's first edit, once the
   sort, any readers and the design review, and Tyler's answers to them, are settled. "Build and review" means once
   step 5's `verify` passes, before step 6. The lead returns the file's absolute path, and the main agent starts a
-  fresh lead as above, adding "go on from that file, skipping step 1". Whether to hand over is the lead's choice; no
-  token count triggers it. The fresh lead skips step 1 because doctor, run again after `origin/main` has moved, would
-  stop it on a line only Tyler can clear, which a single lead never meets before step 9. After a hand-over, a message
+  fresh lead as above, adding "go on from that file at step 4's edits or step 6": the boundary it was written at
+  names the step. Whether to hand over is the lead's choice; no token count triggers it. The fresh lead runs no step
+  before that one, steps 1 to 3 included, because doctor, run again after `origin/main` has moved, would stop it on a
+  line only Tyler can clear, which a single lead never meets before step 9. After a hand-over, a message
   of Tyler's for the issue goes to the issue's newest lead, and the issue goes back to that lead. In an idle period
   the issue stays the period's active issue across a hand-over: there is no second `--next`, `--watch` keeps running,
   and `--done` is recorded once, when the last lead returns. The main agent starts the fresh lead only once

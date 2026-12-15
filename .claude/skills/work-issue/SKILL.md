@@ -5,7 +5,7 @@ description: The lead's steps for one issue. Use when Tyler names an issue to st
 
 # Work one issue
 
-Put each question to Tyler as choices, your recommendation first and "pass for now" among them. Before asking,
+Put each question to Tyler as choices, your recommendation first and "pass for now" among them. First,
 run `python tools/notify.py question NN "QUESTION"`.
 
 ## 0. In Claude Code, start fresh
@@ -17,9 +17,9 @@ goes back to it. It sends back each question for Tyler, then its report, ending 
 The main agent asks him unchanged, sends on his answer, and does step 9 from the issue's worktree. While Tyler is away, `tools/idleq.py`'s idle period runs instead.
 
 Between design and build, or build and review, a lead may hand over, writing `local/handover.md`: the issue,
-the settled design, each question with Tyler's answer quoted, what is built, what is open, step 4's list, each
-dismissal with its reason, and its faults; it returns that file's absolute path. The main agent starts a fresh
-lead as above, adding: go on from that file, skipping step 1.
+the settled design, each question with Tyler's answer quoted, what is built and open, step 4's list, each
+dismissal and reason, and its faults, then returns the file's absolute path. The main agent starts a fresh
+lead likewise, adding: go on from that file at step 4's edits or step 6.
 
 ## 1. Start clean
 
