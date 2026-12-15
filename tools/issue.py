@@ -288,9 +288,12 @@ def asked(*args: str) -> str:
     return done.stdout
 
 
-def not_open(number: int) -> str | None:
-    """Why `number` is not an open issue here, or None if it is one. Asks GitHub."""
-    done = gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}")
+def not_open(number: int, timeout: float | None = None) -> str | None:
+    """Why `number` is not an open issue here, or None if it is one. Asks GitHub.
+
+    With `timeout`, a gh that has not answered in that many seconds is a GhError, as gh() has it.
+    """
+    done = gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}", timeout=timeout)
     if done.returncode != 0:
         if "HTTP 404" in done.stderr:
             return f"there is no issue #{number} here"
