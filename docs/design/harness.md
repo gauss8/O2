@@ -536,7 +536,8 @@ Built: the gates by issue #31, and what a session does between them by issue #32
   whether or not one hit. A run that `verify` started names that run as its parent.
 - **A hit**: the rule, the path and the line, and the id of the run that found it.
 - **A model run through `tools/dispatch.py`**: the vendor, the model, the prompt, the output and how it
-  ended, in the run log, with the run's `dispatch_id`: 32 hex characters, made when the run starts. An
+  ended, in the run log, with the run's `dispatch_id`: 32 hex characters, made when the run starts, and the
+  worktree whose `tools/` started it, in `worktree`. An
   idle-queue run is one of these, of the kind `idleq`.
 - **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
   and the reason for a dismissal, each under the reviewer's vendor, model and brief; each reading's `Fault:` line; and each waiver of a
@@ -663,11 +664,38 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   hooks reported; what a search or a shell command read. In one run's view (`--reads ID`), the not-known part also
   counts each search pattern the hook shortened, on its own line.
 
+**The usage report for one issue**, `python tools/dispatch.py --issue NN`
+
+- It reads the run log, the session log, the gate log and the review log, and `git log origin/main`. It starts no
+  model, reads no vendor transcript, and prints no prompt, answer, path or search pattern: counts, kinds, briefs,
+  vendors and models.
+- Its window runs from the issue's first record to the later of its last record and its landing, the first commit
+  on origin/main whose subject starts `Issue #NN:`. Within the window, each record that no rule ties to one issue is
+  counted and not added, as "Which issue a record belongs to" sets out.
+- Stage: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
+  subagent's role is read from its writes that did not fail: a file outside docs/ makes it a `lead`; files under
+  docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at stage `docs`; none, a `reader`. A lead's
+  write under docs/ is at stage `docs`. The rest, a session's own records and verify runs, is `build` before the
+  issue's first review began and `repairs` from then on; a tool call's start and end are one call, at its start's
+  stage. A run's role is its brief, else its kind; a review run with no brief is the `bug-reviewer`.
+- A model run is counted once, whatever number of records carry its id. Per row of stage, role, vendor and model:
+  attempts; failed, meaning a status other than `ok`; retries, meaning a run with the kind, vendor, model, tags and
+  prompt of a run of the issue that had ended before it began, failed or not, and each attempt after a review
+  reading's first. An attempt that a review's reading names and the run log lacks is counted with its tokens
+  unknown, and failed unless it was the reading's last, since review.py tries again only after a failure.
+- The token total is the one total all three CLIs give, as "The token counts each CLI gives" defines it, and beside
+  it each field kept apart per vendor and model, with the total with cache reads for Claude and Gemini, never added
+  to the first.
+- Work with no token count is shown as counts: native subagents and a session's own records as agents, tool calls
+  and failed calls per row; verify runs and passes per stage. While any of it exists, the issue's token total
+  says `partial`.
+
 **Which issue a record belongs to**
 
 Few records name an issue outright; the rest are joined to one through another record. The usage report for
-one issue is a plan, issue #131, and it reads the logs by the rules below. A record that no rule ties to one
-issue, or that two rules tie to two, is left unassigned, and a count that it would add to is shown as partial.
+one issue, `python tools/dispatch.py --issue NN`, is built (issue #131) and reads the logs by the rules below. A
+record that no rule ties to one issue, or that two rules tie to two, is left unassigned, and a count that it would
+add to is shown as partial.
 
 - **A run of `verify` or of `tools/check`**: its `issue` field. `tools/check/commits.py` reads it from a branch
   named `NN-short-name`; any other branch, and a detached HEAD, gives none. The branch is the one checked out
@@ -678,10 +706,15 @@ issue, or that two rules tie to two, is left unassigned, and a count that it wou
   `pr-text` names its branch in `branch`, read as a gate run's branch is. A run of the kind `review` names its
   review's id. A `council` run, a `readtrial` run and a run of an older kind in the log, as `smoke` or `probe`,
   name no issue.
-- **A model run, by its worker's hook records**: those that carry its `dispatch_id` name in `worktree` the
-  worktree its CLI ran in, the one whose `tools/` started the run, and a worktree under `local/wt/NN` is issue
-  NN's. A run with no `dispatch_id`, as every one logged before ids were, and a run none of whose hooks
-  reported, are joined this way to nothing.
+- **A model run, by its own `worktree` field**: the root of the worktree whose `tools/` started the run, the
+  checkout `tools/dispatch.py` ran from. A worktree under `local/wt/NN` is issue NN's. A run logged before this
+  field was added names none, and is joined by the next rule or to nothing.
+- **A model run, by its worker's hook records**, for the runs that name no `worktree` field: those that carry its
+  `dispatch_id` name in `worktree` the worktree its CLI ran in, the one whose `tools/` started the run, and a
+  worktree under `local/wt/NN` is issue NN's. Since issue #159 (2026-12-14) a dispatched worker runs in a throwaway
+  copy, which is no worktree, so its hook records name none and this rule ties only runs from before that change. A
+  run with no `dispatch_id`, as every one logged before ids were, and a run none of whose hooks reported, are joined
+  this way to nothing.
 - **A review**: each record of the review log names the review's id and its author, and each record written
   from 2026-12-14 also names the review's `issue` and `branch`, taken from the review's state. Records written
   before that name neither, and a lead record made with `--review` for an older review names neither. The issue
@@ -691,8 +724,12 @@ issue, or that two rules tie to two, is left unassigned, and a count that it wou
 - **A record of the session log**: its two worktree fields. A record whose fields name `local/wt/NN`, and no
   other issue's worktree, is issue NN's. The records of one session and one agent id are one agent's, so a
   native subagent whose calls name one issue's worktree and no other's carries its other records with it: its
-  shell commands, which name no path, among them. The main agent's own records, those with no agent id, belong
-  to an issue only by their own fields: in an idle period it works for several issues from one folder.
+  shell commands, which name no path, among them. A native subagent whose calls name two issues' worktrees gives
+  each record its own two fields' issue, and a record that names neither is unassigned. The main agent's own
+  records, those with no agent id, belong to an issue only by their own fields: in an idle period it works for
+  several issues from one folder. A session's own records in the usage report are a lead's when the session
+  began in the issue's worktree or wrote a file there, as a lead in Codex or Antigravity does; otherwise the main
+  agent's, at the stage `coordination`.
 
 **The token counts each CLI gives**
 
@@ -711,6 +748,8 @@ are counted through their model runs.
 | Total | none given | input not read from a cache, plus output, over the whole run | `input_tokens` plus `output_tokens` |
 | How it is known | Anthropic's Messages API reference | Codex 0.177.4's source, `blended_total`, and OpenAI's API reference | the run log, 91 Gemini runs up to 2026-12-14: `total_tokens` is `input_tokens` plus `output_tokens` in all 91, `thinking_tokens` is never more than `output_tokens`, and `cache_read_tokens` passes `input_tokens` in 84 |
 
+- **Partial**: a run that did not report each field of the one total adds nothing to it, and the usage report's row
+  over it says `partial`, or `unknown` when every run in the row is one (`python tools/dispatch.py --issue NN`).
 - **Distinct**: input, output, reasoning, cache reads and cache writes each stay a count of their own wherever
   a CLI gives them apart. A part is never added to the count that holds it: Gemini's `thinking_tokens` to its
   `output_tokens`, or either to its `total_tokens`.
@@ -1634,8 +1673,9 @@ Four checks in `tools/check/commits.py`, each over the commits on the branch tha
 6. **Measurement.** The gate log's tally, the run audit, and the per-`(vendor, task_kind)` scoreboard that
    gates vendor specialisation.
    Parent issue #48, blocked by #45, with no sub-issue yet. Built so far: the review log's tally,
-   `python tools/review.py --tally`, which reads the review log and the run log and no other record. Not built:
-   the run audit, and the scoreboard's task kinds and first-pass verify rate (issue #48).
+   `python tools/review.py --tally`, which reads the review log and the run log and no other record; and the
+   per-issue usage report, `python tools/dispatch.py --issue NN` (issue #131). Not built: the run audit, and the
+   scoreboard's task kinds and first-pass verify rate (issue #48).
 
 The engine's own work — the solver family first — starts after step 4.
 
@@ -2076,3 +2116,10 @@ From the stack study, and accepted by Tyler:
 - Tried for the review's three changes of 2026-12-14: `prose()` on past landings, true for #69's skill and docs change
   and false for #85's and #67's, which change `tools/`; the reviewer `FAST` picks for each author; `neon` as Gemini's
   `large` model. Not tried: a prose review or a second reading skipped for dismissed findings, in a live review.
+- The usage report for one issue (issue #131). Not held against a hand count for one landed issue: that is #109's
+  other sub-issue.
+- A native subagent's role is read from its writes. Not tried: a lead that stopped before any write (it shows as a
+  `reader`), a lead of an issue that changes only docs/ (it shows as the `doc-keeper`), and Codex's `apply_patch` or
+  Antigravity's `edit_file` as a write, whose records' shape no record here has shown.
+- The rule that a session begun in, or writing into, the issue's worktree is a lead's has not met a real record:
+  every lead so far was a Claude Code native subagent.

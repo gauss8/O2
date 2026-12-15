@@ -9,6 +9,9 @@ Usage, from the repo root:
                                         one run in full, ID being the start of its `dispatch_id`: the files
                                         its prompt names, each tool call and how it ended, and the files its
                                         answer names. FILE is a person's list to hold them against
+    python tools/dispatch.py --issue NN what issue NN's work used, from its first record through its landing:
+                                        model runs and their tokens, and the work no hook counts tokens for,
+                                        by stage, role, vendor and model. Counts alone
 
 Every run of a vendor's model by a harness tool goes through `run()`, so one log shows what each vendor and
 model did. tools/council.py is its first caller.
@@ -58,9 +61,10 @@ for another of EFFORTS. It also says which model a brief's tier means for a vend
 
 The log is JSON lines beside the gate log, in the git common directory (shared by every worktree, never
 committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one. It holds one object per run
-with the time, kind, vendor, model, effort, CLI version, status, seconds, the caller's tags, the token counts
-the CLI reported, the prompt, the output and the error. A status is `ok`, `failed`, `timeout`, `missing` (the
-CLI is not installed), `refused` or `stopped` (the caller's `stop` said to end the run, and its CLI was killed).
+with the time, kind, vendor, model, effort, CLI version, the worktree whose tools/ started it, status, seconds,
+the caller's tags, the token counts the CLI reported, the prompt, the output and the error. A status is `ok`,
+`failed`, `timeout`, `missing` (the CLI is not installed), `refused` or `stopped` (the caller's `stop` said to end
+the run, and its CLI was killed).
 Each run also has a `dispatch_id` of its own, put in its worker's environment, and tools/gatelog.py writes
 it on that worker's hook and gate records.
 
@@ -98,11 +102,53 @@ paths, `required` and `unrelated`, and each path is shown with the calls aimed a
 mattered is the reader's to say: a read is no proof it was used, and no read observed is no proof it was
 not known.
 
+`--issue NN` reads the run log, the session log, the gate log and the review log, and starts no model. It prints
+counts, kinds, briefs, vendors and models, never a prompt, an answer, a path or a search pattern. Which records
+are the issue's follows "Which issue a record belongs to" in docs/design/harness.md: each rule gives a record a
+set of issues, and a record is NN's when that set is NN alone.
+
+    a model run    its tags (`idleq`: `issue`; `pr-text`: `branch`; `review`: the issue the review log gives
+                   its review id, or for an older review that names none, the issues its runs' worktrees
+                   name), the worktree its record names, and the worktrees its worker's hook records name. A
+                   worktree is issue NN's when it is `local/wt/NN`
+    a native       all its records, when they name one issue's worktree and no other's. When they name two,
+    subagent       each record goes by its own two worktree fields, and one that names none is unassigned
+    a session's    each by its own two fields. They are a lead's when the session began in the issue's worktree
+    own records    or wrote a file there, as a lead in another CLI does; else the main agent's, at `coordination`
+    verify, check  its `issue`; a review's records, the issue of their review
+
+Stages: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
+subagent's role is read from what it wrote, a write that failed not counted: a file outside docs/, a `lead`; files
+under docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at `docs`; none, a `reader`. A lead's write
+under docs/ is at `docs`. The rest of its records, a lead session's own and verify are `build` before the issue's
+first review began and `repairs` from then on; a tool call's start and end are one call, at its start's stage. A
+run's role is its brief, else its kind; a review run with no brief is the `bug-reviewer`'s, as review.py reads it.
+A call's time and model are those of its first record that gives one. A session's model is the last its records
+gave by the call's time, none before the first; a native subagent's, the call's own, else the one it gives most.
+
+Counts: each model run once, whatever number of records carry its id (`once()`); `failed` is a run whose status is
+not `ok`; a retry is a run with the kind, vendor, model, tags and prompt of a run of the issue that had ended before
+it began, failed or not, so an answer review.py could not read and asked for again is one; so is each attempt after
+a review reading's first. An attempt a review's reading names that the run log lacks, or an older reading's that no
+run of its review, round and reader stands for, is an attempt whose count is unknown: each but a reading's last
+failed, since review.py tries again only after a failure. Tokens are the one total all three CLIs give (ONE_TOTAL):
+never a cache read, and a cache write once, inside it. A run that did not report each field of it is unknown: it
+adds nothing, and the row and every total over it say `partial`. Beside it, each field each vendor gives apart
+(APART), `not given` for one it does not, and the total with cache reads (WITH_READS), which is never added to the
+first. Native subagents and sessions carry no tokens, so they are counted as agents and tool calls, and verify as
+runs, and the issue's total says `partial` while any did work. Within the window, from the issue's first record to
+the later of its last and its landing, every record that no rule ties to one issue is counted and not added, since
+it may be this issue's: a model run that ran at any time inside it, a native subagent's or a session's record, a
+worker's hook record joined to no run in the log, and a verify run on no issue's branch. A count it could add to
+says `partial`, the token total among them. The landing is the first commit on origin/main whose subject starts
+`Issue #NN:`; a record a rule ties to the issue after it is still the issue's.
+
 A dispatched worker cannot dispatch: `run()` refuses inside one, so a council seat cannot convene a council.
 """
 
 from __future__ import annotations
 
+import datetime
 import functools
 import json
 import os
@@ -926,6 +972,8 @@ def _entry(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict)
         "model": done.model,
         "effort": done.effort,
         "cli": _version(done.vendor),
+        # The worktree whose tools/ started the run: a worker's own records name none, since its copy is none.
+        "worktree": ROOT.as_posix(),
         "status": done.status,
         "seconds": done.seconds,
         "tags": tags,
@@ -1323,6 +1371,515 @@ def reads(argv: list[str]) -> int:
     return 0
 
 
+# --- what one issue's work used: `--issue NN`
+
+# The worktree of issue NN, as the `work-issue` skill makes it: `local/wt/NN` under the repository's root.
+ISSUE_WORKTREE = re.compile(r"/local/wt/([0-9]+)$")
+# The part of a path that leads into a worktree under local/wt/, to read the rest as a path of the tree.
+IN_WORKTREE = re.compile(r"^(?:.*/)?local/wt/[^/]+/")
+# An issue's number as it is typed, and as a tag holds it.
+NUMBER = re.compile(r"#?([0-9]+)")
+# What each CLI's usage gives apart, under the report's names. A name missing from a vendor's row is one it does
+# not give apart: Codex keeps its blended total alone, and Gemini no cache writes.
+FIELDS = ("input", "output", "reasoning", "cache reads", "cache writes")
+APART = {
+    "claude": {
+        "input": "input_tokens",
+        "output": "output_tokens",
+        "cache reads": "cache_read_input_tokens",
+        "cache writes": "cache_creation_input_tokens",
+    },
+    "chatgpt": {},
+    "gemini": {
+        "input": "input_tokens",
+        "output": "output_tokens",
+        "reasoning": "thinking_tokens",
+        "cache reads": "cache_read_tokens",
+    },
+}
+# The one total all three CLIs give, tokens not read from a cache plus output, as the fields each sums.
+ONE_TOTAL = {
+    "claude": ("input_tokens", "cache_creation_input_tokens", "output_tokens"),
+    "chatgpt": ("total_tokens",),
+    "gemini": ("total_tokens",),
+}
+# The total with cache reads, which Codex's record cannot make: it is never added to the one above.
+WITH_READS = {
+    "claude": ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"),
+    "gemini": ("total_tokens", "cache_read_tokens"),
+}
+# A model run's stage by its kind; any other kind is `other`.
+RUN_STAGE = {"review": "review", "pr-text": "pull request", "idleq": "trace"}
+STAGES = ("coordination", "trace", "build", "review", "repairs", "docs", "pull request", "other")
+# The tool calls that write a file, each CLI's: what tells a native subagent's role.
+WRITES = ("Edit", "Write", "MultiEdit", "NotebookEdit", "write_file", "edit_file", "replace", "apply_patch")
+NOT_GIVEN = "not given"
+
+
+def once(runs: list[dict]) -> list[dict]:
+    """The runs, each dispatch id kept once: a record copied into two files of the log is one run.
+
+    A record with no id is a run of its own, since nothing tells it from another run.
+    """
+    seen: set[str] = set()
+    kept_once = []
+    for run in runs:
+        made = run.get("dispatch_id")
+        if made and made in seen:
+            continue
+        seen.add(made or "")
+        kept_once.append(run)
+    return kept_once
+
+
+def _summed(run: dict, keys: tuple[str, ...]) -> int | None:
+    """The sum of the usage fields `keys` of a run, or None unless its CLI reported each of them."""
+    usage = run.get("usage") or {}
+    parts = [usage.get(key) for key in keys]
+    if not parts or not all(type(part) is int for part in parts):
+        return None
+    return sum(parts)
+
+
+def one_total(run: dict) -> int | None:
+    """The run's tokens not read from a cache, plus its output; None unless its CLI reported each part."""
+    return _summed(run, ONE_TOTAL.get(run.get("vendor", ""), ()))
+
+
+def _issues_named(*records: dict) -> set[int]:
+    """The issues whose worktrees the records' worktree fields name."""
+    found = set()
+    for record in records:
+        for key in ("worktree", "target_worktree"):
+            place = str(record.get(key) or "").replace("\\", "/").rstrip("/")
+            if named := ISSUE_WORKTREE.search(place):
+                found.add(int(named.group(1)))
+    return found
+
+
+def _moment(at: object) -> float | None:
+    """A record's `at` as seconds since the epoch, or None when it has none that reads."""
+    try:
+        return datetime.datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except ValueError:
+        return None
+
+
+def _span(run: dict) -> tuple[float, float] | None:
+    """When a run started and ended: its record is made as it ends, and its seconds say how long it took."""
+    end = _moment(run.get("at"))
+    if end is None:
+        return None
+    took = run.get("seconds")
+    return (end - took if isinstance(took, (int, float)) else end), end
+
+
+def _run_issues(run: dict, hooks: list[dict], reviews: dict[str, set[int]], of_branch: Callable) -> set[int]:
+    """Each issue a rule ties one model run to: its tags, the worktree it started in, its worker's hooks."""
+    tags = run.get("tags") or {}
+    found = _issues_named(run, *hooks)
+    if run.get("kind") == "idleq" and (named := NUMBER.fullmatch(str(tags.get("issue", "")))):
+        found.add(int(named.group(1)))
+    if run.get("kind") == "pr-text" and (branch := of_branch(str(tags.get("branch", "")))) is not None:
+        found.add(branch)
+    if run.get("kind") == "review":
+        found |= reviews.get(str(tags.get("review", "")), set())
+    return found
+
+
+def _tree_path(record: dict) -> str:
+    """A tool call's target as a path of the tree: a target inside the repository is kept from its root."""
+    target = str(record.get("target") or "").replace("\\", "/")
+    return IN_WORKTREE.sub("", target).removeprefix("./")
+
+
+def _wrote(record: dict) -> bool:
+    """Whether the record is a write that ended and did not fail."""
+    ended_well = record.get("phase") != "start" and record.get("result") != "failed"
+    return record.get("kind") == "tool" and record.get("name") in WRITES and ended_well
+
+
+def _role(records: list[dict]) -> str:
+    """A native subagent's role, from what it wrote: outside docs/, a `lead`; under docs/ alone, or nothing after
+    loading `keep-docs`, the `doc-keeper`; nothing, a `reader`."""
+    written = [_tree_path(record) for record in records if _wrote(record)]
+    if any(not path.startswith("docs/") for path in written):
+        return "lead"
+    loaded = any(record.get("kind") == "skill" and record.get("name") == "keep-docs" for record in records)
+    return "doc-keeper" if written or loaded else "reader"
+
+
+def _said(known: int, unknown: int, runs: int) -> str:
+    """Tokens over `runs` runs, `unknown` of which reported no count: a count no run reported is never 0."""
+    if runs and unknown == runs:
+        return "unknown"
+    return f"{known:,}" + (f", partial: {unknown} run(s) with no count" if unknown else "")
+
+
+def _landing(number: int) -> tuple[str, float | None]:
+    """The first commit on origin's main whose subject starts `Issue #NN:`: its short hash and time."""
+    done = subprocess.run(
+        ["git", "log", "origin/main", "--reverse", "--fixed-strings", f"--grep=Issue #{number}:", "--format=%h %cI %s"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if done.returncode != 0:
+        return "not known: git could not read origin/main", None
+    for line in done.stdout.splitlines():
+        short, when, subject = (line.split(" ", 2) + ["", ""])[:3]
+        if subject.startswith(f"Issue #{number}:"):
+            at = datetime.datetime.fromisoformat(when).astimezone()
+            return f"{short}, {at:%Y-%m-%d %H:%M}", at.timestamp()
+    return "not on origin/main", None
+
+
+def _sorted(rows: dict[tuple, object]) -> list[tuple]:
+    return sorted(rows, key=lambda key: (STAGES.index(key[0]), key[1:]))
+
+
+def issue_usage(argv: list[str]) -> int:
+    """The `--issue NN` report: what issue NN's work used, by stage, role, vendor and model."""
+    typed = NUMBER.fullmatch(argv[0]) if len(argv) == 1 else None
+    if typed is None:
+        print(__doc__, file=sys.stderr)
+        return 2
+    number = int(typed.group(1))
+    # review.py imports this module, so it is imported here. tools/check/commits.py owns how a branch names an issue.
+    folder = str(ROOT / "tools" / "check")
+    if folder not in sys.path:
+        sys.path.append(folder)
+    import commits
+    import review
+
+    logged = ended()
+    copies = Counter(run["dispatch_id"] for run in logged if run.get("dispatch_id"))
+    hooks: dict[str, list[dict]] = {}
+    agents: dict[tuple, list[dict]] = {}
+    own: list[dict] = []
+    orphans: list[dict] = []
+    # Each session's model as its records give it over time, and the worktree each session began in.
+    switched: dict[tuple, list[tuple[float, str]]] = {}
+    began_in: dict[tuple, str] = {}
+    for record in gatelog.entries(gatelog.SESSIONS):
+        session = (record.get("tool"), record.get("session"))
+        if record.get("dispatch_id"):
+            hooks.setdefault(record["dispatch_id"], []).append(record)
+        elif record.get("worker"):
+            orphans.append(record)  # a worker's record with no run's id is joined to no run
+        elif record.get("agent"):
+            agents.setdefault((*session, record["agent"]), []).append(record)
+        else:
+            own.append(record)
+            if record.get("kind") == "session" and record.get("model"):
+                when = record.get("t") if isinstance(record.get("t"), float) else _moment(record.get("at"))
+                switched.setdefault(session, []).append((when or 0.0, record["model"]))
+            if record.get("kind") == "session" and record.get("phase") == "start":
+                began_in[session] = record.get("worktree") or ""
+
+    # A review is the issue its records name; an older review's records name none, and it is the issue its runs
+    # are tied to by their worktrees.
+    reviewed = review.entries()
+    reviews: dict[str, set[int]] = {}
+    older: dict[str, set[int]] = {}
+    for record in reviewed:
+        if type(record.get("issue")) is int:
+            reviews.setdefault(str(record.get("review")), set()).add(record["issue"])
+    distinct = once(logged)
+    for run in distinct:
+        named = str((run.get("tags") or {}).get("review") or "")
+        if run.get("kind") == "review" and named and named not in reviews:
+            places = _issues_named(run, *hooks.get(run.get("dispatch_id") or "", []))
+            older.setdefault(named, set()).update(places)
+    reviews |= older
+    mine_reviews = {made for made, issues in reviews.items() if issues == {number}}
+
+    # Each rule gives a record a set of issues: it is this issue's when the set is this issue alone, and it is
+    # unassigned when the set is empty or holds two.
+    runs, loose_runs = [], []
+    for run in distinct:
+        issues = _run_issues(run, hooks.get(run.get("dispatch_id") or "", []), reviews, commits.issue_of)
+        if issues == {number}:
+            runs.append(run)
+        elif len(issues) != 1:
+            loose_runs.append(run)
+    mine: list[tuple[tuple, dict]] = []
+    loose: list[tuple[tuple, dict]] = []
+    for key, records in agents.items():
+        if len(named := _issues_named(*records)) == 1:
+            if named == {number}:
+                mine += [(key, record) for record in records]
+            continue
+        for record in records:
+            alone = _issues_named(record)
+            if alone == {number}:
+                mine.append((key, record))
+            elif len(alone) != 1:
+                loose.append((key, record))
+    for record in own:
+        alone = _issues_named(record)
+        key = (record.get("tool"), record.get("session"), "")
+        if alone == {number}:
+            mine.append((key, record))
+        elif len(alone) != 1:
+            loose.append((key, record))
+    gate_log = gatelog.entries()
+    verifies = [record for record in gate_log if record.get("kind") == "verify"]
+    gates = [record for record in verifies if record.get("issue") == number]
+    checks = [record for record in gate_log if record.get("kind") == "check" and record.get("issue") == number]
+    readings = [record for record in reviewed if str(record.get("review")) in mine_reviews]
+
+    # The first review began at the earliest of the issue's review records and its reviewers' runs.
+    began = [_moment(record.get("at")) for record in readings]
+    began += [made[0] for run in runs if run.get("kind") == "review" and (made := _span(run))]
+    began = [moment for moment in began if moment is not None]
+    first_review = min(began) if began else None
+
+    def built(moment: float | None) -> str:
+        return "repairs" if first_review is not None and moment is not None and moment >= first_review else "build"
+
+    # The model runs, a row each by stage, role, vendor and model. A retry is a run with the kind, vendor, model,
+    # tags and prompt of a run of the issue that had ended before it began: a record's time is to the second, and
+    # its run's seconds are not, so a second's slack.
+    rows: dict[tuple, Counter] = {}
+    done_before: list[tuple[tuple, float]] = []
+    # Each attempt after a review reading's first is a retry, whether or not the log holds the ones before it.
+    named_runs = [record["runs"] for record in readings if isinstance(record.get("runs"), list)]
+    again = {made for named in named_runs for made in named[1:]}
+    for run in sorted(runs, key=lambda made: (_span(made) or (0.0, 0.0))[1]):
+        tags = run.get("tags") or {}
+        stage = RUN_STAGE.get(run.get("kind", ""), "other")
+        role = str(tags.get("brief") or (review.BUG if run.get("kind") == "review" else run.get("kind")) or "")
+        row = rows.setdefault((stage, role, run.get("vendor", ""), run.get("model") or NOT_GIVEN), Counter())
+        same = (run.get("kind"), run.get("vendor"), run.get("model"), json.dumps(tags, sort_keys=True))
+        same += (run.get("prompt"),)
+        started, finished = _span(run) or (0.0, 0.0)
+        row["attempts"] += 1
+        repeated = any(earlier == same and end <= started + 1 for earlier, end in done_before)
+        row["retries"] += repeated or run.get("dispatch_id") in again
+        row["failed"] += run.get("status") != "ok"
+        done_before.append((same, finished))
+        total = one_total(run)
+        row["unknown"] += total is None
+        row["tokens"] += total or 0
+        row["copies"] += copies.get(run.get("dispatch_id") or "", 1) - 1
+    # An attempt a review's reading names that the run log lacks is an attempt whose count is unknown. review.py
+    # tries a reading again only after a failed attempt, so each attempt but a reading's last failed, and each but
+    # its first is a retry. An older reading names no attempt: it lacks one when no run of its review, round and
+    # reader is in the log.
+    known_ids = {run.get("dispatch_id") for run in logged}
+    tried = {
+        (str(tags.get("review")), str(tags.get("round")), run.get("vendor"))
+        for run in distinct
+        if run.get("kind") == "review" and (tags := run.get("tags") or {})
+    }
+    lost_by: Counter = Counter()
+    for record in readings:
+        if record.get("kind") != "reading":
+            continue
+        named = record.get("runs")
+        if isinstance(named, list):
+            lost = [(place, made) for place, made in enumerate(named) if made not in known_ids]
+            last = len(named) - 1
+        else:
+            seen = (str(record.get("review")), str(record.get("round")), record.get("vendor"))
+            lost, last = ([] if seen in tried else [(0, "")]), 0
+        if not lost:
+            continue
+        known_ids.update(made for _, made in lost if made)
+        vendor, model = record.get("vendor", ""), record.get("model") or NOT_GIVEN
+        row = rows.setdefault(("review", str(record.get("brief") or review.BUG), vendor, model), Counter())
+        failed = sum(place < last or record.get("status") not in (None, "ok") for place, _ in lost)
+        row.update(
+            {"attempts": len(lost), "unknown": len(lost), "lost": len(lost), "failed": failed}
+            | {"retries": sum(place > 0 for place, _ in lost)}
+        )
+        lost_by[(vendor, model)] += len(lost)
+
+    # The work no hook counts tokens for: native subagents and a session's own records, a row each. A tool call's
+    # start and end are one call, at the stage of its first record.
+    # A record with no call id is paired as `_calls()` pairs it: an end closes the oldest open start of its agent,
+    # name and target. Each record then takes its call's first time and first model given.
+    of_call: dict[int, tuple] = {}
+    waiting: dict[tuple, list[tuple]] = {}
+    for place, (key, record) in enumerate(mine):
+        if record.get("kind") != "tool":
+            continue
+        if record.get("call"):
+            of_call[place] = (*key, record["call"])
+            continue
+        queue = waiting.setdefault((*key, record.get("name"), record.get("target")), [])
+        if record.get("phase") == "start":
+            queue.append((*key, "", place))
+        of_call[place] = queue.pop(0) if record.get("phase") != "start" and queue else (*key, "", place)
+    first_at: dict[tuple, float] = {}
+    call_model: dict[tuple, str] = {}
+    for place, (_, record) in enumerate(mine):
+        call = of_call.get(place)
+        if call is None:
+            continue
+        if (moment := _moment(record.get("at"))) is not None:
+            first_at[call] = min(first_at.get(call, moment), moment)
+        if record.get("model"):
+            call_model.setdefault(call, record["model"])
+    roles = {key: _role(agents[key]) for key in {key for key, _ in mine if key[2]}}
+    leads = {key[:2] for key, record in mine if not key[2] and _wrote(record)}
+    leads |= {session for session, place in began_in.items() if _issues_named({"worktree": place}) == {number}}
+    common = {key: Counter(r.get("model") for r in agents[key] if r.get("model")).most_common(1) for key in roles}
+
+    def session_model(key: tuple, moment: float | None) -> str:
+        """The session's model at that moment: the last its records gave by then; none given yet is not given."""
+        given = sorted(switched.get(key[:2], []), key=lambda made: made[0])
+        before = [model for at, model in given if moment is not None and at <= moment]
+        return before[-1] if before else NOT_GIVEN
+
+    work: dict[tuple, dict] = {}
+    for place, (key, record) in enumerate(mine):
+        call = of_call.get(place)
+        moment = first_at.get(call) if call else _moment(record.get("at"))
+        given = call_model.get(call) if call else record.get("model")
+        docs_write = record.get("name") in WRITES and _tree_path(record).startswith("docs/")
+        if key[2]:
+            role = roles[key]
+            model = given or (common[key][0][0] if common[key] else NOT_GIVEN)
+            stage = "docs" if role == "doc-keeper" or docs_write else built(moment)
+        else:
+            role = "session"
+            model = given or session_model(key, moment)
+            lead = key[:2] in leads
+            stage = ("docs" if docs_write else built(moment)) if lead else "coordination"
+        row = work.setdefault((stage, role, key[0] or "", model), {"agents": set(), "records": []})
+        row["agents"].add(key)
+        row["records"].append(record)
+
+    # The window: from the issue's first record to the later of its last and its landing.
+    landed, landed_at = _landing(number)
+    times = [moment for run in runs for moment in (_span(run) or ())]
+    times += [_moment(record.get("at")) for _, record in mine]
+    times += [_moment(record.get("at")) for record in (*gates, *checks, *readings)]
+    times = [moment for moment in times if moment is not None]
+    if not times:
+        print(f'issue #{number}: no record is this issue\'s by "Which issue a record belongs to"')
+        return 0
+    start, end = min(times), max([*times, *([landed_at] if landed_at is not None else [])])
+
+    def inside(at: object) -> bool:
+        moment = _moment(at)
+        return moment is not None and start <= moment <= end
+
+    def when(moment: float) -> str:
+        return datetime.datetime.fromtimestamp(moment).astimezone().strftime("%Y-%m-%d %H:%M")
+
+    # A loose run counts when it ran at any time inside the window, a run that spans the whole of it included.
+    stray_runs = [run for run in loose_runs if (made := _span(run)) and made[0] <= end and made[1] >= start]
+    stray = [(key, record) for key, record in loose if inside(record.get("at"))]
+    # A worker's hook record whose run the log lacks, or with no run's id, is joined to no run.
+    unrun = [record for made, records in hooks.items() if made not in known_ids for record in records]
+    stray_workers = [record for record in (*orphans, *unrun) if inside(record.get("at"))]
+    stray_verifies = [record for record in verifies if record.get("issue") is None and inside(record.get("at"))]
+
+    print(f"issue #{number}: its first record {when(start)}, its last {when(max(times))}; landed: {landed}")
+    print("\nmodel runs. tokens: those not read from a cache, plus output, the one total all three CLIs give")
+    head = ("stage", "role", "vendor", "model", "attempts", "failed", "retries")
+    print("{:13} {:16} {:8} {:22} {:>8} {:>6} {:>7}  tokens".format(*head))
+    sums: Counter = Counter()
+    for key in _sorted(rows):
+        row = rows[key]
+        sums.update(row)
+        stage, role, vendor, model = key
+        print(
+            f"{stage:13} {role[:16]:16} {vendor[:8]:8} {model[:22]:22} {row['attempts']:8} {row['failed']:6} "
+            f"{row['retries']:7}  {_said(row['tokens'], row['unknown'], row['attempts'])}"
+        )
+    print(
+        f"{'all':62} {sums['attempts']:8} {sums['failed']:6} {sums['retries']:7}  "
+        f"{_said(sums['tokens'], sums['unknown'], sums['attempts'])}"
+    )
+    if sums["copies"]:
+        print(f"{sums['copies']} more record(s) carry the id of a run counted above: each run is counted once")
+    if sums["lost"]:
+        print(f"{sums['lost']} attempt(s) a review's reading names are not in the run log: counted, tokens unknown")
+
+    print(
+        f"\ntokens by field, each apart: reasoning is a part of output; `{NOT_GIVEN}`, the CLI gives none apart; "
+        "`+?`, a run gave none.\nwith reads: the total with cache reads, never added to the one above"
+    )
+    print(f"{'vendor':8} {'model':22} " + " ".join(f"{name:>13}" for name in (*FIELDS, "with reads")))
+    pairs = {(run.get("vendor", ""), run.get("model") or NOT_GIVEN) for run in runs} | set(lost_by)
+    for vendor, model in sorted(pairs):
+        these = [run for run in runs if (run.get("vendor", ""), run.get("model") or NOT_GIVEN) == (vendor, model)]
+        these += [{} for _ in range(lost_by[(vendor, model)])]
+        cells = []
+        for name in (*FIELDS, "with reads"):
+            keys = WITH_READS.get(vendor) if name == "with reads" else (APART.get(vendor, {}).get(name),)
+            if not keys or None in keys:
+                cells.append(NOT_GIVEN)
+                continue
+            counts = [_summed(run, tuple(keys)) for run in these]
+            known = [count for count in counts if count is not None]
+            if not known:
+                cells.append("unknown")
+            else:
+                cells.append(f"{sum(known):,}" + ("+?" if len(known) < len(counts) else ""))
+        print(f"{vendor[:8]:8} {model[:22]:22} " + " ".join(f"{cell:>13}" for cell in cells))
+
+    print("\nwork no hook counts tokens for: native subagents and a session's own records")
+    head = ("stage", "role", "vendor", "model", "agents", "calls", "failed")
+    print("{:13} {:16} {:8} {:22} {:>8} {:>6} {:>7}".format(*head))
+    for key in _sorted(work):
+        stage, role, vendor, model = key
+        calls = _calls(work[key]["records"])
+        failed = sum(call["outcome"] in (NO_END, "failed") for call in calls)
+        agents_in = len(work[key]["agents"])
+        print(f"{stage:13} {role:16} {vendor[:8]:8} {model[:22]:22} {agents_in:8} {len(calls):6} {failed:7}")
+    for stage in ("build", "repairs"):
+        held = [record for record in gates if built(_moment(record.get("at"))) == stage]
+        if held:
+            passed = sum(record.get("result") == "pass" for record in held)
+            print(f"{stage:13} verify: {len(held)} run(s), {passed} passed")
+
+    print("\nin that window, tied by no rule to one issue: counted, not added, and any of it may be this issue's")
+    kinds = Counter(run.get("kind", "") for run in stray_runs)
+    totals = [one_total(run) for run in stray_runs]
+    listed = ", ".join(f"{kind} {count}" for kind, count in sorted(kinds.items()))
+    known_sum = sum(total or 0 for total in totals)
+    said = f" ({listed}), tokens {_said(known_sum, totals.count(None), len(totals))}" if totals else ""
+    print(f"  model runs: {len(stray_runs)}{said}")
+    shared = {key for key, _ in stray if key[2] and len(_issues_named(*agents[key])) > 1}
+    print(
+        f"  native subagents' records: {sum(bool(key[2]) for key, _ in stray)}, of {len({k for k, _ in stray if k[2]})}"
+        f" subagent(s), {len(shared)} of which name two or more issues' worktrees"
+    )
+    print(f"  a session's own records: {sum(not key[2] for key, _ in stray)}")
+    print(f"  workers' hook records joined to no run in the log: {len(stray_workers)}")
+    print(f"  verify runs on no issue's branch: {len(stray_verifies)}")
+
+    counted = len({key for row in work.values() for key in row["agents"]})
+    partial = []
+    if sums["unknown"]:
+        partial.append(f"{sums['unknown']} of its model runs reported no count")
+    if stray_runs:
+        partial.append(f"{len(stray_runs)} model run(s) in its window are tied to no one issue")
+    if counted:
+        partial.append(f"{counted} native subagent(s) and session(s) carry no count")
+    if stray or stray_workers:
+        partial.append(f"{len(stray) + len(stray_workers)} hook record(s) in its window are tied to no one issue")
+    print("\ncoverage")
+    print(f"  model runs with a count: {sums['attempts'] - sums['unknown']} of {sums['attempts']}")
+    print(f"  native subagents and sessions: {counted}, none with a count of tokens")
+    if stray or stray_workers or stray_verifies:
+        loose_count = len(stray) + len(stray_workers) + len(stray_verifies)
+        print(f"  their calls and verify runs are partial: {loose_count} record(s) above")
+    if not sums["attempts"]:
+        said = "none counted: no model run is this issue's"
+    else:
+        said = f"{sums['tokens']:,}" if sums["attempts"] > sums["unknown"] else "unknown"
+    print(f"tokens: {said}" + (f", partial: {'; '.join(partial)}" if partial else ""))
+    return 0
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--path"]:
         print(log_path())
@@ -1330,4 +1887,6 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--reads"]:
         sys.stdout.reconfigure(errors="backslashreplace")  # a target can hold a character the console cannot print
         sys.exit(reads(sys.argv[2:]))
+    if sys.argv[1:2] == ["--issue"]:
+        sys.exit(issue_usage(sys.argv[2:]))
     sys.exit(tally())

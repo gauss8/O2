@@ -51,6 +51,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **cache read** — tokens a model run read from a vendor's prompt cache, counted apart from the tokens it did not
   read from one.
 - **cache write** — tokens a model run wrote to a vendor's prompt cache, where its CLI gives them apart.
+- **usage report** — `python tools/dispatch.py --issue NN`: one issue's model runs, tokens and other work, by stage,
+  role, vendor and model, from the logs. Counts alone.
 - **brief** — the file under `harness/agents/` that defines a worker: its class, its tier, its tool calls
   and its report template.
 - **class** — what a brief's worker may change: read-only, builder or writer.
