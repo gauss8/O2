@@ -372,12 +372,13 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 
 - What was built, what was tripped once, what was not tried, the review's dismissals, each question put to
   Tyler with his ruling or its issue, and each choice the lead made that Tyler did not rule on, named as the
-  lead's own.
+  lead's own. Its slot "Readers" names each reader a build did not run, and why ("Before the build").
 - It is a comment on the issue, posted by the lead before it asks Tyler for the commit, and held to the
   bar of a tracked file. Work with no issue is reported in the session alone.
 - Its slot "Open, for the dev" reads `none` when nothing waits. A push is refused unless the newest build
   report on the branch's issue has that slot and it reads `none`: the `open-question` check, which runs at a
-  push in `tools/check/report.py`. A report is put right by posting it again.
+  push in `tools/check/report.py`. A line that opens the next slot, "Readers" among them, ends that slot. A
+  report is put right by posting it again.
 
 **An open question**
 
@@ -673,11 +674,18 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   on origin/main whose subject starts `Issue #NN:`. Within the window, each record that no rule ties to one issue is
   counted and not added, as "Which issue a record belongs to" sets out.
 - Stage: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
-  subagent's role is read from its writes that did not fail: a file outside docs/ makes it a `lead`; files under
-  docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at stage `docs`; none, a `reader`. A lead's
-  write under docs/ is at stage `docs`. The rest, a session's own records and verify runs, is `build` before the
-  issue's first review began and `repairs` from then on; a tool call's start and end are one call, at its start's
-  stage. A run's role is its brief, else its kind; a review run with no brief is the `bug-reviewer`.
+  subagent's role is read from its records in this order: a write outside docs/ that did not fail makes it a `lead`;
+  else the first brief it read, a file directly under `harness/agents/` of a worktree of this repository, as the hook
+  found it (the record's `target_worktree`), that its reads reach in the order their calls ended, by the hook's own
+  time, whole or fractional, names its role by that file's name (a read that failed, a read's start record,
+  or a read whose `target_cut` is set names none, since a cut name may not be the brief's whole name);
+  else writes under docs/ alone, or none after loading `keep-docs`, the `doc-keeper`, at stage `docs`; else a `reader`.
+  A role named by a brief other than `doc-keeper` is at stage `build` or `repairs` by its time, as a `reader`'s is. Only
+  a lead's write under docs/, and a `doc-keeper`'s calls, are at stage `docs`; a write under docs/ by a native subagent
+  whose role a brief named, failed or not, stays at `build` or `repairs` by its time. The rest, a session's own records
+  and verify runs, is `build` before the issue's first review began and `repairs` from then on; a tool call's start and
+  end are one call, at its start's stage. A run's role is its brief, else its kind; a review run with no brief is the
+  `bug-reviewer`.
 - A model run is counted once, whatever number of records carry its id. Per row of stage, role, vendor and model:
   attempts; failed, meaning a status other than `ok`; retries, meaning a run with the kind, vendor, model, tags and
   prompt of a run of the issue that had ended before it began, failed or not, and each attempt after a review
@@ -840,19 +848,22 @@ in-person checks sit once they resume is not decided.
 
 **Before the build** (no ruling; the `work-issue` skill's step 4)
 
-- Before the first edit of a build, the lead sorts the issue. Routine work starts no worker here: the issue states
-  the behaviour it wants, nothing else relies on what it changes, or a wrong guess costs one edit to put right. A
-  docs or wording change, a new check whose cases the issue lists, and a fix that a failing test reproduces are
-  routine, unless one of the two cases below holds: a build that meets one is never routine.
+- Before the first edit of a build, the lead sorts the issue. Routine work runs no reader, neither a
+  `request-reader` nor a `design-reviewer`: the issue states the behaviour it wants, nothing else relies on what it
+  changes, or a wrong guess costs one edit to put right. A docs or wording change, a new check whose cases the
+  issue lists, and a fix that a failing test reproduces are routine, unless one of the two cases below holds: a
+  build that meets one is never routine. The build report names each reader a build did not run, and why, under
+  "Readers": one line when it ran none.
 - The request comes first. A point the issue leaves to Tyler in its own words is asked before the build rests on
-  it, as choices, and starts no worker. A consequential ambiguity gets two `request-reader`s before the lead writes
-  a proposal or shows one: the issue, read two ways, would build two different things; the difference matters to
-  Tyler or to what is built on it; and neither the issue, the design files nor the rulings settle which.
-- Then the design. The lead gives a `design-reviewer` its proposal when the build changes what a caller, a gate, a
-  tool or a step of the workflow relies on today, or decides a limit, a count, an order, a retry or two things at
-  once: where a wrong design can pass `verify` and fail later. The high-leverage choices that "Three vendors under
-  one lead" sends to the other two vendors (architecture, the solver family, Vulkan synchronisation, `unsafe`) are
-  always among them.
+  it, as choices, and starts no worker. Two `request-reader`s run only when the lead names the ambiguity and the
+  two readings of the issue that would build two different things, before it writes a proposal or shows one; and
+  only when the difference matters to Tyler or to what is built on it, and neither the issue, the design files nor
+  the rulings settle which.
+- Then the design. The lead gives a `design-reviewer` its proposal when the build changes a gate file, or what a
+  caller or a tool relies on today, or decides a limit, a count, an order, a retry or two things at once: where a
+  wrong design can pass `verify` and fail later. A change only under `docs/` or to a skill gets none. The
+  high-leverage choices that "Three vendors under one lead" sends to the other two vendors (architecture, the
+  solver family, Vulkan synchronisation, `unsafe`) are always among them, wherever they are written.
 - Each runs once for an issue: a proposal that its findings changed is not sent again.
 - Blind. Each worker starts apart, in a fresh context. In Claude Code it is a native subagent, `general-purpose`,
   never a fork, since a fork carries the lead's context; it runs on the session's model, since the Agent tool's
@@ -1597,6 +1608,7 @@ the gate was not tried.
 | A ruling: the ruling, the course it beat, the reason and whose it is, the date | Tyler's word | His message, or the choice he picked as it was put to him | The hand-over's "What was ruled"; the build report's "Asked of the dev"; the decisions entry the doc-keeper writes from it | Yes, word for word: never widened |
 | Which of his answers were rulings, and what holds each | The lead's judgement: the three tests under "What a ruling is", and the repository | The lead, at step 7 | The hand-over; the build report | Yes: decided once |
 | A question put to Tyler, his answer, or the issue a pass was filed as | The question's wording is the lead's; the answer is Tyler's word; a pass's number is GitHub's | The lead; the issue | The build report's "Asked of the dev" and "Open, for the dev" alone | No: not repeated |
+| Each reader a build did not run, and why | The lead's judgement, under "Before the build" | The lead | The build report's "Readers" alone | No: not repeated |
 
 - A fact read from the change holds only for the tree it was read from. The doc-keeper adds paths under `docs/`
   after the hand-over, so the changed paths and `verify`'s result are read again for the build report, and the
@@ -1705,9 +1717,9 @@ Of step 3, `dispatch.py` and `models.toml` exist in their smallest
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
 for Claude alone and medium and large for all three; and eight briefs, `issue-drafter`, `pr-writer`,
 `bug-reviewer`, `house-reviewer`, `doc-keeper`, `tracer`, `design-reviewer` and `request-reader`, are written with no generated
-form yet. The `design-reviewer` is read-only on the large tier: the lead starts it before a build, with the
-issue, the tree the build would start from and the proposal, and it reports each case where the proposal would
-fail. No tool runs it yet; "Before the build" says when the lead starts it, and its trial is #129 (#123). The
+form yet. The `design-reviewer` is read-only on the large tier: the lead starts it before a build that meets a
+case of "Before the build", with the issue, the tree the build would start from and the proposal, and it reports
+each case where the proposal would fail. No tool runs it yet; "Before the build" says when the lead starts it, and its trial is #129 (#123). The
 `request-reader` is read-only on the large tier; given the issue and the tree and no proposal, it reports the outcome
 it expects, what must stay true and what it had to assume. Two run blind for a consequential ambiguity, and their
 trial is #132 (#128).
@@ -1750,8 +1762,9 @@ From the stack study, and accepted by Tyler:
   request, and GitHub is expected to refuse an approval of one's own pull request; not tried here.
 - Whether native subagents and headless runs of Codex and Antigravity load `AGENTS.md` (step 3's smoke
   test).
-- "Before the build", built under #128, has not been followed in a build. A `request-reader` has never run. The
-  trial of the `design-reviewer` is #129, and that of two blind `request-reader`s against one is #132.
+- What the readers of "Before the build" cost and catch. #63's build ran two `request-reader`s and a
+  `design-reviewer` (issue #164), and no time was measured for them. The trial of the `design-reviewer` is #129,
+  and that of two blind `request-reader`s against one is #132.
 - `.codex/hooks.json` as Codex loads it, in an interactive session. Codex runs a project's hooks only in a
   folder Tyler has trusted and after he has reviewed each hook in its `/hooks` screen. A worker `dispatch.py`
   starts runs with the user's config ignored, which holds that review, and reads none of the project's `.codex/`
@@ -2130,9 +2143,19 @@ From the stack study, and accepted by Tyler:
 - Tried for the review's three changes of 2026-12-14: `prose()` on past landings, true for #69's skill and docs change
   and false for #85's and #67's, which change `tools/`; the reviewer `FAST` picks for each author; `neon` as Gemini's
   `large` model. Not tried: a prose review or a second reading skipped for dismissed findings, in a live review.
-- The usage report for one issue (issue #131). Not held against a hand count for one landed issue: that is #109's
-  other sub-issue.
-- A native subagent's role is read from its writes. Not tried: a lead that stopped before any write (it shows as a
+- The usage report for one issue (issue #131), held against a hand count of the four logs (run, session, gate, review)
+  for #131, whose runs carry the run record's `worktree` field. Agreed: the model runs (5, their failures and retries),
+  the token total and each field apart, the verify runs per stage, the lead's tool calls (161) and failed calls (6), the
+  doc-keeper's calls, and the records tied to no one issue. Put right in this check: the design-reviewer's role, now read
+  from its brief. Still differs: the line between `build` and `repairs`. The report takes the first review's start as the
+  earliest of its review records and its reviewer runs' starts (a run's end less its seconds); the first reviewer run
+  started about five seconds after `tools/review.py` began the review, so 3 of the lead's 161 calls fell between and the
+  report counts them at `build`. Not covered: the main agent's own records while it landed the issue (the commit and the
+  push). They name the checkout the session began in, not the issue's worktree, so no rule ties them to the issue; the
+  report counts them in the window and does not add them.
+- A native subagent's role is read from its records, as the stage rule above sets out. Tested by `tools/tests/test_dispatch.py`
+  on constructed records: a design-reviewer that loaded `keep-docs`, a brief whose read failed, a lead that read a brief
+  before writing, and reads whose records lie out of order. Not tried: a lead that stopped before any write (it shows as a
   `reader`), a lead of an issue that changes only docs/ (it shows as the `doc-keeper`), and Codex's `apply_patch` or
   Antigravity's `edit_file` as a write, whose records' shape no record here has shown.
 - The rule that a session begun in, or writing into, the issue's worktree is a lead's has not met a real record:
