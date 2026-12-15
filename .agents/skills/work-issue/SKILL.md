@@ -5,16 +5,21 @@ description: The lead's steps for one issue. Use when Tyler names an issue to st
 
 # Work one issue
 
-Put each question to Tyler as choices, your recommendation first and "pass for now" among them. Before asking,
+Put each question to Tyler as choices, your recommendation first and "pass for now" among them. First,
 run `python tools/notify.py question NN "QUESTION"`.
 
 ## 0. In Claude Code, start fresh
 
 The session Tyler names an issue to, the main agent, builds none of it. It starts a native subagent:
 `general-purpose`, no fork, neither `model` nor `effort`, prompted with the issue, this skill and
-Tyler's message, quoted. It is the lead, for steps 1 to 8; an issue whose lead still answers goes
-back to it. It sends back each question for Tyler, then its report, ending with its faults.
+Tyler's message, quoted. It is the lead, for steps 1 to 8; an issue whose newest lead still answers
+goes back to it. It sends back each question for Tyler, then its report, ending with its faults.
 The main agent asks him unchanged, sends on his answer, and does step 9 from the issue's worktree. While Tyler is away, `tools/idleq.py`'s idle period runs instead.
+
+Between design and build, or build and review, a lead may hand over, writing `local/handover.md`: the issue,
+the settled design, each question with Tyler's answer quoted, what is built and open, step 4's list, each
+dismissal and reason, and its faults, then returns the file's absolute path. The main agent starts a fresh
+lead likewise, adding: go on from that file at step 4's edits or step 6.
 
 ## 1. Start clean
 
@@ -45,10 +50,7 @@ Done when doctor shows that branch.
 - A new gate is tripped once, in a scratch clone.
 - An `AGENTS.md` line waits on Tyler, with its cost against the budget.
 - Keep a list: what was tripped, what was not tried, readers not run and why, each choice he did not rule on.
-- When Tyler corrects a premise, at any step, pause or set aside what rests on it; the rest goes on. State
-  the corrected requirement; trace the decisions, callers, code, tests and workers' tasks built on the old one.
-  Ask what you would build knowing it from the start; weigh repair against replacement by cost to come, risk
-  and fit, not work spent; say what stays, what changes and why. A question that corrects nothing changes nothing.
+- On a correction, follow "A correction" in `docs/design/harness.md`.
 
 Done when each box that a file can show is met.
 

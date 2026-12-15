@@ -845,6 +845,7 @@ in-person checks sit once they resume is not decided.
   and weighs repair against replacement by the cost to come, risk and fit, never by work already spent; it says
   what stays, what changes and why. A question from Tyler that corrects nothing changes nothing.
 - Its one trial is a scratch run on 2026-12-14; "Not checked" has what was not tried.
+- Step 4 of the `work-issue` skill holds no copy of this rule; it points here (Tyler, 2026-12-15).
 
 **Before the build** (no ruling; the `work-issue` skill's step 4)
 
@@ -895,7 +896,8 @@ in-person checks sit once they resume is not decided.
   a native subagent for the issue with the Agent tool: type `general-purpose`, never a fork, with neither `model`
   nor `effort` given, and a prompt that gives the issue, the `work-issue` skill and Tyler's message, quoted. That
   native subagent is the lead, for steps 1 to 8 of the skill. When Tyler names an issue whose lead the main agent
-  can still reach, the message goes on to that same native subagent, and no second one is started.
+  can still reach, the message goes on to that same native subagent, and no second one is started, except by a
+  hand-over (below).
 - The lead has no question dialog, so it cannot put a question to Tyler. It stops and sends each question back to
   the main agent as choices, and then its report. The main agent puts each question to him unchanged and sends his
   answer to the same native subagent, which goes on with its context intact. After step 8 the lead sends its report
@@ -918,6 +920,23 @@ in-person checks sit once they resume is not decided.
 - Codex and Antigravity have no such start yet. There the session Tyler talks to is the lead, and does all nine
   steps of the skill itself, as before. A clean start for them needs a headless lead, which is not built: it waits on
   the builder class of issue #45, and an idle period skips that route.
+- **A lead's hand-over** (the lead's design after a design review, not a ruling; issue #168). Between design and build,
+  or between build and review, a lead may hand over to a fresh lead. It writes `local/handover.md` under its own
+  worktree (`local/wt/NN/local/handover.md` from the main checkout), which the `/local/` row of `.gitignore` keeps out
+  of every commit. The file holds the issue, the settled design, each question with Tyler's answer quoted, what is
+  built, what is open, step 4's list, each dismissal with its reason, and its faults. A second hand-over rewrites it
+  whole, carrying forward everything the first held. "Design and build" means before step 4's first edit, once the
+  sort, any readers and the design review, and Tyler's answers to them, are settled. "Build and review" means once
+  step 5's `verify` passes, before step 6. The lead returns the file's absolute path, and the main agent starts a
+  fresh lead as above, adding "go on from that file at step 4's edits or step 6": the boundary it was written at
+  names the step. Whether to hand over is the lead's choice; no token count triggers it. The fresh lead runs no step
+  before that one, steps 1 to 3 included, because doctor, run again after `origin/main` has moved, would stop it on a
+  line only Tyler can clear, which a single lead never meets before step 9. After a hand-over, a message
+  of Tyler's for the issue goes to the issue's newest lead, and the issue goes back to that lead. In an idle period
+  the issue stays the period's active issue across a hand-over: there is no second `--next`, `--watch` keeps running,
+  and `--done` is recorded once, when the last lead returns. The main agent starts the fresh lead only once
+  `python tools/idleq.py --period` shows the time and runs a build needs left, 15 minutes and 5 runs, since each
+  native subagent start counts as a run. Step 4's correction bullet points to "A correction" below.
 
 **One worktree per issue** (Tyler, 2026-12-13)
 
@@ -1104,7 +1123,7 @@ no rows: the lead picks the issues.
   under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
 - **Build.** `--next NN WHY` takes the issue only with the lead's reason in words, and prints the lead's prompt. The main
   agent starts the lead as a fresh native subagent (`general-purpose`, never a fork, with neither `model` nor `effort`)
-  and runs `--watch` in the background. One issue at a time. A point that is the dev's stops the build there: the lead
+  and runs `--watch` in the background. One issue at a time. A lead's hand-over ("How a named issue starts") is no second `--next`. A point that is the dev's stops the build there: the lead
   posts the question on the issue as choices, labels the issue `needs-dev`, raises the `question` pop-up and returns.
 - **End.** `--watch` ends within a few seconds of a stop, or when the time or the run limit is spent, and says to stop the
   active lead. `--done NN OUTCOME` records `built` (only when the newest build report leaves nothing open), `question`
@@ -1745,6 +1764,9 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
+- The lead's hand-over (issue #168, under "How a named issue starts"). No issue has yet been run with one. Not tried:
+  a run with a hand-over whose leads' tokens and minutes are posted beside a comparable issue's, which is box 3 of
+  #168; it waits for a session Tyler attends, as his ruling of 2026-12-14 on model trials requires.
 - The evidence record (issue #130). No live run of the `pr-writer` with the lead's lines has been made. The push
   leg was tried with the model stood in for, in `tools/tests/test_land.py` and in a scratch clone. Whether the
   reuse saves anything is measured under issue #135; what is kept out of a reused line is issue #133.
@@ -1912,7 +1934,7 @@ From the stack study, and accepted by Tyler:
 - The `work-issue` skill, the lead's steps for one issue. It was followed once, by a Claude Code lead, on
   issue #20 itself, on a branch that already existed. Not tried: a lead in Codex or Antigravity following
   it; step 3's new branch; step 4's `engine` path; and step 6 on a change that owes no review.
-- The correction bullet, last in step 4 of the `work-issue` skill. A scratch trial on 2026-12-14: one fresh
+- The correction rule of "A correction", which step 4 of the `work-issue` skill points to. A scratch trial on 2026-12-14: one fresh
   Claude Code native subagent played the lead of a toy issue at step 4, and three messages played Tyler's part,
   one at a time: a correction the design could not hold, which it replaced; a correction the design fitted,
   which it met by changing one constant; and a question, which changed no code. The trial ran on the bullet's
