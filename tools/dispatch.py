@@ -33,7 +33,14 @@ its own for one. Each CLI, unmodified and signed in with its own plan, holds tha
                             ignored, so on Windows the sandbox is named here, or codex refuses every
                             read; and its hooks given here as flags, with the flag that runs a hook
                             nobody has reviewed in codex: CODEX_HOOKS has why, and what that flag reaches.
-                            Any command that only reads runs, the lookup among them
+                            Any command that only reads runs, the lookup among them, and `rg`, which
+                            tools/pins.toml pins. Codex cuts one command's output in its middle once it is
+                            longer than CODEX_CUT bytes, keeping about half of that from each end and,
+                            between them, a line that says how many tokens it left out. Measured once, on
+                            gpt-6.2-astra at high effort, codex-cli 0.177.4, 2026-12-15, by printing
+                            numbered lines 9 and 121 bytes wide: about 20,000 bytes were kept from the
+                            start and 19,700 from the end, the same at both widths. Codex sets its cut for
+                            each model, and gpt-6.2-sol, tools/readtrial.py's tier, was not measured
     gemini    agy -p        the prompt as an argument, which is what caps a prompt's length; default
                             mode, which asks before an edit or a command, and in a headless run a call
                             that asks is refused and the run goes on (not plan mode, which is for
@@ -169,6 +176,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import gatelog
+import pins
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / "harness" / "models.toml"
@@ -250,6 +258,9 @@ LOOK_VERBS = (
     "where a Python file defines NAME, with its signature, and each place one uses it. FOLDER is a path from the "
     "repository root and optional in all three, and it, WORD and NAME are letters, digits and `_ . / : -` alone."
 )
+# How many bytes of one command's output a Codex worker is shown before the middle is cut: about 10,000 tokens,
+# Codex counting a token as about 4 bytes. The module's docstring has how it was measured, and on which model.
+CODEX_CUT = 40_000
 # What a worker reads with under the flags `_command()` gives its CLI: a prompt tells its worker, so that it
 # makes no other call. One set for all three, each line saying how its CLI does it. A flag that moves in
 # `_command()` moves its line here.
@@ -265,8 +276,13 @@ READS = {
     ),
     "chatgpt": (
         "shell commands that only read, in a sandbox that refuses a write: print a file, list a folder, "
-        f"search the repository. Among them the lookup: {LOOK_VERBS} The folders the three CLIs keep their own "
-        "files in, and the system's temporary folder, are refused to a read as well."
+        f"search the repository. Among them the lookup: {LOOK_VERBS} Search with `rg`, as in `rg -n WORD FOLDER`, "
+        "which prints `path:line:text` for each line that holds WORD. The folders the three CLIs keep their own "
+        "files in, and the system's temporary folder, are refused to a read as well. One command's output longer "
+        f"than about {CODEX_CUT:,} bytes is cut in its middle: you are shown its start and its end, and a line "
+        "saying how many tokens were left out between them. So read a long file in parts, each shorter than that: "
+        "`rg -n WORD FILE` for the lines you want, or `Get-Content FILE | Select-Object -Skip N -First M` for M "
+        "lines after the first N."
     ),
     "gemini": (
         "`read_file`: open a file by its path. And `run_command` for one command alone, typed exactly as "
@@ -793,13 +809,15 @@ def _forget(conversation: str) -> str:
 
 def worker_env(vendor: str, folder: Path, dispatch_id: str) -> dict[str, str]:
     """The environment a worker's CLI is started in: this one's, less the lead's session, every gh token and git's
-    variables that name a repository's parts, so that its git reads the copy it runs in and no other.
+    variables that name a repository's parts, so that its git reads the copy it runs in and no other. Its PATH is
+    `pins.environment()`'s, so a tool tools/pins.toml pins, `rg` among them, is found as verify finds it, even from
+    a shell opened before it was installed.
 
     `folder` is the run's own, and gh's config folder for the worker is made empty inside it. The worker's hooks
     write to this checkout's logs, and no Python it starts leaves a compiled file in its copy.
     """
     dropped = {*LEAD_SESSION, *GH_TOKENS, *_git_locals()}
-    env = {key: value for key, value in os.environ.items() if key not in dropped}
+    env = {key: value for key, value in pins.environment().items() if key not in dropped}
     # An empty folder, and not the variable dropped: with none set, gh reads the user's own folder, and whatever
     # account is signed in there.
     signed_out = folder / "gh"

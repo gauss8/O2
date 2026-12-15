@@ -221,6 +221,11 @@ class Profile(unittest.TestCase):
                     self.assertIn(folder / "tmp" / dispatch.RUNS, refused)
                     self.assertIn(folder / "tmp" / "claude", refused)
 
+    def test_cargos_programs_are_in_no_folder_the_profile_refuses(self) -> None:
+        # `rg`, which READS gives a Codex worker, is installed there.
+        cargo = (Path.home() / ".cargo" / "bin").resolve()
+        self.assertFalse([folder for folder in dispatch._unread() if cargo.is_relative_to(folder)])
+
     def test_a_copy_is_made_in_no_folder_the_profile_refuses(self) -> None:
         # codex reads the AGENTS.md of the folder it runs in before it grants its sandbox a read of that folder.
         home = Path.home().resolve() / dispatch.COPIES
@@ -232,6 +237,26 @@ class Profile(unittest.TestCase):
             (Path(temporary) / dispatch.RUNS).write_text("a file, not a folder", encoding="utf-8")
             with mock.patch.object(dispatch.tempfile, "gettempdir", return_value=temporary):
                 self.assertIsNone(dispatch._runs_home())
+
+
+class Environment(unittest.TestCase):
+    """A worker's PATH is the one verify's tools are found on, whatever shell started its caller."""
+
+    def test_a_worker_has_cargos_programs_on_path_when_the_shell_lacks_them(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            folder = Path(home).resolve()
+            cargo = folder / ".cargo" / "bin"
+            cargo.mkdir(parents=True)
+            (folder / "run").mkdir()
+            dispatch._git_locals()  # asked of git while git is still on PATH; kept for the run
+            with (
+                mock.patch.object(dispatch.Path, "home", return_value=folder),
+                mock.patch.dict(os.environ, {"PATH": str(folder / "elsewhere")}),
+            ):
+                env = dispatch.worker_env("chatgpt", folder / "run", "0" * 32)
+        self.assertIn(str(cargo), env["PATH"].split(os.pathsep))
+        self.assertIn(str(folder / "elsewhere"), env["PATH"].split(os.pathsep))
+        self.assertEqual(env[dispatch.INSIDE], "1")
 
 
 class Flags(unittest.TestCase):
