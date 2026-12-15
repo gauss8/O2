@@ -98,7 +98,14 @@ gets the state line (`state: branch B; tree T; staged: ...; not staged: ...; nex
 capped at 10 paths and untracked paths count as not staged, and the path of the full output. A run that finds
 the file held open by another run in the same checkout keeps its own `local/out/verify-PID.txt`.
 
-1. The pinned tools: the Rust toolchain, the Vulkan SDK and its `slangc`, ast-grep, the cargo ones.
+1. The pinned tools: the Rust toolchain, the Vulkan SDK and its `slangc`, ast-grep, the cargo ones. A pin is met
+   only when its version appears whole in what the tool prints: no digit or dot right before it, no digit, or dot
+   and digit, right after it, and no hyphen and letter right after it (`at_pin` in `tools/pins.py`). So 1.14.1 is
+   not met by 1.14.10, 11.14.1 or the prerelease 1.14.1-rc.1, and 2026.17 is not met by 2026.170 or 2026.17.1,
+   while slangc's `2026.17-25-gc7954ebd1`, the commits since its release tag, is. This holds for every row and
+   for rustc's pin in `rust-toolchain.toml`. Tried on 2026-12-15 in a scratch clone: with `at_pin` put back to a
+   substring match, `tooltest` failed on the tests of `tools/tests/test_pins.py`; with the refusal of a hyphen and a
+   letter taken out, its test of 1.14.1-rc.1 failed; each put back, they passed.
 2. `cargo fmt --check`.
 3. `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 4. `cargo doc --workspace --no-deps --document-private-items --locked`. rustdoc's lints run only in a doc
@@ -109,12 +116,12 @@ the file held open by another run in the same checkout keeps its own `local/out/
    the generated file is stale.
 8. GPU tests on the target card with the validation layer on: any validation error fails the run.
 9. Kernel checks: each GPU kernel's result against its CPU reference, within a stated tolerance.
-10. `cargo deny check`.
+10. `cargo deny check`, then `cargo shear --deny-warnings --locked`.
 11. The harness checks (`tools/check`), whole tree.
 12. Record the verified tree.
 
-Steps 2 to 5 and 10, the five Rust steps (`fmt`, `clippy`, `docs`, `test`, `deps`), are skipped when no Rust-owned
-path differs between the tree and either of two trees: where the branch left `origin/main`, read from the
+Steps 2 to 5 and 10, the six Rust steps (`fmt`, `clippy`, `docs`, `test`, `deps`, `shear`), are skipped when no
+Rust-owned path differs between the tree and either of two trees: where the branch left `origin/main`, read from the
 remote-tracking ref `refs/remotes/origin/main` that `git show-ref --verify` finds, so that a local branch of a
 similar name is never taken for it, with no network; or the tree in this worktree's record, the tree `verify` last
 passed here. The record is used only when it can be read and its tree is a full object id; otherwise it is passed
@@ -125,6 +132,14 @@ file; a `Cargo.toml` or `Cargo.lock` anywhere; anything under `.cargo/`, `.confi
 by both its paths, and a submodule's commit by its path. A skipped step has no step entry in the run's record, and
 the record lists it under `skipped`. The cost accepted with `deps` skipped: a new advisory against a pinned crate is
 first seen on the next change that runs the Rust steps.
+
+The `shear` step runs `cargo shear --deny-warnings --locked` after `deps`, with the pinned tool `cargo-shear` 1.14.1
+(`tools/pins.toml`). It fails on a dependency (normal, dev or build) that a crate's manifest lists and no code uses,
+and on a `[workspace.dependencies]` row that no member takes (built 2026-12-15, issue #120). Tried once on
+2026-12-15 in a scratch clone: `glam` 0.34 added to `crates/engine/Cargo.toml`'s `[dependencies]`, with its lock
+updated and used by no code, made `verify` pass `fmt` through `deps` and stop at `shear` with exit 1, naming
+`unused dependency glam`. Separately, an unused `glam` row under `[workspace.dependencies]` in the root `Cargo.toml`
+made `cargo shear` alone report `unused workspace dependency` with exit 1.
 
 `python tools/verify.py --if-changed` is what `pre-push` runs. When the working tree is the one the record holds,
 only the `harness` step (step 11) runs, since its `secret` and commit checks read the commits a push sends, not the
@@ -240,6 +255,14 @@ Agreed by Tyler on 2026-12-06. The evidence for each is in
 | A vulnerable, yanked, unmaintained or unsound crate; licence; source | `deny.toml` |
 | A release too new to trust | `.cargo/config.toml`, a seven-day publish age |
 | An invented crate name: a direct dependency, normal, dev or build, that is not on the approved list | the `crate-approved` check, run by `python tools/check` and so by `verify`, against `tools/check/crates.toml` (built 2026-12-14, issue #119) |
+| An unused dependency | verify's `shear` step, `cargo shear --deny-warnings --locked`, pinned 1.14.1; rule id `unused-deps`, which `python tools/check --list` prints (built 2026-12-15, issue #120) |
+
+cargo shear honours its own ignore list: `ignored = [...]` under `[package.metadata.cargo-shear]` or
+`[workspace.metadata.cargo-shear]`, and a crate listed there passes the step. Its failure output advises that
+ignore list, and no gate refuses the list yet, so it is one more case of "A gate quietly weakened" under "Next"
+(parent issue #43). cargo-shear 1.14.1 builds and runs on Windows 11: installed with the pin's install line,
+`cargo shear --version` printed `Version: 1.14.1`, and on the tree it reported no issue and exited 0 (tried
+2026-12-15).
 
 **Next: gates that need no engine code.** Each is a new rule id, and each check carries its own rule line.
 The gates still to build are under parent issue #43, which stays open until they are in place (Tyler,
@@ -250,7 +273,6 @@ The gates still to build are under parent issue #43, which stays open until they
 | Shapes clippy has no lint for: `unsafe impl Send`/`Sync`, an empty `Err` arm, `Arc<Mutex<…>>` and `Rc<RefCell<…>>`, `allow` inside `cfg_attr` | ast-grep rules in `tools/rules/`, one id each, run by a check |
 | A run that reads the wall clock | `clippy.toml` ban on `Instant::now` and `SystemTime::now`; the one place that reads the clock lifts it with `#[expect]` and its reason (issue #21) |
 | A gate quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set. The root config's `rustc-wrapper = "sccache"` is allowed: the lead's note on issue #166, not Tyler's | a Python check |
-| An unused dependency | `cargo shear --deny-warnings`, a new pin (issue #5) |
 | Stray files: `*.bak`, `*.orig`, `*_v2.rs`, empty files | a Python check |
 | A secret in a pushed commit | built 2026-12-07: the `secret` check, run by `verify` and so by `pre-push` |
 
@@ -1666,8 +1688,8 @@ From the stack study, and accepted by Tyler:
   3.10 lacks `tomllib`, which `tools/pins.py` imports, and 3.11 is not installed. The refusal was tried only by the
   test in `tools/tests/test_verify.py` that raises the floor above the running Python, with a stand-in for
   `subprocess.run`.
-- Whether ast-grep parses Slang, and whether `cargo shear`, `cargo careful`, `loom` and `shuttle` run on
-  Windows; none was installed or run.
+- Whether ast-grep parses Slang, and whether `cargo careful`, `loom` and `shuttle` run on Windows; none was
+  installed or run.
 - Whether the Antigravity CLI can run `gh` inside its sandbox at all. Codex's was probed once, as a worker
   that `tools/dispatch.py` started: the idle queue's lines below have what it did.
 - Whether a review can be more than a comment. Every CLI's `gh` runs as the account that opens the pull

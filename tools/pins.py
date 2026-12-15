@@ -14,6 +14,7 @@ does not have them on PATH yet.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,13 @@ def version_output(command: list[str], env: dict[str, str]) -> str | None:
     return (done.stdout + done.stderr).strip() if done.returncode == 0 else None
 
 
+def at_pin(version: str, output: str) -> bool:
+    """Whether `output` names `version` whole: no digit or dot before it, and after it no digit, no dot and digit,
+    and no hyphen and letter, so that a pin of 1.14.1 is not met by 1.14.10, 11.14.1 or the prerelease 1.14.1-rc.1,
+    nor 2026.17 by 2026.170. slangc's `2026.17-25-g…`, the commits since its release tag, still meets its pin."""
+    return re.search(rf"(?<![\d.]){re.escape(version)}(?!\.?\d|-[A-Za-z])", output) is not None
+
+
 def faults() -> list[str]:
     """One line per tool that is missing or off its pin; prints a line per tool that is right."""
     env = environment()
@@ -82,7 +90,7 @@ def faults() -> list[str]:
         output = version_output(row["command"], env)
         if output is None:
             found.append(f"{name}: not found. Install: {row['install']}")
-        elif row["version"] not in output:
+        elif not at_pin(row["version"], output):
             first = output.splitlines()[0] if output else "(no output)"
             found.append(f"{name}: pinned to {row['version']}, found '{first}'. Install: {row['install']}")
         else:

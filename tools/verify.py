@@ -13,10 +13,11 @@ The steps, each a gate with two exceptions, both below:
     docs      cargo doc for the workspace, private items in and dependencies out: rustdoc's lints run here alone
     test      cargo nextest, then the doc tests nextest does not run
     deps      cargo deny check
+    shear     cargo shear: a crate a manifest lists that no code uses, a workspace row no member takes included
     harness   every harness rule over the whole tree (tools/check)
     record    note the tree that passed, so another tool can tell whether the tree has changed since
 
-The first exception: the five Rust steps, fmt, clippy, docs, test and deps, are skipped when no Rust-owned
+The first exception: the six Rust steps, fmt, clippy, docs, test, deps and shear, are skipped when no Rust-owned
 path differs between the tree and either of two trees whose Rust-owned files have passed: where the branch
 left origin/main (the remote-tracking ref; verify never uses the network), and the tree verify last passed in
 this worktree. A path is Rust-owned when a change to it can change what those steps check or how they run:
@@ -110,6 +111,9 @@ STEPS: list[tuple[str, list[list[str]]]] = [
         ],
     ),
     ("deps", [["cargo", "deny", "check"]]),
+    # The rule `unused-deps`: a crate a manifest lists, as a dependency of any kind or a workspace row, is one its
+    # code uses, since a model that changes its approach leaves the crate it added behind. Warnings fail it.
+    ("shear", [["cargo", "shear", "--deny-warnings", "--locked"]]),
     (HARNESS := "harness", [[PYTHON, "tools/check"]]),
 ]
 # The remote-tracking ref in full: a local branch named origin/main would take the short name.
@@ -117,7 +121,7 @@ MAIN = "refs/remotes/origin/main"
 AGAIN = "--if-changed"
 # A full object id, SHA-1 or SHA-256.
 OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
-RUST = ("fmt", "clippy", "docs", "test", "deps")
+RUST = ("fmt", "clippy", "docs", "test", "deps", "shear")
 # The Rust-owned paths, as the docstring lists them: by name at any depth, by whole path, and by folder.
 RUST_NAMES = ("Cargo.toml", "Cargo.lock")
 RUST_FILES = (
