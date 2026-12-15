@@ -249,7 +249,7 @@ The gates still to build are under parent issue #43, which stays open until they
 |---|---|
 | Shapes clippy has no lint for: `unsafe impl Send`/`Sync`, an empty `Err` arm, `Arc<Mutex<…>>` and `Rc<RefCell<…>>`, `allow` inside `cfg_attr` | ast-grep rules in `tools/rules/`, one id each, run by a check |
 | A run that reads the wall clock | `clippy.toml` ban on `Instant::now` and `SystemTime::now`; the one place that reads the clock lifts it with `#[expect]` and its reason (issue #21) |
-| A gate quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set | a Python check |
+| A gate quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set. The root config's `rustc-wrapper = "sccache"` is allowed: the lead's note on issue #166, not Tyler's | a Python check |
 | An unused dependency | `cargo shear --deny-warnings`, a new pin (issue #5) |
 | Stray files: `*.bak`, `*.orig`, `*_v2.rs`, empty files | a Python check |
 | A secret in a pushed commit | built 2026-12-07: the `secret` check, run by `verify` and so by `pre-push` |
@@ -875,6 +875,13 @@ in-person checks sit once they resume is not decided.
   has uncommitted changes is a `--` line: the changes may be another lead's work, and are left as they are. A clean
   one reads that it can go, unless a lead has just started in it. When git cannot say what is uncommitted there,
   the line says so.
+
+- A worktree builds into its own `target/`, and the root `.cargo/config.toml` wraps every rustc call in the pinned
+  compiler cache (`rustc-wrapper = "sccache"`, row `sccache` of `tools/pins.toml`), so a dependency compiled from the
+  same inputs in any worktree is taken from one cache on the machine. A crate under `crates/` is compiled again in
+  each worktree: the cache keeps no incremental compile, and its key holds the worktree's path. Clippy's runs over the
+  workspace crates are never cached. The pick is the lead's, under Tyler's ruling of 2026-12-14 (issue #166); its
+  measurements are under "Not checked".
 
 **What an issue is**
 
@@ -1932,6 +1939,18 @@ From the stack study, and accepted by Tyler:
   issue #85 added the removal of a landed worktree; that removal is under "Not checked" with its trials. Not
   tried: a push from a worktree, so `tools/land.py` opening and merging a pull request from one. Read from its
   code, it finds `verify`'s record for the worktree it runs in.
+- The worktree build cache (2026-12-14, issue #166). Measured in scratch worktrees on Tyler's PC, Windows, Rust 1.100.1,
+  over `verify`'s compiling commands (clippy, doc, nextest, doc tests). On today's tree, one crate with no
+  dependencies, every case took 1.0 to 1.6 s. With the planned engine crates (ash, gpu-allocator, winit, glam,
+  tracy-client) added as dependencies in scratch, two runs each: a cold build 24.0 and 26.1 s; with one shared target
+  folder, the second worktree's first build 1.5 and 1.7 s; with the compiler cache, the first worktree's build, filling
+  the cache, 36.0 and 40.1 s, and the second worktree's first build 12.2 and 12.8 s. The shared folder failed the
+  two-verifies-at-once box: a worktree whose test was unchanged ran the test binary another had built from changed code.
+  With the cache, two worktrees with differing engine code ran `python tools/verify.py` at once from a stopped server, and
+  both passed, each running only its own test. Through `verify` in that scratch, the Rust steps' compiles took 24.3 s
+  cold without the cache, 39.3 s in the first worktree filling it, and 14.6 s in the second worktree's first verify, which
+  took 58 of its compiles from it. Accepted: a build that fills the cache is about half again as slow as a cold one; on
+  today's tree it gains nothing; the first build after its server has idled out (10 minutes) pays about 2 s to start it.
 - The fresh start of a lead in Claude Code, `work-issue`'s section 0 (2026-12-13). Tried once, in the build of
   issue #92 itself, by a native subagent started this way. The lead was given the instruction files without
   reading them. It ran `tools/doctor.py`, `tools/verify.py` and `tools/review.py`, and started the `doc-keeper`

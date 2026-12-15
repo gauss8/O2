@@ -30,3 +30,8 @@ install = "winget install --id ast-grep.ast-grep -e --version 0.51.1"
 command = ["slangc", "-version"]
 version = "2026.17"
 install = "winget install --id KhronosGroup.VulkanSDK -e --version 1.4.363.0   (Slang ships in the Vulkan SDK)"
+
+[sccache]
+command = ["sccache", "--version"]
+version = "0.21.0"
+install = "cargo install --locked --no-default-features sccache@0.21.0   (run sccache --stop-server first if one is installed: Windows will not replace a running program)"

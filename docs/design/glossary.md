@@ -182,6 +182,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **worktree field** — `worktree` or `target_worktree`: the two fields of a session log record that name a
   worktree. `worktree` names the one that holds the session's working folder; `target_worktree` names the one
   that holds the path a tool call is aimed at, when there is one.
+- **target folder** — the `target/` that cargo builds one checkout or worktree into. Each worktree has its own.
+- **compiler cache** — sccache, which the root `.cargo/config.toml` sets to wrap every rustc call (`rustc-wrapper`).
+  It keeps compiled output in one local cache that every checkout on the machine shares.
 - **landing gate** — the review a change gets once `verify` has passed and before Tyler is asked for the
   commit.
 - **review** — every reading of one change, with the findings and what became of each.
