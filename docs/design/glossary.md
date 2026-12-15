@@ -77,6 +77,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **rule** — one sentence that a change must keep, stated once, in the place that holds it.
 - **rule tier** — where a rule lives, lowest first: a gate; a folder file or a skill; a line in the root
   file. A rule enters at the lowest one that holds it.
+- **state line** — the line that `verify` and the bare `review` end with: `state:` and the branch, the tree, what is staged and not staged, and the next step. It is what a lead reads after either, in place of git's own status.
 - **gate** — anything a machine holds a rule with: a check, a lint row, a step of `verify`, a guard.
 - **check** — a gate written in Python under `tools/check/` and registered under a rule id.
   `python tools/check --list` prints each with its rule.

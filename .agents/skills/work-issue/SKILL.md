@@ -29,14 +29,14 @@ Run `gh issue view NN`, then with `--comments`.
 - `python tools/issue.py --ready` lists it; a blocked or `needs-dev` issue does not start: tell Tyler.
 - List the gate files it changes; ask him by path for each his message did not name; build the rest.
 
-Done when you can say what will show each box, and which gate files his message named.
+Done when you can say what shows each box, and which gate files he named.
 
 ## 3. Branch
 
 Run `git worktree add local/wt/NN -b NN-short-name --no-track origin/main`, and work only there. If the
 branch exists, use or add its worktree. Then step 1 again.
 
-Done when `git status -sb` shows that branch.
+Done when doctor shows that branch.
 
 ## 4. Build
 
@@ -55,20 +55,20 @@ Done when each box that a file can show is met.
 ## 5. Verify
 
 Build checking only what it touches; `python tools/verify.py` runs whole before step 6 and after each later
-edit, `docs/` too. Fix what fails.
+edit, `docs/` too. Read its `state:` line, not git's `status`, `diff` or `worktree`.
 
 Done when it passes.
 
 ## 6. Review
 
-Run `python tools/review.py`, reading previews, and again after each thing it asks for. What the review leaves
-open goes to Tyler, as does `--without`.
+Run `python tools/review.py`, reading previews and its `state:` line, and again after each thing it asks for.
+What it leaves open goes to Tyler, as does `--without`.
 
-Done when `python tools/review.py --status` says the stamp stands, or no review is owed.
+Done when the stamp stands, or no review is owed.
 
 ## 7. Ask, then hand over the docs
 
-Put each question that waits on Tyler to him. A pass is filed under `needs-dev`; pass none yourself.
+Put each question still waiting to Tyler. A pass is filed under `needs-dev`; pass none yourself.
 
 Hand over the docs by `keep-docs`, and read the `doc-keeper`'s report. Say which
 of Tyler's answers were rulings.

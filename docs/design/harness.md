@@ -90,7 +90,13 @@ this tree gets one here first, on Tyler's word.
 ## The floor: `verify` and the git hooks
 
 `python tools/verify.py` is the one check, run by `pre-push` for every CLI. Steps stop at the first
-failure and nothing is piped.
+failure. Nothing a step prints reaches the terminal as it runs: the step's own output, its commands' output
+included (stdout and stderr merged, read as UTF-8 with replacement), goes to `local/out/verify.txt`, which
+each run writes anew and which grows as the steps print. On a pass the terminal gets one line of counts
+(steps run, steps skipped, tests, seconds); on a failure it gets the failing step in full. Either way it then
+gets the state line (`state: branch B; tree T; staged: ...; not staged: ...; next: ...`), where each list is
+capped at 10 paths and untracked paths count as not staged, and the path of the full output. A run that finds
+the file held open by another run in the same checkout keeps its own `local/out/verify-PID.txt`.
 
 1. The pinned tools: the Rust toolchain, the Vulkan SDK and its `slangc`, ast-grep, the cargo ones.
 2. `cargo fmt --check`.
@@ -1300,11 +1306,20 @@ the gate was not tried.
   `-- VENDOR has ended and gives no preview: <why>`. Once the tree outside `docs/` is seen to have moved, no report
   of the run counts and every preview of it is void, printed as `!! ... every preview of it is void`; a tree seen
   to have moved at a preview voids the run even if it is moved back before the last run ends. A preview goes to
-  the command's output and to no file the script writes; what the lead's CLI keeps of that output is in a folder a
+  the command's output and to no file while a reviewer reads; what the lead's CLI keeps of that output is in a folder a
   Codex worker is refused ("What a worker reads with"), and the lead keeps it out of the checkout. It is provisional: nothing is saved until every run has ended, so no
   preview can be closed (`--fixed`, `--dismiss`), waived (`--without`) or earn a stamp, and a second command still
   waits on the review's lock. Findings are numbered in the order their reports came in, and a preview's number is
-  the one its finding keeps. `python tools/review.py --scratch` makes a scratch clone of the tree that `verify`
+  the one its finding keeps. Only the bare step (`python tools/review.py`, with its `--author`, `--issue`,
+  `--without`, `--restart` and `--timeout`) ends with output in `local/out/review.txt`: on exit 0 the terminal gets
+  one line of counts and the state line (next: `the docs hand-over and the build report`), then the path; on any
+  other exit it gets the whole step, then the state line (next: `what the lines above ask, then python tools/review.py`),
+  then the path. The file is written only once the step has ended, and the one from the step before is removed as a
+  step starts; a step whose file cannot be removed runs no reviewer, so while a reviewer reads no file in the
+  checkout holds another's findings. A step that passed fails (exit 1) when, as it ends, the working tree is no
+  longer the one it read, or the stamp does not stand for that tree from where the branch now leaves `origin/main`.
+  The other forms (`--fixed`, `--dismiss`, `--status`, `--scratch`, `--tally`, `--same`, `--apart`, `--confirmed`)
+  print as before. `python tools/review.py --scratch` makes a scratch clone of the tree that `verify`
   passed, under the system's temporary folder, `o2-scratch/`, made by `dispatch.clone_tree()` as a worker's copy is, outside the repository where the reviewers read; it
   is refused when that folder is inside the repository, and for a tree `verify` has not passed. The clone shares
   the repository's objects and holds the change staged over the branch's commit. It is made whole or not at all,

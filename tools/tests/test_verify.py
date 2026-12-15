@@ -1,6 +1,7 @@
 """The tests of tools/verify.py: the tooltest step finds the tools' tests by name, not by a list, and a run that
-finds none fails verify; the five Rust steps are skipped when no Rust-owned path changed; and --if-changed checks
-a tree the record holds no further than its commits.
+finds none fails verify; the five Rust steps are skipped when no Rust-owned path changed; --if-changed checks
+a tree the record holds no further than its commits; and a run ends with its counts or what failed, then the state
+line and the full output file's path.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -31,6 +32,7 @@ import verify  # noqa: E402
 # Each step whose run the stand-ins name; the record step is seen by the record it writes.
 EVERY = ["pins", *(name for name, _ in verify.STEPS)]
 NO_RUST = [name for name in EVERY if name not in verify.RUST]
+PYTHON_TESTS = "python -m unittest"
 BASE = {".gitignore": "/local/\n", "README.md": "# Sample\n", "tools/sample.py": "A = 1\n", "Cargo.toml": "[x]\n"}
 
 A_TEST = """import unittest
@@ -50,37 +52,29 @@ def tooltest_on(folder: Path) -> list[str]:
     return [*command[:start], str(folder), *command[start + 1 :]]
 
 
-def run_step(command: list[str]) -> tuple[int, str, str]:
-    """What verify's _commands() returns for the tooltest step, what it printed, and what the command printed."""
-    ran: list[subprocess.CompletedProcess[str]] = []
-    real = subprocess.run
-
-    def captured(*args: object, **given: object) -> subprocess.CompletedProcess[str]:
-        done = real(*args, **given, capture_output=True, text=True)
-        ran.append(done)
-        return done
-
+def run_step(command: list[str]) -> tuple[int, str]:
+    """What verify's _commands() returns for the tooltest step, and what it printed, the command's output with it."""
     out = io.StringIO()
-    with mock.patch.object(verify.subprocess, "run", captured), contextlib.redirect_stdout(out):
+    with contextlib.redirect_stdout(out):
         code = verify._commands(verify.TOOLTEST, [command], verify.pins.environment())
-    child = "".join(done.stdout + done.stderr for done in ran)
-    return code, out.getvalue(), child
+    return code, out.getvalue()
 
 
 class Tooltest(unittest.TestCase):
     def test_a_test_file_is_found_by_its_name_and_counted(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "test_found.py").write_text(A_TEST, encoding="utf-8")
-            code, said, child = run_step(tooltest_on(Path(folder)))
-        self.assertEqual((code, said), (0, ""))
-        self.assertIn("Ran 1 test", child)
+            code, said = run_step(tooltest_on(Path(folder)))
+        self.assertEqual(code, 0, said)
+        self.assertIn("Ran 1 test", said)
+        self.assertNotIn("FAILED", said)
 
     def test_a_run_that_finds_no_test_fails_and_says_so(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "found_by_no_name.py").write_text(A_TEST, encoding="utf-8")
-            code, said, child = run_step(tooltest_on(Path(folder)))
+            code, said = run_step(tooltest_on(Path(folder)))
         self.assertEqual(code, verify.NO_TESTS_RAN)
-        self.assertIn("NO TESTS RAN", child)
+        self.assertIn("NO TESTS RAN", said)
         self.assertIn(f"FAILED: {verify.TOOLTEST} (exit {verify.NO_TESTS_RAN})", said)
         self.assertIn("it found no test", said)
 
@@ -88,7 +82,7 @@ class Tooltest(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch.object(verify, "FINDS_NONE", (sys.version_info.major + 1, 0)),
-            mock.patch.object(verify.subprocess, "run") as run,
+            mock.patch.object(verify, "_run") as run,
             contextlib.redirect_stdout(out),
         ):
             code = verify._commands(verify.TOOLTEST, [["python", "-m", "unittest"]], {"PATH": ""})
@@ -98,8 +92,7 @@ class Tooltest(unittest.TestCase):
 
     def test_another_step_s_exit_5_is_not_read_as_no_test(self) -> None:
         out = io.StringIO()
-        done = subprocess.CompletedProcess(["cargo"], verify.NO_TESTS_RAN)
-        with mock.patch.object(verify.subprocess, "run", return_value=done), contextlib.redirect_stdout(out):
+        with mock.patch.object(verify, "_run", return_value=verify.NO_TESTS_RAN), contextlib.redirect_stdout(out):
             code = verify._commands("fmt", [["cargo", "fmt"]], {"PATH": ""})
         self.assertEqual(code, verify.NO_TESTS_RAN)
         self.assertNotIn("found no test", out.getvalue())
@@ -135,7 +128,8 @@ class Skips(unittest.TestCase):
     """verify's run on a scratch repository: which steps run, by name, and what it printed."""
 
     def setUp(self) -> None:
-        held = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_")}
+        # The pre-push hook's O2_SOURCE too, which changes the next step the state line names.
+        held = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_") or key == gatelog.SOURCE}
         self.addCleanup(os.environ.update, held)
         held_out = (("GIT_CONFIG_GLOBAL", os.devnull), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ATTR_NOSYSTEM", "1"))
         for key, value in held_out:
@@ -177,12 +171,15 @@ class Skips(unittest.TestCase):
         self.git("commit", "-q", "-m", subject)
 
     def verify(self, *args: str) -> tuple[int, list[str], str]:
-        """verify's exit code, the steps it ran, and what it printed."""
+        """verify's exit code, the steps it ran, and what it printed in full: its full output file. What reached
+        the terminal is kept in self.console."""
         self.ran.clear()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = verify.main(list(args))
-        return code, list(self.ran), out.getvalue()
+        self.console = out.getvalue()
+        full = self.root / verify.OUT / "verify.txt"
+        return code, list(self.ran), full.read_text(encoding="utf-8") if full.exists() else ""
 
     def test_a_change_with_no_rust_owned_path_runs_no_rust_step(self) -> None:
         self.put({"tools/sample.py": "A = 2\n", "docs/a.md": "# A\n"})
@@ -302,10 +299,101 @@ class Skips(unittest.TestCase):
         self.assertEqual(self.verify()[1], EVERY)
         self.assertEqual(self.verify()[1], NO_RUST)
 
+    def test_a_pass_prints_its_counts_the_state_line_and_the_path_alone(self) -> None:
+        def step(name: str, *_: object) -> int:
+            self.ran.append(name)
+            # A test may print a count of its own: unittest's is the last.
+            print(f"{name} said this\n" + ("Ran 1 test\nRan 7 tests in 0.5s\n\nOK" if name == verify.TOOLTEST else ""))
+            return 0
+
+        self.put({"tools/sample.py": "A = 2\n", "tools/new.py": "B = 1\n"})
+        self.git("add", "tools/new.py")
+        with mock.patch.object(verify, "_commands", side_effect=step):
+            code, ran, full = self.verify()
+        self.assertEqual((code, ran), (0, NO_RUST), self.console)
+        tree = verify.recorded()[0]
+        counts, state, path = self.console.splitlines()
+        self.assertRegex(counts, r"^verify passed: 5 steps \(pins, tools, tooltest, harness, record\), 5 skipped "
+                         r"\(fmt, clippy, docs, test, deps\), 7 tests, \d+ s$")
+        self.assertEqual(
+            state,
+            f"state: branch 162-sample; tree {tree[:12]}; staged: tools/new.py; not staged: tools/sample.py; next: "
+            "python tools/review.py, which says if no review is owed or its stamp stands",
+        )
+        self.assertEqual(path, "full output: local/out/verify.txt")
+        # The full output file holds what the terminal did not: each step's heading and what it printed.
+        for name in NO_RUST:
+            self.assertIn(f"== {name}\n", full)
+        self.assertIn("tools said this", full)
+        self.assertIn("no Rust-owned path differs", full)
+        # Run by the pre-push hook, the next step is the push.
+        with mock.patch.dict(os.environ, {gatelog.SOURCE: "pre-push"}):
+            self.verify(verify.AGAIN)
+        self.assertTrue(self.console.splitlines()[1].endswith("; next: the push goes on"), self.console)
+
+    def test_a_failure_prints_the_failing_step_in_full_and_no_other(self) -> None:
+        def step(name: str, *_: object) -> int:
+            self.ran.append(name)
+            print(f"{name} said this")
+            if name == verify.TOOLTEST:
+                print(f"line two of {name}\nFAILED: {name} (exit 3): {PYTHON_TESTS}")
+                return 3
+            return 0
+
+        self.put({"tools/sample.py": "A = 2\n"})
+        with mock.patch.object(verify, "_commands", side_effect=step):
+            code, ran, full = self.verify()
+        self.assertEqual((code, ran), (3, ["pins", "tools", verify.TOOLTEST]), self.console)
+        *failed, state, path = self.console.splitlines()
+        self.assertEqual(
+            failed,
+            ["== tooltest", "tooltest said this", "line two of tooltest", f"FAILED: tooltest (exit 3): {PYTHON_TESTS}"],
+        )
+        self.assertEqual(state.split("; next: ")[1], "fix the tooltest step, then python tools/verify.py")
+        self.assertIn("; not staged: tools/sample.py;", state)
+        self.assertEqual(path, "full output: local/out/verify.txt")
+        self.assertIn("tools said this", full)
+
+    def test_a_full_output_file_another_run_holds_open_leaves_this_run_one_of_its_own(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n"})
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("held open by another run")):
+            code, _, _ = self.verify()
+        self.assertEqual(code, 0, self.console)
+        own = f"local/out/verify-{os.getpid()}.txt"
+        self.assertEqual(self.console.splitlines()[-1], f"full output: {own}")
+        self.assertIn("== harness", (self.root / own).read_text(encoding="utf-8"))
+
+    def test_the_state_line_names_each_path_staged_and_not_and_counts_past_its_limit(self) -> None:
+        self.git("mv", "README.md", "READ.md")
+        self.put({"tools/sample.py": "A = 2\n"})
+        self.git("add", "tools/sample.py")
+        self.put({"tools/sample.py": "A = 3\n", "docs/new.md": "# New\n"})
+        state = verify.state_line(self.root, "a" * 40, "the next one")
+        self.assertEqual(
+            state,
+            f"state: branch 162-sample; tree {'a' * 12}; staged: READ.md, README.md, tools/sample.py; "
+            "not staged: tools/sample.py, docs/new.md; next: the next one",
+        )
+        self.put({f"docs/{index:02}.md": "# A\n" for index in range(verify.LISTED + 2)})
+        state = verify.state_line(self.root, "", "the next one")
+        self.assertIn("; tree not read; ", state)
+        self.assertIn("docs/08.md and 4 more; next:", state)
+        self.git("switch", "-q", "--detach")
+        self.assertTrue(verify.state_line(self.root, "", "x").startswith("state: branch (detached); "))
+        # A path with a control character is quoted, and reads otherwise than a path that spells its escape.
+        listed = "A  a\nb\0A  a\\nb\0"
+        with mock.patch.object(verify, "_out", side_effect=["main\n", listed]):
+            state = verify.state_line(self.root, "", "x")
+        self.assertIn('staged: "a\\nb", a\\nb; not staged: none', state)
+        # With no git to ask, the line still ends the run.
+        with mock.patch.object(verify.subprocess, "run", side_effect=FileNotFoundError("no git")):
+            state = verify.state_line(self.root, "", "x")
+        self.assertTrue(state.startswith("state: branch not read (no git); tree not read; git status failed"), state)
+
     def test_an_unknown_argument_is_refused(self) -> None:
-        code, ran, said = self.verify("--all")
+        code, ran, _ = self.verify("--all")
         self.assertEqual((code, ran), (2, []))
-        self.assertIn("usage:", said)
+        self.assertIn("usage:", self.console)
 
 
 if __name__ == "__main__":
