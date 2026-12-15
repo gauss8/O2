@@ -1660,19 +1660,6 @@ def attempt_of(run: dict) -> dict:
     }
 
 
-def once(runs: list[dict]) -> list[dict]:
-    """The runs, each dispatch id kept once: a record copied into two files of the log is one attempt."""
-    seen: set[str] = set()
-    kept_once = []
-    for run in runs:
-        made = run.get("dispatch_id")
-        if made and made in seen:
-            continue
-        seen.add(made or "")
-        kept_once.append(run)
-    return kept_once
-
-
 def tallied(review: str, mine: list[dict], runs: list[dict]) -> dict:
     """One review's counts, and what each rests on, from its records in the review log and its runs."""
     findings = [record for record in mine if record.get("kind") == "finding"]
@@ -1700,7 +1687,7 @@ def tallied(review: str, mine: list[dict], runs: list[dict]) -> dict:
         known = all(turn(by_n[number]) in newer for number in group)
         rows.append({"findings": group, "state": state, "confirmed": sure, "known": known, "by": who})
     # In the order they ended, so that a run copied into an older file of the log is not taken for the first.
-    attempts = sorted((attempt_of(run) for run in once(runs)), key=lambda made: made["span"][1])
+    attempts = sorted((attempt_of(run) for run in dispatch.once(runs)), key=lambda made: made["span"][1])
     by_id = {made["id"]: made for made in attempts if made["id"]}
     missing, unjoined = [], []
     for record in readings:
@@ -1800,7 +1787,7 @@ def tally(wanted: str) -> int:
             reviews.setdefault(record["review"], []).append(record)
     tagged: dict[str, list[dict]] = {}
     other: Counter[str] = Counter()
-    for run in once(runs):
+    for run in dispatch.once(runs):
         named = (run.get("tags") or {}).get("review")
         if run.get("kind") == KIND and isinstance(named, str):
             tagged.setdefault(named, []).append(run)

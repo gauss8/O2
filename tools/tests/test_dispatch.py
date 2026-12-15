@@ -1,4 +1,5 @@
-"""The tests of tools/dispatch.py's held runs, the Codex worker's profile and agy's saved conversation.
+"""The tests of tools/dispatch.py's held runs, the Codex worker's profile, agy's saved conversation, and the usage
+report for one issue (`--issue NN`), read from logs written by hand.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -479,6 +480,275 @@ class Paths(unittest.TestCase):
             with mock.patch.object(dispatch, "ROOT", root):
                 dispatch._carry("The names folder: `local/names/t2`.", copy)
             self.assertEqual(list(copy.rglob("*")), [])
+
+
+ROOT = "C:/repo"
+HERE = f"{ROOT}/local/wt/7"
+THERE = f"{ROOT}/local/wt/8"
+
+
+def at(minute: int) -> str:
+    """A record's time, `minute` minutes into the issue's hour."""
+    return f"2026-06-01T12:{minute:02d}:00+0000"
+
+
+def logged_run(dispatch_id: str, minute: int, **more: object) -> dict:
+    """A run log record as `_entry` writes one: a Claude `pr-text` run on issue 7's branch, unless `more` says."""
+    return {
+        "at": at(minute),
+        "dispatch_id": dispatch_id,
+        "kind": "pr-text",
+        "vendor": "claude",
+        "model": "claude-model",
+        "effort": "high",
+        "cli": "stand-in 1.0",
+        "worktree": ROOT,
+        "status": "ok",
+        "seconds": 30.0,
+        "tags": {"branch": "7-sample"},
+        "usage": {},
+        "prompt": "the prompt",
+        "output": "the answer",
+        "error": "",
+        "changed": [],
+    } | more
+
+
+def hooked(minute: int, agent: str, worktree: str, aimed: str = "", **more: object) -> dict:
+    """A tool call's end in the session log, by the native subagent `agent`, or a session's own when it is ""."""
+    record = {
+        "at": at(minute),
+        "t": 0.0,
+        "kind": "tool",
+        "tool": "claude",
+        "source": "hook",
+        "worker": False,
+        "session": "s1",
+        "agent": agent,
+        "agent_type": "general-purpose" if agent else "",
+        "model": "claude-model" if agent else "",
+        "phase": "end",
+        "call": f"{agent}-{minute}-{aimed}",
+        "name": "Read",
+        "target": "",
+        "result": "ok",
+        "worktree": worktree,
+    }
+    if aimed:
+        record["target_worktree"] = aimed
+    return record | more
+
+
+class IssueUsage(unittest.TestCase):
+    """`--issue 7` over logs written by hand in a temporary folder that stands for the git directory."""
+
+    def setUp(self) -> None:
+        self.logs = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        self.enterContext(mock.patch.object(gatelog, "log_dir", return_value=self.logs))
+        # Reading the logs would move every real worktree's spool into the temporary folder.
+        self.enterContext(mock.patch.object(gatelog, "_sweep"))
+        self.enterContext(mock.patch.object(dispatch, "_landing", return_value=("not on origin/main", None)))
+
+    def write(self, name: str, *records: dict) -> None:
+        with (self.logs / name.format(month="2026-06")).open("a", encoding="utf-8") as log:
+            log.writelines(json.dumps(record) + "\n" for record in records)
+
+    def report(self) -> str:
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(dispatch.issue_usage(["7"]), 0)
+        return said.getvalue()
+
+    def test_a_failed_run_its_copy_and_a_retry_with_its_cache_inside_count_100(self) -> None:
+        failed = logged_run(
+            "a" * 32,
+            1,
+            status="failed",
+            usage={"input_tokens": 5, "cache_creation_input_tokens": 0, "output_tokens": 15},
+        )
+        retry = logged_run(
+            "b" * 32,
+            2,
+            usage={
+                "input_tokens": 10,
+                "cache_creation_input_tokens": 30,
+                "output_tokens": 40,
+                "cache_read_input_tokens": 30,
+            },
+        )
+        self.write(dispatch.NAME, failed, failed, retry)
+        said = self.report()
+        self.assertRegex(said, r"(?m)^pull request +pr-text +claude +claude-model +2 +1 +1  100$")
+        self.assertRegex(said, r"(?m)^all +2 +1 +1  100$")
+        self.assertRegex(said, r"(?m)^tokens: 100$")
+        self.assertIn("1 more record(s) carry the id of a run counted above", said)
+        # The cache writes inside the total and the cache reads beside it are each kept apart, once; the failed
+        # run reported no cache reads, so their count is partial.
+        self.assertRegex(said, r"(?m)^claude +claude-model +15 +55 +not given +30\+\? +30 +110\+\?$")
+
+    def test_a_run_another_issue_or_no_issue_names_adds_nothing(self) -> None:
+        self.write(
+            dispatch.NAME,
+            logged_run("a" * 32, 1, usage={"input_tokens": 1, "cache_creation_input_tokens": 2, "output_tokens": 3}),
+            logged_run("b" * 32, 2, tags={"branch": "8-other"}, worktree=THERE, usage={"total_tokens": 500}),
+        )
+        said = self.report()
+        self.assertRegex(said, r"(?m)^tokens: 6$")
+        self.assertIn("model runs: 0", said)
+
+    def test_a_shared_lead_a_worker_with_no_count_and_a_trial_leave_the_counts_partial(self) -> None:
+        self.write(
+            dispatch.NAME,
+            logged_run("a" * 32, 1, vendor="chatgpt", model="codex-model", usage={"total_tokens": 40}),
+            # A Gemini run whose usage lacks the total: unknown, never 0.
+            logged_run("b" * 32, 5, vendor="gemini", model="agy-model", usage={"input_tokens": 9, "output_tokens": 3}),
+            logged_run("c" * 32, 3, kind="readtrial", tags={}, vendor="gemini", usage={"total_tokens": 900}),
+        )
+        self.write(
+            gatelog.SESSIONS,
+            hooked(2, "lead", ROOT, HERE),
+            hooked(2, "lead", ROOT, name="Bash"),
+            # A lead whose calls name two issues' worktrees: each call goes by its own fields.
+            hooked(3, "shared", ROOT, HERE),
+            hooked(3, "shared", ROOT, THERE),
+            hooked(4, "shared", ROOT, name="Bash"),
+        )
+        said = self.report()
+        self.assertRegex(said, r"(?m)^pull request +pr-text +gemini +agy-model +1 +0 +0  unknown$")
+        self.assertRegex(said, r"(?m)^all +2 +0 +0  40, partial: 1 run\(s\) with no count$")
+        self.assertIn("model runs: 1 (readtrial 1), tokens 900", said)
+        self.assertIn("native subagents' records: 1, of 1 subagent(s), 1 of which name two", said)
+        self.assertRegex(
+            said, r"(?m)^tokens: 40, partial: 1 of its model runs reported no count; 1 model run\(s\) in its window"
+        )
+        # The lead's two calls, its shell command among them, and the shared lead's one call that names issue 7.
+        self.assertRegex(said, r"(?m)^build +reader +claude +claude-model +2 +3 +0$")
+        self.assertRegex(said, r"(?m)^gemini +agy-model +9 +3 +unknown +unknown +not given +unknown$")
+
+    def test_review_runs_a_doc_keeper_a_coordinating_session_and_verify_each_take_their_stage(self) -> None:
+        self.write(
+            dispatch.NAME,
+            logged_run("a" * 32, 10, kind="review", tags={"review": "r1", "round": "1", "brief": "bug-reviewer"}),
+            logged_run("b" * 32, 2, kind="idleq", tags={"issue": "7"}, usage={"total_tokens": 7}, vendor="chatgpt"),
+        )
+        self.write("o2-review-{month}.jsonl", {"at": at(9), "kind": "stamp", "review": "r1", "issue": 7})
+        self.write(
+            gatelog.SESSIONS,
+            hooked(3, "lead", ROOT, HERE, name="Edit", target="local/wt/7/tools/sample.py"),
+            hooked(12, "lead", ROOT, HERE, name="Edit", target="local/wt/7/tools/sample.py"),
+            hooked(13, "keeper", ROOT, HERE, name="Edit", target="local/wt/7/docs/design/harness.md"),
+            hooked(14, "", ROOT, HERE, name="Bash"),
+        )
+        self.write(
+            gatelog.NAME,
+            {"at": at(4), "kind": "verify", "issue": 7, "result": "pass"},
+            {"at": at(11), "kind": "verify", "issue": 7, "result": "fail"},
+            {"at": at(6), "kind": "verify", "issue": None, "result": "pass"},
+        )
+        said = self.report()
+        self.assertRegex(said, r"(?m)^trace +idleq +chatgpt +claude-model +1 +0 +0  7$")
+        self.assertRegex(said, r"(?m)^review +bug-reviewer +claude +claude-model +1 +0 +0  unknown$")
+        self.assertRegex(said, r"(?m)^build +lead +claude +claude-model +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^repairs +lead +claude +claude-model +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^docs +doc-keeper +claude +claude-model +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^coordination +session +claude +not given +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^build +verify: 1 run\(s\), 1 passed$")
+        self.assertRegex(said, r"(?m)^repairs +verify: 1 run\(s\), 0 passed$")
+        self.assertIn("verify runs on no issue's branch: 1", said)
+
+    def test_a_retry_repeats_a_run_that_had_ended_and_one_read_side_by_side_is_none(self) -> None:
+        usage = {"total_tokens": 10}
+        tags = {"review": "r1", "round": "1", "brief": "bug-reviewer"}
+        self.write("o2-review-{month}.jsonl", {"at": at(1), "kind": "stamp", "review": "r1", "issue": 7})
+        self.write(
+            dispatch.NAME,
+            # Two runs side by side, one failing: the other began before it ended, so is no retry of it.
+            logged_run("a" * 32, 2, kind="review", tags=tags, vendor="gemini", status="failed", usage=usage),
+            logged_run("b" * 32, 2, kind="review", tags=tags, vendor="gemini", seconds=50.0, usage=usage),
+            # An answer that ran `ok` and was read again on the same prompt is retried all the same.
+            logged_run("c" * 32, 5, kind="review", tags=tags, vendor="gemini", usage=usage),
+        )
+        said = self.report()
+        self.assertRegex(said, r"(?m)^review +bug-reviewer +gemini +claude-model +3 +1 +1  30$")
+
+    def test_a_trial_across_the_whole_window_and_an_attempt_the_log_lacks_leave_it_partial(self) -> None:
+        self.write(
+            dispatch.NAME,
+            logged_run("a" * 32, 5, usage={"total_tokens": 1}, vendor="gemini"),
+            logged_run(
+                "b" * 32, 30, kind="readtrial", tags={}, seconds=1800.0, vendor="gemini", usage={"total_tokens": 9}
+            ),
+        )
+        self.write(
+            "o2-review-{month}.jsonl",
+            {"at": at(6), "kind": "reading", "review": "r1", "issue": 7, "vendor": "chatgpt", "model": "codex-model",
+             "brief": "bug-reviewer", "runs": ["d" * 32]},
+        )
+        said = self.report()
+        self.assertIn("model runs: 1 (readtrial 1), tokens 9", said)
+        self.assertRegex(said, r"(?m)^review +bug-reviewer +chatgpt +codex-model +1 +0 +0  unknown$")
+        self.assertIn("1 attempt(s) a review's reading names are not in the run log", said)
+
+    def test_a_call_is_counted_once_at_its_start_and_a_failed_write_or_a_docs_edit_makes_no_lead(self) -> None:
+        self.write("o2-review-{month}.jsonl", {"at": at(10), "kind": "stamp", "review": "r1", "issue": 7})
+        self.write(
+            gatelog.SESSIONS,
+            hooked(9, "keeper", ROOT, HERE, name="Read", phase="start", call="c1"),
+            hooked(11, "keeper", ROOT, HERE, name="Read", call="c1"),
+            hooked(12, "keeper", ROOT, HERE, name="Edit", target="local/wt/7/docs/design/harness.md"),
+            hooked(13, "keeper", ROOT, HERE, name="Edit", target="local/wt/7/tools/x.py", result="failed"),
+        )
+        said = self.report()
+        self.assertRegex(said, r"(?m)^docs +doc-keeper +claude +claude-model +1 +3 +1$")
+        self.assertNotRegex(said, r"(?m)^(build|repairs) ")
+
+    def test_the_review_log_names_the_issue_before_a_worktree_and_lost_attempts_are_failures_then_retries(self) -> None:
+        tags = {"review": "r1", "round": "1", "brief": "bug-reviewer"}
+        self.write(
+            "o2-review-{month}.jsonl",
+            {"at": at(9), "kind": "reading", "review": "r1", "issue": 7, "vendor": "chatgpt", "model": "codex-model",
+             "brief": "bug-reviewer", "status": "ok", "runs": ["d" * 32, "e" * 32, "a" * 32]},
+        )
+        self.write(
+            dispatch.NAME,
+            # The reading's third attempt, the only one the log holds: a retry, its predecessors failed.
+            logged_run("a" * 32, 8, kind="review", tags=tags, vendor="chatgpt", model="codex-model",
+                       usage={"total_tokens": 5}),
+            # Review runs with no review id: one is issue 7's by its worktree, and the other is tied to no review,
+            # whatever the first says.
+            logged_run("b" * 32, 7, kind="review", tags={}, worktree=HERE, usage={"total_tokens": 5}),
+            logged_run("c" * 32, 9, kind="review", tags={}, usage={"total_tokens": 5}),
+        )
+        said = self.report()
+        self.assertRegex(said, r"(?m)^review +bug-reviewer +chatgpt +codex-model +3 +2 +2  5, partial: 2 run")
+        self.assertIn("model runs: 1 (review 1)", said)
+        self.assertIn("2 attempt(s) a review's reading names are not in the run log", said)
+        self.assertRegex(said, r"(?m)^chatgpt +codex-model( +not given){6}$")
+
+    def test_a_call_with_no_id_is_paired_and_a_model_given_later_is_not_charged_to_earlier_calls(self) -> None:
+        self.write("o2-review-{month}.jsonl", {"at": at(10), "kind": "stamp", "review": "r1", "issue": 7})
+        start = hooked(9, "", HERE, HERE, phase="start", call="", target="local/wt/7/a.txt")
+        self.write(
+            gatelog.SESSIONS,
+            {"at": at(1), "kind": "session", "phase": "start", "tool": "claude", "session": "s1", "agent": "",
+             "model": "", "worktree": HERE},
+            start,
+            start | {"at": at(11), "phase": "end"},
+            {"at": at(12), "kind": "session", "phase": "model", "tool": "claude", "session": "s1", "agent": "",
+             "model": "model-b", "worktree": HERE},
+            hooked(13, "", HERE, HERE, call="c2", name="Edit", target="local/wt/7/tools/x.py"),
+            # An unassigned record in the window leaves the token total partial.
+            hooked(12, "other", ROOT, name="Bash"),
+        )
+        self.write(dispatch.NAME, logged_run("a" * 32, 14, usage={"total_tokens": 80}, vendor="gemini"))
+        said = self.report()
+        self.assertRegex(said, r"(?m)^build +session +claude +not given +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^repairs +session +claude +model-b +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^tokens: 80, partial: .*1 hook record\(s\) in its window are tied to no one issue")
+
+    def test_no_record_of_the_issue_says_so(self) -> None:
+        self.write(dispatch.NAME, logged_run("a" * 32, 1, tags={"branch": "8-other"}, worktree=THERE))
+        self.assertIn("no record is this issue's", self.report())
 
 
 if __name__ == "__main__":
