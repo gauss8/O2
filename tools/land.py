@@ -13,6 +13,9 @@ git runs the hook when a remote-tracking ref moves, and this script acts on two 
        `Closes #NN`. The title and the description are written by the `pr-writer` brief (harness/agents/), run
        read-only through tools/dispatch.py on Claude's small tier. If the model cannot run, or its text fails
        a check below, the title is the last commit's subject and the body is the closing line alone.
+       The writer is given the lead's line for each path from this checkout's evidence record (tools/verify.py)
+       only when the record matches the pushed commit; otherwise its prompt is the commits and the diff alone,
+       and a `--` line says why the record was not used.
     2. The review that stamped the pushed tree is posted on the pull request, one comment per reviewer.
     3. The pull request is merged by squash, at exactly the commit that was pushed.
     4. A pop-up tells the dev how the landing ended, through tools/notify.py: that the issue has landed,
@@ -94,7 +97,8 @@ brought or a run of --clear. It is news of the landing and no part of it: a pop-
 a `--` line that says why, and the landing ends as it would have.
 
 This script never pushes, never deletes a branch on GitHub, and reads no issue or pull request text: the
-model is given the commits and their diff, so nothing another account wrote reaches it.
+model is given the commits, their diff and the lead's lines from this checkout, so nothing another account
+wrote reaches it.
 
 The report prints as it goes: `  ` done, `--` left alone, `!!` failed. It is also appended to a log in the
 git common directory, because a caller that captures git's output never shows it. A failure here never
@@ -153,6 +157,9 @@ HOME = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]|/home/\w|/users/\w")
 TITLE_MAX = 100
 DESCRIPTION_MAX = 4000
 WRITER_TIMEOUT = 180
+# The lead's lines take at most this share of the writer's prompt, a third: the rest is the brief, the commits and
+# the diff.
+EVIDENCE_SHARE = 3
 # GitHub takes a comment of 65,536 characters; a report is cut well short of it.
 COMMENT_MAX = 60_000
 # A fenced block does not wrap on GitHub, so a review's text is wrapped here.
@@ -285,20 +292,54 @@ def brief() -> tuple[str, str]:
     return tier[1], body.strip()
 
 
-def prompt_for(body: str, branch: str, number: int, sha: str) -> str:
-    """The brief, then the push as data: the commits, the files and as much of the diff as fits."""
+def evidence_of(number: int, sha: str) -> tuple[str, str]:
+    """The lead's lines from the evidence record (tools/verify.py), as the prompt gives them, or empty when the
+    record does not match the push; and a line for this report that says which. Never raises: a record that
+    cannot be read is one more that is not used, and the pr-writer still runs."""
+    try:
+        lines, why = verify.evidence_for(number, sha)
+    except Exception as error:  # noqa: BLE001 - whatever goes wrong, the prompt is as it was without the record
+        lines, why = [], f"it could not be read ({type(error).__name__}: {error})"
+    if why:
+        return "", f"the evidence record was not used: {printable(why)}"
+    given = "\n".join(f"- `{printable(path)}`: {printable(does)}" for path, does in lines)
+    block = f"What each path does, in the lead's words, from the evidence record that matches this push:\n{given}\n\n"
+    if len(block) > dispatch.MAX_PROMPT // EVIDENCE_SHARE:
+        # Lines that long would crowd out the diff.
+        most = dispatch.MAX_PROMPT // EVIDENCE_SHARE
+        return "", f"the evidence record was not used: its lines are {len(block):,} characters, more than {most:,}"
+    return block, f"the pr-writer was given the lead's evidence record: a line for each of {len(lines)} path(s)"
+
+
+def printable(text: str) -> str:
+    """The text with what UTF-8 cannot write, as a path's byte that is not UTF-8 is held, put as `?`: the report
+    is printed and logged as UTF-8."""
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def prompt_for(body: str, branch: str, number: int, sha: str, given: str = "") -> tuple[str, bool]:
+    """The brief, then the push as data: the commits, the files, the lead's lines when `given` holds them, and as
+    much of the diff as fits; and whether the lines were kept. They are left out when the prompt, without the diff,
+    would be more than dispatch takes with them in it."""
     base = ask("merge-base", MAIN, sha) or MAIN
     commits = ask("log", "--reverse", "--format=- %s%n%b", f"{base}..{sha}") or "(could not be read)"
     stat = ask("diff", "--stat", "--no-color", base, sha) or "(could not be read)"
-    head = (
-        f"{body}\n\n## The push\n\nBranch: {branch}\nIssue number: {number}\n\n"
-        f"Commits, oldest first:\n{commits}\n\nFiles changed:\n{stat}\n\nThe diff:\n"
-    )
+
+    def head_with(lines: str) -> str:
+        return (
+            f"{body}\n\n## The push\n\nBranch: {branch}\nIssue number: {number}\n\n"
+            f"Commits, oldest first:\n{commits}\n\nFiles changed:\n{stat}\n\n{lines}The diff:\n"
+        )
+
+    head = head_with(given)
+    kept = bool(given) and len(head) + 200 <= dispatch.MAX_PROMPT
+    if given and not kept:
+        head = head_with("")
     diff = ask("diff", "--no-ext-diff", "--no-color", base, sha) or ""
     room = max(dispatch.MAX_PROMPT - len(head) - 200, 0)
     if len(diff) > room:
         diff = f"{diff[:room]}\n(the diff is cut here, {len(diff) - room:,} characters short: read the files)"
-    return head + diff
+    return head + diff, kept
 
 
 def parsed(answer: str) -> tuple[str, str, str]:
@@ -382,15 +423,21 @@ def line_fault(lines: Iterable[str]) -> str | None:
     return None
 
 
-def written(branch: str, number: int, sha: str) -> tuple[tuple[str, str] | str, str]:
-    """The model's title and description, or why there is none to use; and the fault its report gave. Never raises."""
+def written(branch: str, number: int, sha: str, report: Report) -> tuple[tuple[str, str] | str, str]:
+    """The model's title and description, or why there is none to use; and the fault its report gave. The report
+    gets a line that says whether the writer was given the lead's lines, from evidence_of(). Never raises."""
+    given, used = evidence_of(number, sha)
     try:
         tier, body = brief()
         name = dispatch.tier(tier, "claude")
+        prompt, kept = prompt_for(body, branch, number, sha, given)
+        if given and not kept:
+            given, used = "", "the evidence record was not used: with its lines, the prompt is more than dispatch takes"
+        (report.did if given else report.left)(f"{branch}: {used}")
         done = dispatch.run(
             "claude",
             name,
-            prompt_for(body, branch, number, sha),
+            prompt,
             kind="pr-text",
             effort="low",
             tags={"branch": branch},
@@ -571,7 +618,7 @@ def post_review(number: int, sha: str, report: Report) -> None:
 
 def open_pull_request(branch: str, number: int, sha: str, report: Report) -> int | None:
     """Open the branch's pull request and return its number, or None if gh did not open it."""
-    text, met = written(branch, number, sha)
+    text, met = written(branch, number, sha, report)
     if review.met(met):
         # The pr-writer's own words, for the lead: they stay in this report, which is on no public page.
         report.left(f"{branch}: the pr-writer met a fault: {met[:FAULT_MAX]}")

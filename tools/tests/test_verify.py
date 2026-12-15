@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import gatelog  # noqa: E402
+import review  # noqa: E402
 import verify  # noqa: E402
 
 # Each step whose run the stand-ins name; the record step is seen by the record it writes.
@@ -124,8 +126,9 @@ class Owned(unittest.TestCase):
         self.assertEqual([path for path in others if verify.rust_owned(path)], [])
 
 
-class Skips(unittest.TestCase):
-    """verify's run on a scratch repository: which steps run, by name, and what it printed."""
+class Scratch(unittest.TestCase):
+    """A scratch repository with an origin/main and a branch for an issue, which verify's steps run on as stand-ins
+    that name each step as it runs."""
 
     def setUp(self) -> None:
         # The pre-push hook's O2_SOURCE too, which changes the next step the state line names.
@@ -180,6 +183,10 @@ class Skips(unittest.TestCase):
         self.console = out.getvalue()
         full = self.root / verify.OUT / "verify.txt"
         return code, list(self.ran), full.read_text(encoding="utf-8") if full.exists() else ""
+
+
+class Skips(Scratch):
+    """verify's run on a scratch repository: which steps run, by name, and what it printed."""
 
     def test_a_change_with_no_rust_owned_path_runs_no_rust_step(self) -> None:
         self.put({"tools/sample.py": "A = 2\n", "docs/a.md": "# A\n"})
@@ -394,6 +401,181 @@ class Skips(unittest.TestCase):
         code, ran, _ = self.verify("--all")
         self.assertEqual((code, ran), (2, []))
         self.assertIn("usage:", self.console)
+
+
+class Evidence(Scratch):
+    """The evidence record on the scratch repository: the lead's lines kept against each path's content, and
+    every way a line stops being one the block, or the pushed commit, can use."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # The block's review line is review.py's, read from the same scratch repository.
+        self.enterContext(mock.patch.object(review, "ROOT", self.root))
+
+    def give(self, text: str) -> tuple[int, str]:
+        """`--evidence FILE`, FILE holding `text`: the exit code and what it printed."""
+        file = self.root / "local" / "lines.md"
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+        code, ran, _ = self.verify(verify.SHOW, str(file))
+        self.assertEqual(ran, [], "no step runs for the record")
+        return code, self.console
+
+    def show(self) -> tuple[int, str]:
+        code, _, _ = self.verify(verify.SHOW)
+        return code, self.console
+
+    def test_the_lead_s_lines_are_kept_and_the_block_needs_verify_s_pass_on_this_tree(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n", "docs/a.md": "# A\n"})
+        code, said = self.give("- `tools/sample.py`: sets A to 2\n\ndocs/a.md: says what A is\n")
+        self.assertEqual(code, 1, said)
+        self.assertIn("verify: has not passed on this tree", said)
+        self.assertIn("next: python tools/verify.py, then", said)
+        self.verify()
+        code, said = self.show()
+        self.assertEqual(code, 0, said)
+        lines = said.splitlines()
+        self.assertTrue(lines[0].startswith("evidence: #162, branch 162-sample, from origin/main at "), said)
+        self.assertEqual(lines[1:3], ["- `docs/a.md`: says what A is", "- `tools/sample.py`: sets A to 2"])
+        self.assertTrue(lines[3].startswith("verify: passed on this tree at "), said)
+        self.assertTrue(lines[4].startswith("review: the stamp does not stand"), said)
+        self.assertNotIn("next:", said)
+        held = verify.read_evidence()
+        blob = self.git("hash-object", "tools/sample.py").strip()
+        self.assertEqual(held["lines"]["tools/sample.py"]["blob"], f"100644 {blob}")
+        # The full output file and the gate log are verify's checks' alone: the record writes to neither.
+        self.assertNotIn("evidence:", (self.root / verify.OUT / "verify.txt").read_text(encoding="utf-8"))
+
+    def test_a_path_with_no_line_or_changed_since_is_marked_and_fails(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n"})
+        self.give("tools/sample.py: sets A to 2\n")
+        # The doc-keeper writes a docs file, and a fix moves the code after its line was given.
+        self.put({"docs/a.md": "# A\n", "tools/sample.py": "A = 3\n"})
+        self.verify()
+        code, said = self.show()
+        self.assertEqual(code, 1, said)
+        self.assertIn("!! `docs/a.md`: no line given for it", said)
+        self.assertIn("!! `tools/sample.py`: changed since its line was given", said)
+        self.assertIn(f"next: give a line for each path marked !!: python tools/verify.py {verify.SHOW} FILE", said)
+        # Given again, both are used, and the line given before for the code is replaced.
+        code, said = self.give("docs/a.md: says what A is\ntools/sample.py: sets A to 3\n")
+        self.assertIn("- `tools/sample.py`: sets A to 3", said)
+        self.assertNotIn("!!", said)
+
+    def test_a_line_for_a_path_the_change_no_longer_holds_is_marked_and_dropped_by_the_next_file(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n", "tools/other.py": "B = 1\n"})
+        self.give("tools/sample.py: sets A to 2\ntools/other.py: adds B\n")
+        self.put({"tools/sample.py": BASE["tools/sample.py"]})
+        self.verify()
+        code, said = self.show()
+        self.assertEqual(code, 1, said)
+        self.assertIn("!! `tools/sample.py`: the change does not hold it", said)
+        code, said = self.give("tools/other.py: adds B\n")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("tools/sample.py", said)
+        self.assertNotIn("tools/sample.py", verify.read_evidence()["lines"])
+
+    def test_a_path_that_holds_a_backtick_is_given_bare(self) -> None:
+        self.put({"docs/a`b.md": "# A\n", "docs/!!notes.md": "# Notes\n"})
+        code, said = self.give("docs/a`b.md: a file whose name holds a backtick\n!!notes.md: names that open so\n")
+        self.assertIn("line 2 names `!!notes.md`", said)  # a name, read as one and not as a status
+        code, said = self.give("docs/a`b.md: a file whose name holds a backtick\ndocs/!!notes.md: notes\n")
+        self.assertNotIn("!!", said.replace("docs/!!notes.md", ""))
+        self.assertEqual(set(verify.read_evidence()["lines"]), {"docs/a`b.md", "docs/!!notes.md"})
+
+    def test_a_rename_is_its_two_paths(self) -> None:
+        self.git("mv", "README.md", "READ.md")
+        code, said = self.give("READ.md: the readme, renamed\n")
+        self.assertIn("!! `README.md`: no line given for it", said)
+        self.give("README.md: renamed to READ.md\n")
+        self.assertEqual(verify.read_evidence()["lines"]["README.md"]["blob"], "")
+
+    def test_a_file_with_a_fault_stores_nothing(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n"})
+        refused = {
+            "no colon": ("tools/sample.py sets A\n", "line 1 is not `PATH: what it now does`"),
+            "given twice": ("tools/sample.py: one\ntools/sample.py: two\n", "line 2 gives `tools/sample.py` a second"),
+            "not in the change": ("README.md: the readme\n", "line 1 names `README.md`, which the change does not"),
+            # A status line of the block, copied back, is not the lead's words.
+            "a status": ("!! `tools/sample.py`: no line given for it\n", "line 1 is a status the block printed"),
+        }
+        for case, (text, fault) in refused.items():
+            with self.subTest(case=case):
+                code, said = self.give(text)
+                self.assertEqual(code, 1, said)
+                self.assertIn(f"evidence: {fault}", said)
+                self.assertIn("evidence: nothing was stored from", said)
+                self.assertIsNone(verify.read_evidence())
+
+    def test_another_issue_s_or_base_s_record_or_one_unreadable_is_set_aside(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n"})
+        self.give("tools/sample.py: sets A to 2\n")
+        self.verify()
+        whole = verify.read_evidence()
+        cases = {
+            "another issue": (json.dumps({**whole, "issue": 7}), "the record is #7's"),
+            "another base": (json.dumps({**whole, "base": "f" * 40}), f"from main at {'f' * 12}: its lines"),
+            "cut short": ('{"issue": 162, "lines": {', "the record could not be read"),
+            "not one": (json.dumps({"issue": 162}), "the record could not be read"),
+            "a line that is no words": (
+                json.dumps({**whole, "lines": {"tools/sample.py": {"blob": "x", "does": None}}}),
+                "the record could not be read",
+            ),
+            "a line of two lines": (
+                json.dumps({**whole, "lines": {"tools/sample.py": {"blob": "x", "does": "one\ntwo"}}}),
+                "the record could not be read",
+            ),
+            "a path given twice": (
+                '{"issue": 162, "base": "b", "lines": {"a": {"blob": "", "does": "x"}, "a": {"blob": "", "does": ""}}}',
+                "gives a key twice",
+            ),
+        }
+        for case, (text, said_first) in cases.items():
+            with self.subTest(case=case):
+                verify.git_path(verify.EVIDENCE).write_text(text, encoding="utf-8")
+                code, said = self.show()
+                self.assertEqual(code, 1, said)
+                self.assertIn(said_first, said.splitlines()[0])
+                self.assertIn("!! `tools/sample.py`: no line given for it", said)
+
+    def test_a_commit_s_lines_are_given_only_when_the_record_matches_it(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n", "docs/a.md": "# A\n"})
+        self.give("tools/sample.py: sets A to 2\ndocs/a.md: says what A is\n")
+        self.commit("Issue #162: the change")
+        head = self.git("rev-parse", "HEAD").strip()
+        lines = [("docs/a.md", "says what A is"), ("tools/sample.py", "sets A to 2")]
+        self.assertEqual(verify.evidence_for(162, head), (lines, ""))
+        self.assertEqual(verify.evidence_for(163, head), ([], "it is issue #162's"))
+        # A line for a file the lead never committed: the push does not hold it.
+        self.put({"tools/loose.py": "C = 1\n"})
+        self.give("tools/loose.py: adds C\n")
+        self.assertEqual(verify.evidence_for(162, head), ([], "`tools/loose.py`: the change does not hold it"))
+        (self.root / "tools" / "loose.py").unlink()
+        self.give("tools/sample.py: sets A to 2\n")
+        self.assertEqual(verify.evidence_for(162, head)[0], lines)
+        # A commit made after the lines were given, which changes a path they describe.
+        self.put({"tools/sample.py": "A = 5\n"})
+        self.commit("Issue #162: a fix")
+        later = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(verify.evidence_for(162, later), ([], "`tools/sample.py`: changed since its line was given"))
+        # A file whose executable bit moved, its content the same, is not the file its line was given for.
+        self.give("tools/sample.py: sets A to 5\n")
+        self.git("update-index", "--chmod=+x", "tools/sample.py")
+        self.git("commit", "-q", "-m", "Issue #162: run it")
+        run = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(verify.evidence_for(162, run), ([], "`tools/sample.py`: changed since its line was given"))
+        verify.git_path(verify.EVIDENCE).write_text("not JSON", encoding="utf-8")
+        self.assertEqual(verify.evidence_for(162, head)[0], [])
+        self.assertIn("it could not be read", verify.evidence_for(162, head)[1])
+        verify.git_path(verify.EVIDENCE).unlink()
+        self.assertEqual(verify.evidence_for(162, head), ([], "this checkout holds none"))
+
+    def test_off_an_issue_s_branch_nothing_is_kept(self) -> None:
+        self.git("switch", "-q", "-c", "sample")
+        code, said = self.give("tools/sample.py: sets A\n")
+        self.assertEqual(code, 1)
+        self.assertIn("so it is no issue's", said)
+        self.assertIsNone(verify.read_evidence())
 
 
 if __name__ == "__main__":
