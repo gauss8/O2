@@ -6,6 +6,7 @@ Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 Each test runs the batch itself, start() and resume(), in a temporary folder that stands for the repository, with
 stand-ins for the clock, the model runs, gh and the tree, passed through idleq.Means. The real dispatch.run and gh
 are replaced by stand-ins that fail the test if they are reached: no model run is spent and no credential is used.
+And of `--land`: a subject naming an issue that is not open is refused before anything is committed.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -307,6 +309,138 @@ class Spent(unittest.TestCase):
             record = json.dumps({**stub, "output": "it"}) + "\n"
             (logs / dispatch.NAME.format(month="2027-01")).write_text(record, encoding="utf-8")
             self.assertEqual(idleq.runs_spent(period, start + 120), 1)
+
+
+class Land(unittest.TestCase):
+    """`--land` on a change that waits only on its push, with gh stood in and no git command run in any worktree."""
+
+    NUMBER = 501
+    # What the stand-in GitHub holds: issue number to state; any number not here is not found, 777 is one that
+    # GitHub fails to answer about, and 888 one it does not answer about in time.
+    STATES = {501: "open", 502: "open", 131: "closed", 179: "pull request"}
+    UNANSWERED = 777
+    HUNG = 888
+
+    def setUp(self) -> None:
+        self.timeouts: list[object] = []
+
+    def gh(self, *args: str, timeout: float | None = None, **_: object) -> subprocess.CompletedProcess[str]:
+        """The stand-in gh: answers the issue lookup issue.not_open makes, and nothing else; it keeps each timeout."""
+        prefix = "repos/{owner}/{repo}/issues/"
+        if len(args) != 2 or args[0] != "api" or not args[1].startswith(prefix):
+            raise AssertionError(f"the stand-in gh was asked something it does not answer: {args}")
+        self.timeouts.append(timeout)
+        number = int(args[1].removeprefix(prefix))
+        if number == self.HUNG:
+            raise issue.GhError(f"gh did not answer in {timeout} s")  # what issue.gh raises when its timeout runs out
+        if number == self.UNANSWERED:
+            return subprocess.CompletedProcess(args, 1, "", "gh: Server Error (HTTP 502)")
+        state = self.STATES.get(number)
+        if state is None:
+            return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+        held = {"number": number, "state": "open" if state == "open" else "closed"}
+        if state == "pull request":
+            held["pull_request"] = {"url": "https://example.invalid"}
+        return subprocess.CompletedProcess(args, 0, json.dumps(held), "")
+
+    def land(self, subject: str, *, committed: bool = False) -> tuple[int, str, list[tuple[str, ...]], mock.Mock]:
+        """Land #501's change with `subject`: the exit code, what was printed, each worktree command and the gate log.
+
+        Each command in the worktree is recorded and fails, so a landing that gets past its checks stops at its first
+        step, `git add`, and nothing is committed whatever the subject. With `committed`, the change was committed
+        already by a landing whose push was refused, and its first step is the push.
+        """
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        message = folder / "message.txt"
+        message.write_bytes(f"{subject}\n\nThe body.\n".encode())  # bytes as given: no line end is translated
+        period = {"id": "the-period", "landings": []}
+        found = {"issue": self.NUMBER, "branch": f"{self.NUMBER}-a-change", "worktree": folder.as_posix()}
+        found |= {"paths": ["docs/a.md"], "commit": [] if committed else ["docs/a.md"], "why": "", "landable": True}
+        commands: list[tuple[str, ...]] = []
+
+        def in_tree(_: Path, *args: str, **__: object) -> subprocess.CompletedProcess[str]:
+            commands.append(args)
+            return subprocess.CompletedProcess(list(args), 1, "", "the stand-in worktree refused")
+
+        logged = mock.Mock()
+        means = MEANS(clock=Clock(), run=unreachable, asked=unreachable, tree=unreachable, wall=lambda: 0.0)
+        out = io.StringIO()
+        with (
+            mock.patch.object(issue, "gh", side_effect=self.gh),
+            mock.patch.object(idleq, "period_home", lambda: folder),
+            mock.patch.object(idleq, "fresh", lambda *_, **__: period),
+            mock.patch.object(idleq, "barred_period", lambda *_: ""),
+            mock.patch.object(idleq, "changes", lambda _: [found]),
+            mock.patch.object(idleq, "in_tree", in_tree),
+            mock.patch.object(idleq.gatelog, "record", logged),
+            contextlib.redirect_stdout(out),
+        ):
+            code = idleq.land(self.NUMBER, str(message), means)
+        return code, out.getvalue(), commands, logged
+
+    def test_a_subject_naming_an_issue_not_open_is_refused_before_anything_is_committed(self) -> None:
+        cases = {131: "issue #131 is closed", 179: "is a pull request", 999: "there is no issue #999 here"}
+        cases[self.UNANSWERED] = f"#{self.UNANSWERED} could not be looked up"
+        cases[self.HUNG] = f"gh did not answer in {idleq.GH_TIMEOUT} s"
+        for named, said in cases.items():
+            with self.subTest(named=named):
+                code, out, commands, logged = self.land(f"Issue #501: check the report by hand, as #{named} did")
+                self.assertEqual(code, 1)
+                self.assertEqual(commands, [], "a command ran in the worktree, so the landing went past its check")
+                self.assertIn(f"the subject names #{named}: ", out)
+                self.assertIn(said, out)
+                self.assertIn(idleq.RULES["issue-open"], out)
+                self.assertIn("refused: nothing was landed", out)
+                self.assertEqual([hit.rule for hit in logged.call_args.args[1]], ["issue-open"])
+
+    def test_a_closed_issue_on_the_subjects_second_line_is_refused(self) -> None:
+        # git joins the first paragraph's lines into the subject it keeps, and the push reads that.
+        code, out, commands, _ = self.land("Issue #501: check the report by hand,\nas #131 did")
+        self.assertEqual((code, commands), (1, []))
+        self.assertIn("the subject names #131: issue #131 is closed", out)
+
+    def test_a_line_of_a_no_break_space_does_not_end_the_subject(self) -> None:
+        # git ends a paragraph only at a line of ASCII white space, so its subject holds the line after this one.
+        code, out, commands, _ = self.land("Issue #501: check the report by hand,\n\u00a0\nas #131 did")
+        self.assertEqual((code, commands), (1, []))
+        self.assertIn("the subject names #131: issue #131 is closed", out)
+
+    def test_a_line_end_git_strips_or_keeps_does_not_end_the_subject(self) -> None:
+        # git splits at \n alone: a \r before it is white space it strips, and a form feed on a line is text.
+        for between in ("\r\r\n", "\f\n", "\n\f\n", "\n\v\n"):
+            with self.subTest(between=between):
+                code, out, commands, _ = self.land(f"Issue #501: check the report by hand,{between}as #131 did")
+                self.assertEqual((code, commands), (1, []))
+                self.assertIn("the subject names #131: issue #131 is closed", out)
+
+    def test_one_number_written_three_ways_is_looked_up_once(self) -> None:
+        code, _, commands, _ = self.land("Issue #501: count the report by hand, as #0501 and #\uff15\uff10\uff11 say")
+        self.assertEqual((code, [command[:2] for command in commands]), (1, [("git", "add")]))
+        self.assertEqual(len(self.timeouts), 1)
+
+    def test_a_number_past_ints_digit_limit_is_refused_unasked(self) -> None:
+        # The push's int() raises on it, however many of its digits are zeroes, under Python's default limit.
+        limit = sys.get_int_max_str_digits()
+        self.addCleanup(sys.set_int_max_str_digits, limit)
+        sys.set_int_max_str_digits(4300)
+        code, out, commands, _ = self.land(f"Issue #501: count the report, as #{'0' * 5000}501 says")
+        self.assertEqual((code, commands), (1, []))
+        self.assertIn("no number int() reads", out)
+        self.assertEqual(len(self.timeouts), 1)  # #501 alone was asked about
+
+    def test_a_retry_with_nothing_to_commit_is_not_held_to_the_messages_numbers(self) -> None:
+        code, out, commands, logged = self.land("Issue #501: check it, as #131 did", committed=True)
+        self.assertEqual(code, 1)  # the stand-in worktree refused the push
+        self.assertEqual([command[:2] for command in commands], [("git", "push")])
+        logged.assert_not_called()
+
+    def test_a_subject_naming_only_open_issues_passes_to_the_first_step(self) -> None:
+        code, out, commands, logged = self.land("Issue #501: count the report by hand, as #502 asks")
+        self.assertEqual(self.timeouts, [idleq.GH_TIMEOUT] * 2)  # each lookup is given idleq's limit on gh
+        self.assertEqual(code, 1)  # the stand-in worktree refused `git add`
+        self.assertNotIn(idleq.RULES["issue-open"], out)
+        self.assertEqual([command[:2] for command in commands], [("git", "add")])
+        logged.assert_not_called()
 
 
 if __name__ == "__main__":

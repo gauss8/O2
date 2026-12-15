@@ -1089,8 +1089,11 @@ no rows: the lead picks the issues.
   nothing open and names every changed path; and, for a change the period itself built, it changes no gate file the
   period was not given. That last is held across periods by `built.json`. Anything else is listed as left alone, with its
   reason. `--land NN FILE` commits such a change with FILE as its message, and pushes it through the pre-push hook and
-  `tools/land.py`. The landing is `landed` only when the pull request was merged at the commit pushed. A change is tried
-  once a period.
+  `tools/land.py`. Before it commits, the subject (the message's first paragraph, its lines joined) must be of the
+  shape `Issue #NN: what changed` and name no `#NN` that is not an open issue, by the push's `issue-open` rule; a number
+  that GitHub does not answer about within GH_TIMEOUT seconds refuses the landing too. A refusal prints the rule, is
+  logged, and commits nothing. A retry with nothing to commit is not held to it. The landing is `landed` only when the
+  pull request was merged at the commit pushed. A change is tried once a period.
 - **Pick.** `--candidates` applies the script's part of the test: labelled `harness` and not `engine`; no sub-issue; one to
   five open Done-when boxes; no gate file its body says it changes that the period was not given; no branch or worktree
   yet; not tried in this period. A gate file the body only names, quotes, reads or runs does not count: `changed_gates`

@@ -139,7 +139,9 @@ word for the period named, a folder ending in `/`; with none, no lead may change
                 each read by the worktree's own tools; its issue is ready work; its newest build report leaves
                 nothing open and names every changed path; and one a period built changes no gate file that
                 period was not given (BUILT keeps them across periods). --land commits those paths alone and
-                pushes them, and --next refuses while such a change waits that this period has not tried
+                pushes them, and --next refuses while such a change waits that this period has not tried. Before
+                it commits, --land holds the subject to `Issue #NN: what changed` and to the push's `issue-open`
+                rule: each `#NN` in it an open issue (unopened(), issue #180)
     pick        --candidates holds each ready issue to the script's test: `harness` and not `engine`, no sub-issue,
                 one to MOST_BOXES open boxes under "Done when", no gate file its body says it changes that the period
                 was not given (changed_gates), no branch yet, not tried in this period. The lead then holds it to the
@@ -169,6 +171,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -192,7 +195,7 @@ import report as reports  # noqa: E402
 import review  # noqa: E402
 import verify  # noqa: E402
 from briefs import SLOT as FAULT  # noqa: E402
-from core import instruction_files  # noqa: E402
+from core import RULES, Hit, instruction_files  # noqa: E402
 
 ROOT = TOOLS.parent
 BRIEF = "tracer"
@@ -212,6 +215,8 @@ RUN_TIMEOUT = 1800
 LEAST = 60
 # The most seconds gh is given to answer one read. Past it the issue is not confirmed, and nothing is launched.
 GH_TIMEOUT = 30
+# What git counts as white space in a commit message, and so as a blank line: these four alone.
+BLANK = " \t\n\r"
 # One call: the account gh runs as, and what it may do to the repository. gh fills in the two names.
 WHO = [
     "api",
@@ -1567,6 +1572,44 @@ def pending(means: Means | None = None) -> int:
     return 0
 
 
+def unopened(subject: str) -> list[Hit]:
+    """A hit for each `#NN` in a commit subject that is not an open issue here, as the push would find it.
+
+    The rule is `issue-open`'s, in tools/check/commits.py: its NUMBER finds the numbers and issue.not_open asks
+    GitHub of each, so that a landing refuses before `git commit` the subject the pre-push hook refuses after it.
+    A number GitHub could not be asked about, or did not answer about inside GH_TIMEOUT seconds, is a hit as well:
+    a commit is made only with a subject known to push.
+    """
+    hits, numbers = [], set()
+    # One lookup a number, read as the push reads it, by int(): `#0501` and a fullwidth `#５０１` are #501.
+    for digits in dict.fromkeys(commits.NUMBER.findall(subject)):
+        try:
+            numbers.add(int(digits))
+        except ValueError as error:  # past int()'s digit limit, where the push's own int() raises too
+            hits.append(Hit("issue-open", "", 0, f"the subject names #{digits[:20]}: no number int() reads ({error})"))
+    for number in sorted(numbers):
+        try:
+            fault = issue.not_open(number, timeout=GH_TIMEOUT)
+        except issue.GhError as error:
+            fault = str(error)[:300]
+        except (ValueError, KeyError, TypeError) as error:
+            fault = f"#{number} could not be asked about ({type(error).__name__})"
+        if fault:
+            hits.append(Hit("issue-open", "", 0, f"the subject names #{number}: {fault}"))
+    return hits
+
+
+def kept_subject(text: str) -> str:
+    """The subject git keeps from a commit message read with its line ends as they are: what the push reads as %s.
+
+    git splits the message at `\\n` alone, passes over the blank lines that open it, and joins the lines of the first
+    paragraph with a space. A blank line holds BLANK's characters alone: a form feed or a no-break space is
+    text to git, and a `\\r` before a line's end is white space it strips.
+    """
+    lines = itertools.dropwhile(lambda line: not line.strip(BLANK), text.split("\n"))
+    return " ".join(line.strip(BLANK) for line in itertools.takewhile(lambda line: line.strip(BLANK), lines))
+
+
 def land(number: int, message: str, means: Means | None = None) -> int:
     """`--land NN FILE`: commit a change that waits only on its push, with FILE as its message, and push it.
 
@@ -1587,7 +1630,11 @@ def land(number: int, message: str, means: Means | None = None) -> int:
     if not ready:
         return refused([f"#{number} does not wait only on its push: {found[0]['why']}"], "nothing was landed")
     one = next((one for one in ready if not attempted(began, one)), ready[0])
-    text = plan_text(message)
+    try:
+        with open(message, encoding="utf-8", newline="") as file:  # line ends as git reads them
+            text = file.read()
+    except (OSError, UnicodeDecodeError):
+        text = None
     if text is None or not text.strip():
         return refused([f"the commit message could not be read from `{message}`"], "nothing was landed")
     subject = text.strip().splitlines()[0]
@@ -1595,6 +1642,12 @@ def land(number: int, message: str, means: Means | None = None) -> int:
         return refused(
             [f"the subject is `Issue #{number}: what changed`, and `{subject[:80]}` is not"], "nothing was landed"
         )
+    # With nothing to commit, the push sends a commit made already, and not this message.
+    hits = unopened(kept_subject(text)) if one["commit"] else []
+    if hits:
+        gatelog.record(KIND, hits)
+        rule = f"[issue-open] {RULES['issue-open']}"
+        return refused([*(hit.message for hit in hits), rule], "nothing was landed")
     folder, branch = Path(one["worktree"]), one["branch"]
     landing = {"issue": number, "branch": branch, "at": review.now(), "paths": one["paths"]}
     listed = [f":(literal){path}" for path in one["commit"]]
