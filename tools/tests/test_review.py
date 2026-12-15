@@ -279,12 +279,17 @@ class Review(unittest.TestCase):
         verify.record_path().write_text(record, encoding="utf-8")
 
     def main(self, *args: str) -> tuple[int, str]:
-        """What review.py's main() returns for `args`, and what it printed."""
+        """What review.py's main() returns for `args`, and what it printed: what reached the terminal, then, for a
+        step, all of it, from the full output file the step wrote. What reached the terminal is kept in
+        self.console."""
+        full = self.root / verify.OUT / "review.txt"
+        full.unlink(missing_ok=True)
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n")
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = review.main(list(args))
         out.flush()
-        return code, out.buffer.getvalue().decode("utf-8")
+        self.console = out.buffer.getvalue().decode("utf-8")
+        return code, self.console + (full.read_text(encoding="utf-8") if full.exists() else "")
 
     def step(self, *args: str) -> tuple[int, str]:
         """The review's next step, for a change AUTHOR wrote for the issue NUMBER."""
@@ -432,6 +437,127 @@ class Report(Review):
         self.assert_unstamped()
 
 
+class Closing(Review):
+    """How a step ends on the terminal: its counts on a pass, all it printed on a failure, and either way the state
+    line and the full output file's path. The file is written once the step ends, and none is there before."""
+
+    def test_a_pass_prints_its_counts_the_state_line_and_the_path_alone(self) -> None:
+        self.change(AFTER)
+        self.runs.script(OTHERS[0], scripted(FOUND))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+        self.assertEqual(self.step()[0], 1)
+        self.assertEqual(self.main("--dismiss", "1", "the issue asks for the unsigned area")[0], 0)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.stamp()
+        counts, state, path = self.console.splitlines()
+        read_by = ", ".join(f"{row['vendor']} {MODEL} ({review.BUG})" for row in held["reviewers"])
+        self.assertEqual(
+            counts,
+            f"review: the stamp stands for tree {held['key'][:12]}, review {held['review']}, read by {read_by}; "
+            "1 finding(s): 0 fixed, 1 dismissed; each dismissal and fault: --status",
+        )
+        self.assertEqual(
+            state,
+            f"state: branch {BRANCH}; tree {verify.working_tree()[:12]}; staged: none; not staged: tools/sample.py; "
+            "next: the docs hand-over and the build report",
+        )
+        self.assertEqual(path, "full output: local/out/review.txt")
+        # The full output file holds what the terminal did not: the stamp, and the dismissal for the report.
+        full = (self.root / verify.OUT / "review.txt").read_text(encoding="utf-8")
+        self.assertIn("== reviewed: tree", full)
+        self.assertIn("why: the issue asks for the unsigned area", full)
+        # A step whose stamp stands already, and one that owes no review, end the same way.
+        code, out = self.step()
+        self.assertEqual((code, len(self.console.splitlines())), (0, 3), out)
+        self.assertTrue(self.console.startswith(f"review: the stamp stands for tree {held['key'][:12]}"), out)
+
+    def test_a_stamp_whose_rows_name_no_brief_is_counted_all_the_same(self) -> None:
+        self.change(AFTER)
+        self.runs.script(OTHERS[0], scripted(GOOD))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+        self.assertEqual(self.step()[0], 0)
+        path = review.kept(review.STAMP)
+        held = json.loads(path.read_text(encoding="utf-8"))
+        for row in held["reviewers"]:
+            del row["brief"]
+        path.write_text(json.dumps(held) + "\n", encoding="utf-8")
+        code, out = self.step()
+        self.assertEqual((code, len(self.console.splitlines())), (0, 3), out)
+        self.assertIn(f"{OTHERS[0]} {MODEL} ({review.BUG})", self.console)
+
+    def test_a_full_output_file_that_cannot_be_removed_runs_no_reviewer(self) -> None:
+        self.change(AFTER)
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n")
+        real = Path.unlink
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            if path.name == "review.txt":
+                raise PermissionError("held open")
+            real(path, missing_ok=missing_ok)
+
+        with mock.patch.object(Path, "unlink", unlink), contextlib.redirect_stdout(out):
+            code = review.main(["--author", AUTHOR, "--issue", str(NUMBER)])
+        out.flush()
+        said = out.buffer.getvalue().decode("utf-8")
+        self.assertEqual((code, self.runs.calls), (1, []), said)
+        self.assertIn("local/out/review.txt could not be removed (held open)", said)
+
+    def test_a_step_that_passed_fails_when_the_tree_moved_before_it_ended(self) -> None:
+        self.change(AFTER)
+        tree = verify.working_tree()
+        self.assertEqual(review.closed(tree), 0)
+        self.put({"README.md": "# Moved\n"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(review.closed(tree), 1)
+        self.assertIn(f"the tree changed while this step ran, from {tree[:12]}", out.getvalue())
+
+    def test_a_failure_prints_all_it_printed_then_the_state_line(self) -> None:
+        self.change(AFTER)
+        self.runs.script(OTHERS[0], scripted(FOUND))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        *failed, state, path = self.console.splitlines()
+        said = "\n".join(failed)
+        self.assertIn("  1  ", said)
+        self.assertIn("Claim: area() takes the absolute value, so a signed area is lost.", said)
+        self.assertIn("Fails: area(-2, 3) returns 6", said)
+        self.assertIn("no stamp: 1 finding(s) neither fixed nor dismissed", said)
+        self.assertTrue(state.endswith("; next: what the lines above ask, then python tools/review.py"), state)
+        self.assertEqual(path, "full output: local/out/review.txt")
+
+    def test_no_full_output_file_is_there_while_a_reviewer_reads(self) -> None:
+        self.change(AFTER)
+        full = self.root / verify.OUT / "review.txt"
+        full.parent.mkdir(parents=True)
+        full.write_text(f"a step before, and its finding: {claim_of(OTHERS[0])}\n", encoding="utf-8")
+        seen: list[bool] = []
+        self.runs.script(OTHERS[0], scripted(GOOD))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+        self.runs.held[OTHERS[1]] = lambda: seen.append(full.exists())
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n")
+        with contextlib.redirect_stdout(out):
+            code = review.main(["--author", AUTHOR, "--issue", str(NUMBER)])
+        self.assertEqual((code, seen), (0, [False]))
+        self.assertNotIn(claim_of(OTHERS[0]), full.read_text(encoding="utf-8"))
+
+    def test_a_dropped_review_s_dismissals_reach_the_terminal_on_a_pass(self) -> None:
+        self.change(AFTER)
+        self.runs.script(OTHERS[0], scripted(FOUND))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+        self.assertEqual(self.step()[0], 1)
+        self.assertEqual(self.main("--dismiss", "1", "the issue asks for the unsigned area")[0], 0)
+        # The change is taken back: no review is owed, and the open one is dropped.
+        self.change(BEFORE)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertIn("why: the issue asks for the unsigned area", self.console)
+        self.assertIn("review: no review is owed: nothing outside docs/ differs", self.console)
+        self.assertTrue(self.console.splitlines()[-1].startswith("full output: "), self.console)
+
+
 class Finding(Review):
     """A finding holds the stamp until the lead closes it, and a malformed second reading earns none."""
 
@@ -522,13 +648,15 @@ class Preview(Review):
         self.assertEqual(len(found), 1, found)
         return found[0]
 
-    def lead_reads(self, text: str) -> str:
-        """Inside a run: wait until the review's output holds `text`, and give what the lead can read by then."""
-        lead = sys.stdout
+    def lead_reads(self, text: str, kept: bool = False) -> str:
+        """Inside a run: wait until the review's output holds `text`, and give what the lead can read by then: what
+        reached the terminal. With `kept`, `text` is looked for in what the step keeps until it ends as well."""
+        held = sys.stdout
+        lead = held.console if isinstance(held, verify.Held) else held
         end = time.monotonic() + self.WAIT
         while True:
             out = lead.buffer.getvalue().decode("utf-8")
-            if text in out:
+            if text in out or (kept and text in held.since()):
                 return out
             if time.monotonic() > end:
                 raise AssertionError(f"the review printed no {text!r} while a run was held: {out}")
@@ -646,7 +774,8 @@ class Preview(Review):
         self.runs.script(OTHERS[1], scripted(GOOD))
 
         def slow() -> None:
-            self.lead_reads(review.PROVISIONAL)
+            # A preview with no finding is kept, and reaches the terminal only if the step fails.
+            self.lead_reads(review.PROVISIONAL, kept=True)
             # The lead fixes the finding in the worktree itself, and not in a scratch clone.
             self.put(self.FIX)
 
@@ -1243,13 +1372,20 @@ class SideBySide(unittest.TestSuite):
         mine = [case for case in cases if type(case).__module__ == __name__]
         # The folder a module of this name is imported from: the repo root for tools.tests.test_review.
         home = Path(__file__).resolve().parents[__name__.count(".")]
-        env = {**os.environ, ALONE: "1"}
+        # Each child writes UTF-8 to its pipe and is read so, whatever the console's code page.
+        env = {**os.environ, ALONE: "1", "PYTHONIOENCODING": "utf-8"}
 
         def alone(case: unittest.TestCase) -> subprocess.CompletedProcess[str] | str:
             command = [sys.executable, "-m", "unittest", case.id()]
             try:
                 done = subprocess.run(
-                    command, cwd=home, env=env, capture_output=True, text=True, errors="replace", timeout=CHILD_TIMEOUT
+                    command,
+                    cwd=home,
+                    env=env,
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=CHILD_TIMEOUT,
                 )
             except subprocess.TimeoutExpired:
                 return f"it ran past {CHILD_TIMEOUT} s, and its process was ended"

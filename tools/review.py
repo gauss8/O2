@@ -53,7 +53,9 @@ The next step is the first of these that applies:
 While reviewers read side by side, each report is previewed as it comes in: once its run has ended, its
 report parses, and the tree outside docs/ is still the one they read, its findings print under a `-- preview:`
 line while another reviewer still reads, so the lead can reproduce one before the last run ends. A preview
-goes to this command's output and to no file this script writes; the lead's own CLI may keep that output in
+with a finding reaches the terminal as it comes, as does a run that ended with no report that counts and a tree
+that moved; a preview with no finding is kept with the rest of the output, below. A preview goes to this
+command's output and to no file while a reviewer reads; the lead's own CLI may keep that output in
 its session's files, which a Codex worker is refused (tools/dispatch.py, `_unread()`). Every attempt of a
 reading is held (dispatch.run's `held`): its record, answer and all, reaches the run log only once every run
 of the reading has ended, so a reviewer still reading finds no other's answer there. It is provisional: nothing
@@ -180,6 +182,20 @@ prints a row for each review in the review log, then one for each reviewer, a ve
                    or one another reading took, is joined to none, and shown as unknown.
     live work      The tally reads this repository's logs alone: a scratch clone has its own, and the tests theirs.
                    A run of another kind than `review` is counted on a line of its own, in no column.
+
+What the review's step prints (#167), as tools/verify.py does and through its held(), live(), state_line() and
+ending(). Besides what reaches the terminal as it comes, above, and a dropped review's dismissals, which no
+--status can show once the review is gone, nothing does until the step ends. Then the terminal gets, on exit 0,
+one line of counts: no review is owed, or the stamp stands, with who read, the findings fixed and dismissed, the
+fixes not read back, the waivers and the faults met; each dismissal and fault is under --status. On any other
+code it gets all the step printed, but what reached the terminal already. Either way, then, the state line (the
+branch, the tree as it stands, each path staged and each not, the next step) and the path of the full output
+file, `local/out/review.txt`. That file holds all of it, previews included, and is written only once the step
+has ended: the one left by the step before is removed as a step starts, and a step whose file cannot be removed
+runs no reviewer, so while a reviewer reads, no file in the checkout holds another's findings. A step that
+passed fails after all when, as it ends, the tree is no longer the one it read, or the stamp does not stand for
+that tree from where the branch now leaves origin/main, as a fetch can move it. The other commands print as
+they did.
 
 Exit codes: 0 the stamp is written, or is for this tree, or no review is owed, or an outcome was recorded, or
 a scratch clone is made or found; 1 the review is still open, or something was refused; 2 usage.
@@ -906,9 +922,10 @@ def judged(reviewer: dict, done: dispatch.Run, word: str) -> tuple[tuple[list[di
 def preview(reviewer: dict, vendor: str, done: dispatch.Run, report: tuple, first: int, left: int) -> None:
     """Print a report that counts so far, while `left` reviewers still read: its findings numbered from `first`.
 
-    It goes to this command's output, never to a file this script writes: what the lead's CLI keeps of that output
-    is in a folder a Codex worker is refused (tools/dispatch.py, `_unread()`), and Claude Code's and agy's workers
-    were refused every path outside the checkout when tried (docs/design/harness.md, "The landing gate").
+    It goes to this command's output, and to no file while a reviewer reads: what the lead's CLI keeps of that
+    output is in a folder a Codex worker is refused (tools/dispatch.py, `_unread()`), and Claude Code's and agy's
+    workers were refused every path outside the checkout when tried (docs/design/harness.md, "The landing gate").
+    The full output file is written only once every run has ended, and none is there while they read (main()).
     """
     found, unread, fault = report
     print(f"-- preview: {vendor} {done.model}, the {role(reviewer)}, read it in {done.seconds} s; {left} still read")
@@ -1002,14 +1019,18 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
                 if not left or void:
                     continue  # the last report is shown with the rest; a void run shows none
                 if isinstance(report, str):
-                    print(f"-- {vendor} has ended and gives no preview: {report}", flush=True)
+                    with verify.live():
+                        print(f"-- {vendor} has ended and gives no preview: {report}", flush=True)
                     continue
                 # The tree is asked again before each preview: a preview of a tree that moved would be void.
                 if key_of(verify.working_tree()) != key:
                     void = True
-                    print(f"!! the tree outside {UNREVIEWED}/ changed while the reviewers read: {VOID}", flush=True)
+                    with verify.live():
+                        print(f"!! the tree outside {UNREVIEWED}/ changed while the reviewers read: {VOID}", flush=True)
                     continue
-                preview(state["reviewers"][vendor], vendor, done, report, len(state["findings"]) + shown + 1, left)
+                # A preview with a finding reaches the lead as it comes; one with none is kept with the rest.
+                with verify.live() if report[0] else contextlib.nullcontext():
+                    preview(state["reviewers"][vendor], vendor, done, report, len(state["findings"]) + shown + 1, left)
                 shown, previews = shown + len(report[0]), previews + 1
     finally:
         # The pool has waited for every run, so none still reads: each held record is written, in the order its
@@ -1223,16 +1244,18 @@ def drop(state: dict) -> None:
     """End an open review with no stamp, and print its dismissals: they are still the lead's to report."""
     kept(STATE).unlink(missing_ok=True)
     log("dropped", state)
-    print(f"review: dropped review {state['id']}")
-    for found in state["findings"]:
-        if found["outcome"] == "dismissed":
-            print(f"   it dismissed {found['n']}, {found['vendor']}, {found['path']}:{found['line']}: {found['claim']}")
-            print(f"        why: {found['reason']}")
+    # To the terminal on a pass too: no review is left for --status to show them from.
+    with verify.live():
+        print(f"review: dropped review {state['id']}")
+        for found in state["findings"]:
+            if found["outcome"] == "dismissed":
+                said = f"{found['n']}, {found['vendor']}, {found['path']}:{found['line']}: {found['claim']}"
+                print(f"   it dismissed {said}\n        why: {found['reason']}")
 
 
-def step(args: argparse.Namespace) -> int:
-    """Take the review's next step for the working tree. The docstring lists the steps."""
-    record, tree = verify.recorded(), verify.working_tree()
+def step(args: argparse.Namespace, tree: str) -> int:
+    """Take the review's next step for the working tree, whose hash is `tree`. The docstring lists the steps."""
+    record = verify.recorded()
     if record is None or record[0] != tree:
         print("review: verify has not passed this tree, so no reviewer is run: python tools/verify.py first")
         return 1
@@ -2067,13 +2090,99 @@ def main(argv: list[str]) -> int:
         if args.same or args.apart or args.confirmed:
             return judge(args)
         with alone():
-            return close(args) if args.fixed or args.dismiss else step(args)
-    except FileExistsError as error:
-        print(f"review: another review command is running in this worktree. If none is, delete {error.filename}")
+            return close(args) if args.fixed or args.dismiss else stepped(args)
+    except (FileExistsError, subprocess.CalledProcessError) as error:
+        print(refused(error))
         return 1
-    except subprocess.CalledProcessError as error:
-        print(f"review: git failed: {' '.join(error.cmd)}: {(error.stderr or '').strip()}")
+
+
+def refused(error: FileExistsError | subprocess.CalledProcessError) -> str:
+    """Why a command stopped on one of the two errors main() answers."""
+    if isinstance(error, FileExistsError):
+        return f"review: another review command is running in this worktree. If none is, delete {error.filename}"
+    return f"review: git failed: {' '.join(error.cmd)}: {(error.stderr or '').strip()}"
+
+
+def stepped(args: argparse.Namespace) -> int:
+    """Take the review's next step, held: the terminal gets its counts and the state line on a pass, and on a
+    failure all it printed, then the state line. The full output file, under verify.OUT, is written once the
+    step ends, so none is there while a reviewer reads."""
+    again = "what the lines above ask, then python tools/review.py"
+    full = ROOT / verify.OUT / "review.txt"
+    try:
+        full.unlink(missing_ok=True)
+    except OSError as error:
+        # No reviewer may start while a file in the checkout holds the findings of a step before.
+        print(f"review: {full.relative_to(ROOT).as_posix()} could not be removed ({error}): close what holds it open")
         return 1
+    with verify.held(ROOT, "review", stream=False) as out:
+        tree = ""
+        try:
+            # The tree the step reads: the state line names it, and the counts are for it.
+            tree = verify.working_tree()
+            code = step(args, tree)
+            if code == 0:
+                code = closed(tree)
+        except subprocess.CalledProcessError as error:
+            print(refused(error))
+            code = 1
+        except BaseException:
+            verify.ending(out, ROOT, out.since(), verify.state_line(ROOT, tree, "the review stopped: run it again"))
+            raise
+        said = summary(tree) if code == 0 else None
+        if said is None:
+            said, then, code = out.since(), again, code or 1
+        else:
+            then = "the docs hand-over and the build report"
+        verify.ending(out, ROOT, said, verify.state_line(ROOT, tree, then))
+    return code
+
+
+def closed(tree: str) -> int:
+    """After a step that passed: 0 if the tree is still `tree`, which its stamp or its owing no review is for;
+    otherwise 1, said, since the tree as it is now has neither."""
+    now = verify.working_tree()
+    if now == tree:
+        return 0
+    print(
+        f"review: the tree changed while this step ran, from {tree[:12]} to {now[:12]}: what passed is for the "
+        "first. Run verify, then this, again"
+    )
+    return 1
+
+
+def summary(tree: str) -> str | None:
+    """A passing step's one line: no review is owed, or the stamp stands for `tree`, with its counts. None when
+    neither can be said, as when where the branch left main could not be read or moved with a fetch: the step
+    fails then, and its whole output is printed."""
+    try:
+        key, base = key_of(tree), key_of(git("merge-base", MAIN, "HEAD").strip())
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"review: the tree or where the branch left {MAIN} could not be read as this step ends: {error}")
+        return None
+    how, held = standing(key, base) if tree and base else (UNSTAMPED, None)
+    if how == UNOWED:
+        return f"review: no review is owed: nothing outside {UNREVIEWED}/ differs from where the branch left {MAIN}"
+    if how != STAMPED or held is None:
+        print(f"review: the stamp does not stand for tree {tree[:12]} as this step ends ({how}): --status says why")
+        return None
+    readers = [row for row in held.get("reviewers") or [] if isinstance(row, dict)]
+    named = (f"{row.get('vendor', '?')} {row.get('model', '?')} ({row.get('brief', BUG)})" for row in readers)
+    read_by = ", ".join(named) or "no reviewer"
+    readings = [reading for row in readers for reading in row.get("readings") or [] if isinstance(reading, dict)]
+    met_by = sum(met(reading.get("fault")) for reading in readings)
+    found = held.get("fixed", 0) + held.get("dismissed", 0)
+    said = [
+        f"review: the stamp stands for tree {key[:12]}, review {held['review']}, read by {read_by}",
+        f"{found} finding(s): {held.get('fixed', 0)} fixed, {held.get('dismissed', 0)} dismissed",
+    ]
+    if held.get("unread_back"):
+        said.append(f"{len(held['unread_back'])} fix(es) not read back")
+    if held.get("waived"):
+        said.append(f"{WAIVED}: {', '.join(held['waived'])}")
+    if met_by:
+        said.append(f"{met_by} fault(s) met")
+    return "; ".join(said) + "; each dismissal and fault: --status"
 
 
 if __name__ == "__main__":

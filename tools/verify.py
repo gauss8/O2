@@ -43,8 +43,21 @@ every TestCase in a file there named `test*.py` and ends `Ran N tests`. A run th
 has had it since Python 3.12 (exit 5); the step refuses an older Python, whose unittest passes such a run. A test
 that is skipped is found: a run whose every test is skipped passes, with its skips counted on its last line.
 
-Nothing is piped and nothing is filtered: a step's own output is what you read. The pre-push hook runs this
-script, so a push carries only a tree that passed. Exit code: 0 passed, otherwise the failing step's code.
+What it prints (#167). Every line a step prints, its commands' own output included, goes to the full output
+file, `local/out/verify.txt` in this checkout, written anew by each run and growing as the steps print, so a long
+step can be watched there. None of it reaches the terminal as it comes. At the end the terminal gets, on a pass,
+one line of counts: the steps that passed and those skipped, the tools' tests run, the seconds. On a failure it
+gets what failed, in full: the failing step's heading, its commands' whole output and its `FAILED:` line. Either
+way, then, the state line: the branch, the tree verify read, each path staged and each not (an untracked one
+among them), and the next step; and last the full output file's path. The state line is what a lead would
+otherwise ask git for after the step, and each such call costs it a model turn. tools/review.py ends the same
+way, through held(), live(), state_line() and ending() here. A command's output is read as UTF-8, a byte that
+is not being replaced; each command is run with PYTHONIOENCODING set to UTF-8, so a Python one writes it so, and
+so does each child it starts unless it sets its own. Two runs at once in one checkout race on the record as on
+the file; on Windows, where an open file cannot be removed, the second keeps its own, `verify-PID.txt`.
+
+The pre-push hook runs this script, so a push carries only a tree that passed. Exit code: 0 passed, otherwise
+the failing step's code.
 
 The record is one line, `tree head time`, in this worktree's git directory (never committed). `tree` is the
 hash git gives the working tree as it stands: every tracked file plus every file git would track. It is
@@ -59,6 +72,8 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import io
+import json
 import os
 import re
 import shutil
@@ -66,7 +81,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -117,6 +132,143 @@ RUST_FILES = (
     "tools/pins.toml",
 )
 RUST_FOLDERS = (".cargo/", ".config/", "crates/")
+# Where verify's and review's full output files are kept, from the checkout's root.
+OUT = "local/out"
+# How many paths each list of the state line names before it counts the rest.
+LISTED = 10
+# The line the tooltest step's unittest ends its count on.
+RAN = re.compile(r"^Ran (\d+) tests? in [\d.]+s\n\n(?:OK|FAILED)", re.MULTILINE)
+
+
+class Held(io.TextIOBase):
+    """What stands for sys.stdout while verify or review runs: what is printed goes to the full output file, and
+    all of it but what is printed inside live() is kept, for ending() to print on a failure."""
+
+    def __init__(self, path: Path, console: io.TextIOBase, stream: bool) -> None:
+        super().__init__()
+        self.console = console
+        self.kept, self.whole = io.StringIO(), io.StringIO()
+        self.live = False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            # A run that does not stream has no file while it runs: one left by the run before is removed.
+            path.unlink(missing_ok=True)
+            self.file = path.open("w", encoding="utf-8", newline="\n", buffering=1) if stream else None
+        except OSError:
+            # Another run here holds it open, as Windows refuses its removal: this one keeps a file of its own.
+            path = path.with_name(f"{path.stem}-{os.getpid()}{path.suffix}")
+            self.file = path.open("w", encoding="utf-8", newline="\n", buffering=1) if stream else None
+        self.path = path
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        (self.console if self.live else self.kept).write(text)
+        (self.file or self.whole).write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        if self.file:
+            self.file.flush()
+        if self.live:
+            self.console.flush()
+
+    def mark(self) -> int:
+        """Where what is kept ends now, for since()."""
+        return self.kept.tell()
+
+    def since(self, mark: int = 0) -> str:
+        """What was kept from `mark` on."""
+        return self.kept.getvalue()[mark:]
+
+    def finish(self) -> None:
+        """Close the file, or write it now for a run that did not stream it."""
+        if self.file:
+            self.file.close()
+            self.file = None
+        else:
+            self.path.write_text(self.whole.getvalue(), encoding="utf-8", newline="\n")
+        self.close()
+
+
+@contextlib.contextmanager
+def held(root: Path, name: str, stream: bool = True) -> Iterator[Held]:
+    """Stand a Held writer for `name`'s full output file under `root` in for sys.stdout and sys.stderr while the
+    block runs.
+
+    With `stream`, the file grows as the run prints. Without it, the file is written once the block ends, and no
+    file holds what the run printed until then: tools/review.py runs so, as a reviewer may open a file under the
+    checkout while another still reads (tools/dispatch.py, `_unread()`)."""
+    console, errors = sys.stdout, sys.stderr
+    writer = Held(root / OUT / f"{name}.txt", console, stream)
+    sys.stdout = sys.stderr = writer
+    try:
+        yield writer
+    finally:
+        sys.stdout, sys.stderr = console, errors
+        writer.finish()
+
+
+@contextlib.contextmanager
+def live() -> Iterator[None]:
+    """What is printed inside reaches the terminal as it comes, besides the file. Outside held() it changes
+    nothing."""
+    writer = sys.stdout
+    if not isinstance(writer, Held):
+        yield
+        return
+    writer.live = True
+    try:
+        yield
+    finally:
+        writer.live = False
+        writer.console.flush()
+
+
+def state_line(root: Path, tree: str, next_step: str) -> str:
+    """The state line: the branch, `tree`, each path staged and each not, untracked ones among them, and the
+    next step. Renames are not paired, so a renamed path is its two paths: the one removed and the one added."""
+    try:
+        branch = _out(root, "symbolic-ref", "-q", "--short", "HEAD").strip() or "(detached)"
+    except subprocess.CalledProcessError:
+        branch = "(detached)"
+    except OSError as error:
+        branch = f"not read ({error})"
+    try:
+        listed = _out(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    except (OSError, subprocess.CalledProcessError) as error:
+        paths = f"git status failed ({error})"
+    else:
+        staged, unstaged = [], []
+        for entry in filter(None, listed.split("\0")):
+            # A path with a control character is quoted, its escapes inside the quotes, so the line stays one
+            # line and no other path reads the same.
+            path = entry[3:] if entry[3:].isprintable() else json.dumps(entry[3:], ensure_ascii=False)
+            if entry[0] not in " ?":
+                staged.append(path)
+            if entry[1] != " ":
+                unstaged.append(path)
+        paths = f"staged: {_named(staged)}; not staged: {_named(unstaged)}"
+    return f"state: branch {branch}; tree {tree[:12] if tree else 'not read'}; {paths}; next: {next_step}"
+
+
+def _named(paths: list[str]) -> str:
+    more = len(paths) - LISTED
+    return (", ".join(paths[:LISTED]) or "none") + (f" and {more} more" if more > 0 else "")
+
+
+def _out(root: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)
+    return done.stdout.decode("utf-8", errors="replace")
+
+
+def ending(writer: Held, root: Path, said: str, state: str) -> None:
+    """Print a run's end to the terminal: `said`, its counts on a pass and what failed otherwise; then the state
+    line and the full output file's path."""
+    where = writer.path.relative_to(root).as_posix() if writer.path.is_relative_to(root) else str(writer.path)
+    writer.console.write(f"{said.rstrip(chr(10))}\n{state}\nfull output: {where}\n")
+    writer.console.flush()
 
 
 def _git(*args: str, env: dict[str, str] | None = None) -> str:
@@ -175,8 +327,11 @@ def recorded() -> tuple[str, str, str] | None:
     return (parts[0], parts[1], parts[2]) if len(parts) == 3 else None
 
 
-def _step(steps: list[dict], name: str, action: Callable[[], int]) -> int:
-    """Print a step's heading, run it, and note its result and seconds for the run's record."""
+def _step(steps: list[dict], name: str, action: Callable[[], int], marks: dict[str, int]) -> int:
+    """Print a step's heading, run it, and note its result and seconds for the run's record. `marks` gets where
+    the step's output begins in what is kept, when the run is held."""
+    if isinstance(sys.stdout, Held):
+        marks[name] = sys.stdout.mark()
     print(f"== {name}", flush=True)
     note: dict = {"name": name, "result": gatelog.UNFINISHED, "seconds": 0.0}
     steps.append(note)
@@ -204,13 +359,29 @@ def _commands(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
         print(f"FAILED: {name}: Python {found} is older than 3.12, and its unittest passes a run that found no test")
         return 1
     for command in commands:
-        code = subprocess.run(pins.resolved(command, env), cwd=ROOT, env=env).returncode
+        code = _run(pins.resolved(command, env), env)
         if code != 0:
             print(f"FAILED: {name} (exit {code}): {' '.join(command)}")
             if name == TOOLTEST and code == NO_TESTS_RAN:
                 print("  it found no test: unittest runs a TestCase's test* methods, in tools/tests/test*.py")
             return code
     return 0
+
+
+def _run(command: list[str], env: dict[str, str]) -> int:
+    """Run one command, its output and errors printed line by line as they come; return its exit code. The
+    command is stopped if anything goes wrong while it runs, an interrupt included."""
+    # A Python command writes UTF-8 to the pipe as it is read, whatever the console's code page.
+    env = {**env, "PYTHONIOENCODING": "utf-8"}
+    with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        try:
+            for line in child.stdout:
+                sys.stdout.write(line.decode("utf-8", errors="replace").replace("\r\n", "\n"))
+            sys.stdout.flush()
+        except BaseException:
+            child.kill()
+            raise
+    return child.returncode
 
 
 def _record(before: str) -> int:
@@ -281,8 +452,9 @@ def _again(before: str) -> str | None:
     return None
 
 
-def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool) -> int:
-    """Run the steps in order and return the first failing code, or 0. `steps` and `facts` fill as it goes.
+def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks: dict[str, int]) -> int:
+    """Run the steps in order and return the first failing code, or 0. `steps`, `facts` and `marks` fill as it
+    goes.
 
     `again` is --if-changed: a tree the record holds runs the harness and record steps alone.
     """
@@ -298,7 +470,7 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool) -> int
         print(f"verify: tree {before[:12]} passed here at {passed}, so only the steps that read the commits run")
         facts["skipped"] = ["pins", *(name for name, _ in STEPS if name != HARNESS)]
     else:
-        code = _step(steps, "pins", _pins)
+        code = _step(steps, "pins", _pins, marks)
         if code:
             return code
         same = rust_passed(before)
@@ -309,10 +481,10 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool) -> int
     for name, commands in STEPS:
         if name in facts["skipped"]:
             continue
-        code = _step(steps, name, lambda name=name, commands=commands: _commands(name, commands, env))
+        code = _step(steps, name, lambda name=name, commands=commands: _commands(name, commands, env), marks)
         if code:
             return code
-    return _step(steps, "record", lambda: _record(before))
+    return _step(steps, "record", lambda: _record(before), marks)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -320,18 +492,49 @@ def main(argv: list[str] | None = None) -> int:
     if given not in ([], [AGAIN]):
         print(f"usage: python tools/verify.py [{AGAIN}]")
         return 2
+    with contextlib.suppress(AttributeError):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     run = gatelog.Run("verify")
     steps: list[dict] = []
     facts: dict = {"tree": "", "head": "", "skipped": []}
-    try:
-        code = _steps(run, steps, facts, again=bool(given))
-    except BaseException:
-        run.end(gatelog.UNFINISHED, **facts, steps=steps, stopped=steps[-1]["name"] if steps else "")
-        raise
-    run.end("fail" if code else "pass", **facts, steps=steps, stopped=steps[-1]["name"] if code else "")
-    if code == 0:
-        print("== verify passed")
+    marks: dict[str, int] = {}
+    started = time.monotonic()
+    with held(ROOT, "verify") as out:
+        try:
+            code = _steps(run, steps, facts, bool(given), marks)
+        except BaseException:
+            run.end(gatelog.UNFINISHED, **facts, steps=steps, stopped=steps[-1]["name"] if steps else "")
+            at = steps[-1]["name"] if steps else ""
+            said = out.since(marks.get(at, 0))
+            ending(out, ROOT, said, state_line(ROOT, facts["tree"], f"verify stopped in its {at or 'first'} step"))
+            raise
+        stopped = steps[-1]["name"] if code else ""
+        run.end("fail" if code else "pass", **facts, steps=steps, stopped=stopped)
+        if code:
+            said, step = out.since(marks.get(stopped, 0)), f"fix the {stopped} step, then python tools/verify.py"
+        else:
+            said, step = counts(steps, facts, out.since(marks.get(TOOLTEST, 0)), time.monotonic() - started), _next()
+        ending(out, ROOT, said, state_line(ROOT, facts["tree"], step))
     return code
+
+
+def counts(steps: list[dict], facts: dict, tested: str, seconds: float) -> str:
+    """A passing run's one line: the steps that passed and those skipped, the tools' tests run, the seconds.
+    `tested` is what was kept from the tooltest step on, which ends on unittest's count when the step ran."""
+    passed = [note["name"] for note in steps if note["result"] == "pass"]
+    said = f"verify passed: {len(passed)} steps ({', '.join(passed)})"
+    if facts["skipped"]:
+        said += f", {len(facts['skipped'])} skipped ({', '.join(facts['skipped'])})"
+    # unittest's own count is its last such line: a test may print one of its own before it.
+    ran = RAN.findall(tested) if TOOLTEST in passed else []
+    return f"{said}{f', {ran[-1]} tests' if ran else ''}, {seconds:.0f} s"
+
+
+def _next() -> str:
+    """The next step once verify has passed: the push the hook checks goes on, or the review comes next."""
+    if os.environ.get(gatelog.SOURCE) == "pre-push":
+        return "the push goes on"
+    return "python tools/review.py, which says if no review is owed or its stamp stands"
 
 
 if __name__ == "__main__":
