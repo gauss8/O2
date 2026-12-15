@@ -352,7 +352,7 @@ class Land(unittest.TestCase):
         """
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
         message = folder / "message.txt"
-        message.write_text(f"{subject}\n\nThe body.\n", encoding="utf-8")
+        message.write_bytes(f"{subject}\n\nThe body.\n".encode())  # bytes as given: no line end is translated
         period = {"id": "the-period", "landings": []}
         found = {"issue": self.NUMBER, "branch": f"{self.NUMBER}-a-change", "worktree": folder.as_posix()}
         found |= {"paths": ["docs/a.md"], "commit": [] if committed else ["docs/a.md"], "why": "", "landable": True}
@@ -405,10 +405,28 @@ class Land(unittest.TestCase):
         self.assertEqual((code, commands), (1, []))
         self.assertIn("the subject names #131: issue #131 is closed", out)
 
-    def test_one_number_written_two_ways_is_looked_up_once(self) -> None:
-        code, _, commands, _ = self.land("Issue #501: count the report by hand, as #0501 says")
+    def test_a_line_end_git_strips_or_keeps_does_not_end_the_subject(self) -> None:
+        # git splits at \n alone: a \r before it is white space it strips, and a form feed on a line is text.
+        for between in ("\r\r\n", "\f\n", "\n\f\n", "\n\v\n"):
+            with self.subTest(between=between):
+                code, out, commands, _ = self.land(f"Issue #501: check the report by hand,{between}as #131 did")
+                self.assertEqual((code, commands), (1, []))
+                self.assertIn("the subject names #131: issue #131 is closed", out)
+
+    def test_one_number_written_three_ways_is_looked_up_once(self) -> None:
+        code, _, commands, _ = self.land("Issue #501: count the report by hand, as #0501 and #\uff15\uff10\uff11 say")
         self.assertEqual((code, [command[:2] for command in commands]), (1, [("git", "add")]))
         self.assertEqual(len(self.timeouts), 1)
+
+    def test_a_number_past_ints_digit_limit_is_refused_unasked(self) -> None:
+        # The push's int() raises on it, however many of its digits are zeroes, under Python's default limit.
+        limit = sys.get_int_max_str_digits()
+        self.addCleanup(sys.set_int_max_str_digits, limit)
+        sys.set_int_max_str_digits(4300)
+        code, out, commands, _ = self.land(f"Issue #501: count the report, as #{'0' * 5000}501 says")
+        self.assertEqual((code, commands), (1, []))
+        self.assertIn("no number int() reads", out)
+        self.assertEqual(len(self.timeouts), 1)  # #501 alone was asked about
 
     def test_a_retry_with_nothing_to_commit_is_not_held_to_the_messages_numbers(self) -> None:
         code, out, commands, logged = self.land("Issue #501: check it, as #131 did", committed=True)

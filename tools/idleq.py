@@ -215,8 +215,8 @@ RUN_TIMEOUT = 1800
 LEAST = 60
 # The most seconds gh is given to answer one read. Past it the issue is not confirmed, and nothing is launched.
 GH_TIMEOUT = 30
-# What git counts as white space in a commit message: ASCII alone.
-BLANK = " \t\n\v\f\r"
+# What git counts as white space in a commit message, and so as a blank line: these four alone.
+BLANK = " \t\n\r"
 # One call: the account gh runs as, and what it may do to the repository. gh fills in the two names.
 WHO = [
     "api",
@@ -1580,20 +1580,34 @@ def unopened(subject: str) -> list[Hit]:
     A number GitHub could not be asked about, or did not answer about inside GH_TIMEOUT seconds, is a hit as well:
     a commit is made only with a subject known to push.
     """
-    hits = []
-    # One lookup a number, however written: `#0501` is #501, as the push's int() reads it.
-    numbers = {found.lstrip("0") or "0" for found in commits.NUMBER.findall(subject)}
-    for digits in sorted(numbers, key=lambda digits: (len(digits), digits)):
-        named = f"#{digits[:20]}"
+    hits, numbers = [], set()
+    # One lookup a number, read as the push reads it, by int(): `#0501` and a fullwidth `#５０１` are #501.
+    for digits in dict.fromkeys(commits.NUMBER.findall(subject)):
         try:
-            fault = issue.not_open(int(digits), timeout=GH_TIMEOUT)
+            numbers.add(int(digits))
+        except ValueError as error:  # past int()'s digit limit, where the push's own int() raises too
+            hits.append(Hit("issue-open", "", 0, f"the subject names #{digits[:20]}: no number int() reads ({error})"))
+    for number in sorted(numbers):
+        try:
+            fault = issue.not_open(number, timeout=GH_TIMEOUT)
         except issue.GhError as error:
             fault = str(error)[:300]
         except (ValueError, KeyError, TypeError) as error:
-            fault = f"{named} could not be asked about ({type(error).__name__})"
+            fault = f"#{number} could not be asked about ({type(error).__name__})"
         if fault:
-            hits.append(Hit("issue-open", "", 0, f"the subject names {named}: {fault}"))
+            hits.append(Hit("issue-open", "", 0, f"the subject names #{number}: {fault}"))
     return hits
+
+
+def kept_subject(text: str) -> str:
+    """The subject git keeps from a commit message read with its line ends as they are: what the push reads as %s.
+
+    git splits the message at `\\n` alone, passes over the blank lines that open it, and joins the lines of the first
+    paragraph with a space. A blank line holds BLANK's characters alone: a form feed or a no-break space is
+    text to git, and a `\\r` before a line's end is white space it strips.
+    """
+    lines = itertools.dropwhile(lambda line: not line.strip(BLANK), text.split("\n"))
+    return " ".join(line.strip(BLANK) for line in itertools.takewhile(lambda line: line.strip(BLANK), lines))
 
 
 def land(number: int, message: str, means: Means | None = None) -> int:
@@ -1616,7 +1630,11 @@ def land(number: int, message: str, means: Means | None = None) -> int:
     if not ready:
         return refused([f"#{number} does not wait only on its push: {found[0]['why']}"], "nothing was landed")
     one = next((one for one in ready if not attempted(began, one)), ready[0])
-    text = plan_text(message)
+    try:
+        with open(message, encoding="utf-8", newline="") as file:  # line ends as git reads them
+            text = file.read()
+    except (OSError, UnicodeDecodeError):
+        text = None
     if text is None or not text.strip():
         return refused([f"the commit message could not be read from `{message}`"], "nothing was landed")
     subject = text.strip().splitlines()[0]
@@ -1624,11 +1642,8 @@ def land(number: int, message: str, means: Means | None = None) -> int:
         return refused(
             [f"the subject is `Issue #{number}: what changed`, and `{subject[:80]}` is not"], "nothing was landed"
         )
-    # The subject git keeps, and the push reads, is the first paragraph with its lines joined. A paragraph ends at a
-    # line of ASCII white space alone, as git has it: str.strip() would take a no-break space for one too.
-    lines = text.strip(BLANK).splitlines()
-    logged = " ".join(line.strip(BLANK) for line in itertools.takewhile(lambda line: line.strip(BLANK), lines))
-    hits = unopened(logged) if one["commit"] else []  # with nothing to commit, the push sends a commit made already
+    # With nothing to commit, the push sends a commit made already, and not this message.
+    hits = unopened(kept_subject(text)) if one["commit"] else []
     if hits:
         gatelog.record(KIND, hits)
         rule = f"[issue-open] {RULES['issue-open']}"
