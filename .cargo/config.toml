@@ -7,3 +7,12 @@ global-min-publish-age = "7 days"
 
 [resolver]
 incompatible-publish-age = "deny"
+
+# Every rustc call goes through sccache, whose one cache on this machine every checkout and worktree shares: a
+# dependency already compiled from the same inputs, in any of them, is taken from it. A crate under crates/ is
+# compiled again in each worktree, since sccache caches no incremental build and its key holds the worktree's
+# path. Each worktree keeps its own target/: cargo judges a workspace crate fresh by paths relative to the
+# workspace root and by file times, so in a shared folder it would take one worktree's build for another's.
+# tools/pins.toml pins sccache.
+[build]
+rustc-wrapper = "sccache"
