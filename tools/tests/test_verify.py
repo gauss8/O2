@@ -1,5 +1,5 @@
 """The tests of tools/verify.py: the tooltest step finds the tools' tests by name, not by a list, and a run that
-finds none fails verify; the five Rust steps are skipped when no Rust-owned path changed; --if-changed checks
+finds none fails verify; the six Rust steps are skipped when no Rust-owned path changed; --if-changed checks
 a tree the record holds no further than its commits; and a run ends with its counts or what failed, then the state
 line and the full output file's path.
 
@@ -185,7 +185,7 @@ class Skips(unittest.TestCase):
         self.put({"tools/sample.py": "A = 2\n", "docs/a.md": "# A\n"})
         code, ran, said = self.verify()
         self.assertEqual((code, ran), (0, NO_RUST), said)
-        self.assertIn("== fmt, clippy, docs, test, deps skipped: no Rust-owned path differs from where the", said)
+        self.assertIn("== fmt, clippy, docs, test, deps, shear skipped: no Rust-owned path differs from where", said)
 
     def test_a_file_rewritten_in_the_second_the_index_was_written_is_hashed_as_it_stands(self) -> None:
         # What made the test above fail now and then (#171). git trusts an index entry whose size and modification
@@ -313,8 +313,8 @@ class Skips(unittest.TestCase):
         self.assertEqual((code, ran), (0, NO_RUST), self.console)
         tree = verify.recorded()[0]
         counts, state, path = self.console.splitlines()
-        self.assertRegex(counts, r"^verify passed: 5 steps \(pins, tools, tooltest, harness, record\), 5 skipped "
-                         r"\(fmt, clippy, docs, test, deps\), 7 tests, \d+ s$")
+        self.assertRegex(counts, r"^verify passed: 5 steps \(pins, tools, tooltest, harness, record\), 6 skipped "
+                         r"\(fmt, clippy, docs, test, deps, shear\), 7 tests, \d+ s$")
         self.assertEqual(
             state,
             f"state: branch 162-sample; tree {tree[:12]}; staged: tools/new.py; not staged: tools/sample.py; next: "

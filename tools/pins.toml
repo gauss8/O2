@@ -1,7 +1,7 @@
 # The tools verify needs, each pinned to one version. tools/pins.py reads this file.
 #
 # command  prints the tool's version
-# version  must appear in that output
+# version  must appear whole in that output: 1.14.1 is not met by 1.14.10 (pins.at_pin)
 # install  what to run when it is missing or off its pin
 #
 # The Rust version is not here: rust-toolchain.toml owns it, and cargo installs it on first use.
@@ -15,6 +15,11 @@ install = "cargo install --locked cargo-nextest@0.9.152"
 command = ["cargo", "deny", "--version"]
 version = "0.22.3"
 install = "cargo install --locked cargo-deny@0.22.3"
+
+[cargo-shear]
+command = ["cargo", "shear", "--version"]
+version = "1.14.1"
+install = "cargo install --locked cargo-shear@1.14.1"
 
 [ruff]
 command = ["python", "-m", "ruff", "--version"]

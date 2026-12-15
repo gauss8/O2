@@ -28,6 +28,7 @@ EXTERNAL = {
     "doc-lints": "Cargo.toml [workspace.lints.rustdoc], through cargo doc",
     "fmt": "rustfmt's defaults, through cargo fmt --check",
     "deps": "deny.toml, through cargo deny check",
+    "unused-deps": "tools/verify.py, its shear step's row, through cargo shear --deny-warnings",
     "tool-lint": "ruff.toml, through ruff check tools",
     "tool-pins": "tools/pins.toml and rust-toolchain.toml, through tools/pins.py",
 }
