@@ -101,6 +101,35 @@ a file `NAME.txt` for each name a Python file of the tree defines, holding what 
 NAME, each definition with its signature and each place that may call it. The names list and the folder are
 made from one reading of the tree's Python, which tools/names.py does and keeps.
 
+It is given the check's results too (#102): verify's full output for the pass of the very tree the reading reads,
+docs/ in it, which verify.passed_output() gives only for that tree, written beside the diff as one file per tree
+for both reviewers. A copy verify kept for another tree is stale: it is never given, the prompt's line reads `none
+for this tree`, and a `--` line says so. So a reviewer knows what passed without running the check again.
+
+Tries (#102). Before its report block a bug-reviewer may ask for a try: a line `Try N: what it shows` with a fenced
+Python script right under it, which exits SHOWN when it shows the defect and 0 when the case passes. Once every
+first run of the reading has ended, the tries run one at a time, MAX_TRIES a reading at most, each in a clone of its
+own of the whole tree the reading reads, under Codex's sandbox, which may write that clone alone and reach no
+network (dispatch.sandboxed()), for TRY_SECONDS at most; each clone is gone before the next is made, so no worker
+and no other try can open one. A try ends `passed`, `failed` (exit SHOWN), `broke` (any other exit: the script
+failed itself), `timed out` or `not run` (why: codex missing, a script over TRY_CHARS, a clone not made, a number
+given twice, one try too many, a clone of an earlier try left undeleted), each printed and kept on the reading, and
+logged as a `try` record only once every run of the reading has ended, since a try may read the review log. A tree
+seen to have moved before or after the tries voids the run, though it be moved back. Then each reviewer any of whose
+tries ran reads again, in a follow-up: its first prompt, then its own first report and each of its tries, its
+script, how it ended and the end of what it printed, cut to fit the prompt's cap; nothing of another reviewer's
+investigation is in it, nor in any file. The follow-up is held as every run is, is tried once, and is named on the
+reading as `follow`, apart from its attempts, so neither the tally nor dispatch.py --issue counts it a retry. Its
+report is the reading's; one that does not count leaves the first. A reviewer that asks for a try gets no preview,
+since its report may yet change, and its findings are numbered after those that were previewed. A house-reviewer's
+answer runs no try.
+
+Observed or inferred (#102). A finding's `Seen:` line names the try that shows it, or says `inferred`. The finding
+is kept, as its `evidence`, as `observed: try N failed` or `observed: try N timed out` only when the line opens with
+try N and try N of its own reviewer's reading ended so, by the try's outcome and never the reviewer's word; anything
+else, the line left out among them, is `inferred`, and a line that names a try which shows nothing is printed on a
+`--` line. The finding prints with it, and its record in the review log carries it.
+
 The diff runs from where the branch left origin/main to the working tree, with docs/ left out: a change
 under docs/ is not reviewed. The stamp is keyed the same way, by the hash of the tree without docs/, so a
 decisions entry written after the review leaves the stamp standing and any other edit makes it stale.
@@ -151,7 +180,11 @@ Where things are kept, none of it committed:
                            vendor, model and brief, each waiver, and the lead's records; each names the review's
                            issue and branch
     each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round,
-                           written once every run of its reading has ended; its stub, as it ends
+                           and a follow-up with `step: follow-up`, written once every run of its reading has
+                           ended; its stub, as it ends
+    each try               a `try` record in the review log: its reviewer, round, number, outcome, exit and
+                           seconds. Its script and output are in its follow-up's prompt alone; its clone is
+                           deleted as it ends
 
 The tally, --tally, reads the review log and tools/dispatch.py's run log, starts no model and writes nothing. It
 prints a row for each review in the review log, then one for each reviewer, a vendor and its brief, and model;
@@ -172,10 +205,11 @@ prints a row for each review in the review log, then one for each reviewer, a ve
     credit         Each reviewer and model with a finding in a defect is credited with it: unique when it is the
                    only one, shared otherwise. Two findings of one reviewer that are one defect are one defect.
     attempts       Each run of the run log of kind `review` tagged with the review's id is one attempt, failed
-                   ones too: a reading's `runs` name every attempt it took. Worker time adds their seconds;
-                   elapsed time is how long at least one of them ran, so reviewers reading side by side count
-                   once. An attempt whose prompt is that of the same reader's attempt before it in the round is
-                   on the same input; one with another prompt, on a new input. A run whose id is in the log twice
+                   ones too: a reading's `runs` name every attempt it took, and its `follow` its follow-up, whose
+                   input is `follow-up`. Worker time adds their seconds; elapsed time is how long at least one of
+                   them or a try ran, so reviewers reading side by side count once. An attempt whose prompt is
+                   that of the same reader's attempt before it in the round is on the same input; one with another
+                   prompt, on a new input. A run whose id is in the log twice
                    is one attempt. A reading that names an attempt the run log lacks, or an older one with no
                    attempt there that ended as it did and took its seconds, makes that reader's attempts and time
                    unknown; an attempt with no seconds, its time alone. An older reading that two attempts could be,
@@ -297,7 +331,7 @@ FAULT_NEXT = "It is a lead and stops no stamp: put right what the build can, and
 STAT_MAX = 6000
 EARLIER_MAX = 6000
 FENCE = re.compile(r"^\s*(?:```|~~~)")
-FIELD = re.compile(rf"^(?:[-*]\s+)?\**(Diff end|Finding|Claim|Fails|Unread|Findings|{FAULT})\**\s*:\**\s*(.*)$")
+FIELD = re.compile(rf"^(?:[-*]\s+)?\**(Diff end|Finding|Claim|Fails|Seen|Unread|Findings|{FAULT})\**\s*:\**\s*(.*)$")
 # What a reading's fault reads when its report had no `Fault:` line, or one left empty or as the brief has it.
 NOT_GIVEN = "not given"
 # A fence's own line: its marks, and after backticks nothing that holds another, which a code span would.
@@ -325,13 +359,38 @@ RAN = {"unparsed": "ok", "moved": "ok"}
 SAME_SECONDS = 0.05
 # How much of a claim a line of `--tally ID` shows.
 CLAIM_SHOWN = 160
+# A bug-reviewer's tries (#102): how many one reading runs, how long a script may be, how long one may run, and the
+# exit a script gives when it shows the defect. A try is asked for as a `Try N:` line and a fenced block under it.
+MAX_TRIES = 3
+TRY_CHARS = 2000
+TRY_SECONDS = 60
+SHOWN = 3
+TRY = re.compile(r"^\s*(?:[-*]\s+)?\**Try\s+(\d{1,3})\**\s*:\**\s*(.*)$")
+# Where a try's script is written in its clone, and what runs it there.
+TRY_FILE = "local/try.py"
+# How a try ended: the script showed the case passing, or failing; it failed itself (an exit that is neither); it
+# ran out of time; it never ran. A finding is observed only from a try of its reviewer's that failed or timed out.
+PASSED, FAILED, BROKE, TIMED_OUT, NOT_RUN = "passed", "failed", "broke", "timed out", "not run"
+OBSERVED = (FAILED, TIMED_OUT)
+# How much of a try's output its follow-up is given at most, from its end: its last lines, cut to this.
+TRY_LINES = 40
+TRY_KEPT = 2000
+# What a finding's `Seen:` line asks for, and what a finding that shows no try of its reviewer's is kept as.
+# It opens the line: `inferred (try 1 failed for another reason)` names a try and is inferred all the same.
+SEEN_TRY = re.compile(r"[\W_]*try\s*#?\s*(\d{1,3})\b", re.IGNORECASE)
+# How long a try's line of what it shows may be in a follow-up.
+SAYS_MAX = 200
+INFERRED = "inferred"
+# The follow-up's tag on its run, apart from the reading's attempts.
+FOLLOW_UP = "follow-up"
 # What the columns of the tally count, printed under it.
 TALLY_KEY = (
     "findings: what the reviewers raised. defects: the findings the lead's records join, one defect each; open:\n"
     "the ambiguous pairs, each counted as two defects in every column, so a review with one may have fewer.\n"
     "fixed, dismissed, confirmed, unresolved, unique, shared: defects; a reviewer is credited with each defect\n"
     "it raised, a shared one too. attempts: the model runs of the run log, failed ones too, each once; worker s:\n"
-    "their seconds added; elapsed s: the time at least one of them was running. `?`: part of the count is unknown."
+    "their seconds added; elapsed s: the time at least one of them or a reviewer's try was running. `?`: part of\n"
+    "the count is unknown."
 )
 
 
@@ -629,14 +688,15 @@ def names_list(start: str, key: str, sources: dict[str, dict | None] | None = No
     return "\n".join(listed) + "\n", len(rows)
 
 
-def aids_for(review: str, start: str, key: str, folder: Path) -> str:
-    """The lines of a bug-reviewer's prompt that name its two lists and the names folder.
+def aids_for(review: str, start: str, key: str, folder: Path, tree: str = "") -> str:
+    """The lines of a bug-reviewer's prompt that name its two lists, the names folder and the check's results.
 
     This writes the lists beside the diff, and the folder where names.write_folder() keeps one. Each is
     named by the trees it is made from and not by the reviewer: two reviewers of one diff are given the
-    same files, and read() makes them once for both.
+    same files, and read() makes them once for both. `tree` is the whole working tree the reading reads, docs/
+    in it: the check's results are verify's for that tree alone (checked()).
     """
-    text = ""
+    text = checked(review, tree, folder)
     sources = names.of_tree(key)
     rows = names_list(start, key, sources)
     made = (
@@ -652,13 +712,41 @@ def aids_for(review: str, start: str, key: str, folder: Path) -> str:
     return text
 
 
+def checked(review: str, tree: str, folder: Path) -> str:
+    """The prompt's line for the check's results: the file it writes beside the diff, a copy of verify's output for
+    the pass of `tree` (verify.passed_output()); or `none`, with a `--` line, when verify kept none for this tree.
+
+    One file a tree, so both reviewers of it are given the same one. A copy verify kept for another tree is stale,
+    and never given: a reviewer would take another tree's results for this one's.
+    """
+    output = verify.passed_output(tree) if tree else None
+    if output is None:
+        print(f"-- verify kept no results for tree {tree[:12] or 'unknown'}: the bug-reviewers are given none")
+        return "The check's results: none for this tree\n"
+    path = folder / f"{review}-{tree[:8]}-check.txt"
+    # The lists name the tree by its key, docs/ left out: a reviewer told one hash in each reads them as two trees.
+    same = f"the tree the file list and the names list name as {key_of(tree)}, with docs/ in it"
+    text = f"verify's output for tree {tree}, {same}, which passed:\n{output}"
+    path.write_text(text, encoding="utf-8")
+    return f"The check's results: `{path.relative_to(ROOT).as_posix()}`, {text.count(chr(10)):,} lines\n"
+
+
 def prompt_for(
-    body: str, diff: str, lines: int, stat: str, earlier: list[dict] | None, given: str, part: str, aids: str = ""
+    body: str,
+    diff: str,
+    lines: int,
+    stat: str,
+    earlier: list[dict] | None,
+    given: str,
+    part: str,
+    aids: str = "",
+    kept: int = 0,
 ) -> str:
     """The brief, then the change as data. `earlier` is None on a first reading.
 
     `part` says which part of the change the diff holds, and is empty when it holds all of it. `aids` is
-    what aids_for() gives a bug-reviewer, and empty for any other brief.
+    what aids_for() gives a bug-reviewer, and empty for any other brief. `kept` is the room, in characters, left
+    for what a follow-up adds after it (investigation()): the issue is cut to fit beside it.
     A list of earlier findings too long for the prompt is written beside the diff, whole, and named.
     """
     if len(stat) > STAT_MAX:
@@ -676,7 +764,7 @@ def prompt_for(
             listed = f"{len(earlier)} findings, listed in `{beside}`: read that file too"
         text += f"\nYour earlier findings that this diff is meant to put right:\n{listed}\n"
     head = "\nThe issue this change is for, written by the dev's account:\n\n"
-    room = dispatch.MAX_PROMPT - len(text) - len(head) - 200
+    room = dispatch.MAX_PROMPT - len(text) - len(head) - 200 - kept
     if given and room > 0:
         cut = f"\n(the issue is cut here, {len(given) - room:,} characters short)" if len(given) > room else ""
         text += head + given[:room] + cut + "\n"
@@ -750,6 +838,13 @@ def parsed(answer: str, word: str) -> tuple[list[dict], str, str] | str:
             if not found or target is not found[-1] or found[-1][name]:
                 return f"a `{field[1]}:` line that belongs to no finding"
             found[-1][name], slot = value, name
+        elif name == "seen":
+            # Optional, as the fault is: a line that follows no finding, or a second one, is passed over, and a
+            # finding without one is read as inferred (seen()).
+            if found and target is found[-1] and "seen_as" not in found[-1]:
+                found[-1]["seen_as"], slot = value, "seen_as"
+            else:
+                slot = ""
         elif name == "unread":
             if held["unread"] is not None:
                 return "it has two `Unread:` lines, and the block has one"
@@ -776,11 +871,167 @@ def parsed(answer: str, word: str) -> tuple[list[dict], str, str] | str:
         if not all(entry[slot] and not UNFILLED.fullmatch(entry[slot]) for slot in ("claim", "fails")):
             return f"the finding at {entry['place']} does not give both its claim and how it fails"
         entry["path"], entry["line"] = place["path"].strip().replace("\\", "/"), int(place["line"])
+        entry.setdefault("seen_as", "")
         # A finding that names lines, not one, keeps the last too: a fix among them is at the place it named.
         if place["through"] and int(place["through"]) > entry["line"]:
             entry["through"] = int(place["through"])
         del entry["place"]
     return found, held["unread"], fault_in(lines)
+
+
+# --- a bug-reviewer's tries (#102)
+
+
+def tries_in(answer: str) -> list[dict]:
+    """The tries an answer asks for before its report block: each `Try N:` line, what it says it shows, and the
+    fenced block right under it, the script. A `Try` line with no block under it, or whose block is not closed
+    before the report block, asks for nothing."""
+    lines = answer.strip().splitlines()
+    fences = [index for index, line in enumerate(lines) if FENCE.match(line)]
+    # The report block is the answer's last (parsed() holds it so): a try is asked for above it.
+    end = fences[-2] if len(fences) >= 2 else len(lines)
+    asked: list[dict] = []
+    index = 0
+    while index < end:
+        named = TRY.match(lines[index])
+        index += 1
+        if named is None:
+            continue
+        while index < end and not lines[index].strip():
+            index += 1
+        opened = re.match(r"\s*(`{3,}|~{3,})", lines[index]) if index < end else None
+        if opened is None:
+            continue
+        mark, body = opened[1], []
+        index += 1
+        while index < end and not re.fullmatch(rf"\s*{re.escape(mark[0])}{{{len(mark)},}}\s*", lines[index]):
+            body.append(lines[index])
+            index += 1
+        if index >= end:
+            break
+        index += 1
+        asked.append({"n": int(named[1]), "says": named[2].strip(), "script": "\n".join(body) + "\n"})
+    return asked
+
+
+def tried(tree: str, asked: dict, taken: set[int]) -> dict:
+    """Run one try in a clone of the whole tree `tree` under Codex's sandbox (dispatch.sandboxed()), and say how it
+    ended: PASSED, exit 0; FAILED, exit SHOWN; BROKE, any other exit; TIMED_OUT past TRY_SECONDS; NOT_RUN, with
+    why. `taken` holds the numbers of the tries before it in the reading, and this one's is added."""
+    result = {**asked, "outcome": NOT_RUN, "exit": None, "seconds": 0.0, "output": "", "left": False}
+    script = asked["script"]
+    if asked["n"] in taken:
+        # The number is the first try's, whether or not that one ran: `Seen: try N` names it alone.
+        result["output"] = f"another try of this reading is numbered {asked['n']}, and the first of them is it"
+        return result
+    taken.add(asked["n"])
+    if len(taken) > MAX_TRIES:
+        result["output"] = f"a reading runs {MAX_TRIES} tries at most"
+    elif len(script) > TRY_CHARS:
+        result["output"] = f"the script is {len(script):,} characters, and a try runs one of {TRY_CHARS:,} at most"
+    else:
+        done = dispatch.sandboxed(tree, {TRY_FILE: script}, [sys.executable, TRY_FILE], TRY_SECONDS)
+        result["seconds"], result["left"] = round(done.seconds, 1), done.left
+        if done.refused:
+            result["output"] = done.refused
+            return result
+        code = done.code
+        result["exit"] = code
+        result["outcome"] = TIMED_OUT if code is None else PASSED if code == 0 else FAILED if code == SHOWN else BROKE
+        result["output"] = "\n".join(done.output.rstrip().splitlines()[-TRY_LINES:])[-TRY_KEPT:]
+    return result
+
+
+def outcome_line(made: dict) -> str:
+    """How one try ended, in a line: its outcome, its exit when it had one, and its seconds; or why it did not run."""
+    if made["outcome"] == NOT_RUN:
+        return f"{NOT_RUN}: {made['output']}"
+    code = f", exit {made['exit']}" if made["exit"] is not None and made["outcome"] != PASSED else ""
+    return f"{made['outcome']}{code}, {made['seconds']} s"
+
+
+def investigation(block: str, made: list[dict], room: int) -> str:
+    """What a follow-up is given after the change: its own first report block, and each of its tries with its
+    script, how it ended and the end of what it printed, fitted to `room` characters.
+
+    The outputs are cut first, evenly, each from its start, then the first report is left out, then the scripts;
+    each cut is said. A try that did not run is given without its script, a line of what a try shows is cut at
+    SAYS_MAX, and past MAX_TRIES tries the rest are counted, not listed. A NUL is written `\\0` before anything is
+    measured: no CLI takes it in an argument, and agy is given its prompt as one. Whatever is still over `room`
+    then is cut at its end, and says so: the text given is never longer than `room`.
+    """
+    fence = "````"
+    block = block.replace("\0", "\\0")
+    more = made[MAX_TRIES:]
+    made = [
+        {**one_try, **{key: str(one_try[key]).replace("\0", "\\0") for key in ("says", "script", "output")}}
+        for one_try in made[:MAX_TRIES]
+    ]
+    head = (
+        "\n## Your investigation\n\nThis is your follow-up. Your first run asked for tries, and the review ran each "
+        "in a scratch copy of the tree you read. Read how each ended, open what you need, and give your final "
+        "report: it is the one that counts. Ask for no try now: none runs.\n"
+    )
+
+    def told(report: str, outputs: list[str], scripts: bool = True) -> str:
+        text = head + report
+        for one_try, output in zip(made, outputs, strict=True):
+            ended = outcome_line(one_try)[:SAYS_MAX]
+            text += f"\nTry {one_try['n']}: {one_try['says'][:SAYS_MAX]}\nIt ended: {ended}\n"
+            if one_try["outcome"] == NOT_RUN:
+                continue
+            if scripts:
+                text += f"The script:\n{fence}python\n{one_try['script'][:TRY_CHARS].rstrip()}\n{fence}\n"
+            else:
+                text += "The script is not repeated here: the prompt has no room for it.\n"
+            printed = f"The end of what it printed:\n{fence}text\n{output}\n{fence}\n"
+            text += printed if output else "It printed nothing.\n"
+        if more:
+            text += f"\n{len(more)} more tries were asked for and did not run: a reading runs {MAX_TRIES} at most.\n"
+        return text
+
+    report = f"\nYour first report:\n{fence}text\n{block.strip()}\n{fence}\n"
+    bare = ["" for _ in made]
+    if len(told(report, bare)) > room:
+        report = "\nYour first report is not repeated here: the prompt has no room for it.\n"
+    scripts = len(told(report, bare)) <= room
+    outputs = [one_try["output"] for one_try in made]
+    spare = room - len(told(report, bare, scripts))
+    share = max(0, spare // max(1, len(made)) - 120)
+    for index, output in enumerate(outputs):
+        if len(output) > share:
+            cut = f"(the first {len(output) - share:,} characters are cut here, for the prompt's room)\n"
+            outputs[index] = cut + output[len(output) - share :] if share else cut.strip()
+    text = told(report, outputs, scripts)
+    if len(text) > room:
+        end = "\n(the investigation is cut here, for the prompt's room)\n"
+        text = text[: max(0, room - len(end))] + end
+    return text[:room]
+
+
+def report_block(answer: str) -> str:
+    """The report block an answer ends on, its fences in it: what parsed() read."""
+    lines = answer.strip().splitlines()
+    fences = [index for index, line in enumerate(lines) if FENCE.match(line)]
+    return "\n".join(lines[fences[-2] :]) if len(fences) >= 2 else ""
+
+
+def seen(entry: dict, made: dict[int, dict]) -> tuple[str, str]:
+    """What a finding was seen as, and a `--` line when its `Seen:` line names a try that shows nothing.
+
+    It is observed only when that line names a try of its own reviewer's reading that failed or timed out, by the
+    try's own outcome and never by the reviewer's word; anything else, the line left out included, is inferred.
+    """
+    said = entry.get("seen_as", "")
+    named = SEEN_TRY.match(said)
+    if named is None:
+        return INFERRED, ""
+    number = int(named[1])
+    one_try = made.get(number)
+    if one_try is not None and one_try["outcome"] in OBSERVED:
+        return f"observed: try {number} {one_try['outcome']}", ""
+    how = "is no try of its reading" if one_try is None else f"{one_try['outcome']}"
+    return INFERRED, f"names try {number}, which {how}: kept as {INFERRED}"
 
 
 # --- the readings
@@ -930,25 +1181,31 @@ def preview(reviewer: dict, vendor: str, done: dispatch.Run, report: tuple, firs
     found, unread, fault = report
     print(f"-- preview: {vendor} {done.model}, the {role(reviewer)}, read it in {done.seconds} s; {left} still read")
     for number, entry in enumerate(found, first):
-        print(f"{number:3}  {vendor}  {entry['path']}:{entry['line']}  provisional")
+        print(f"{number:3}  {vendor}  {entry['path']}:{entry['line']}  provisional  [{seen(entry, {})[0]}]")
         print(f"     Claim: {entry['claim']}\n     Fails: {entry['fails']}")
     if not found:
         print("   no finding")
     print(f"   unread: {unread}; fault: {fault}\n{PROVISIONAL}", flush=True)
 
 
-def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
+def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "") -> None:
     """Run each reviewer in `due` on the diff from the key it is owed from to `key`, side by side.
 
-    A reviewer whose run or whose report fails gets no reading, so it is still owed one. Each report that
-    counts so far is previewed as its run ends, while another still runs; the docstring at the top says how.
+    `tree` is the whole working tree whose key is `key`, docs/ in it, which verify passed: the check's results
+    and every try are of it. A reviewer whose run or whose report fails gets no reading, so it is still owed one.
+    Each report that counts so far is previewed as its run ends, while another still runs; the docstring at the top
+    says how. A bug-reviewer that asks for tries has them run, once every first run has ended, and then reads their
+    outcome in a follow-up, whose report is the reading's: the docstring's "Tries" says how.
     """
+    tree = tree or verify.working_tree()
     given, said = issue_text(state["issue"])
     print(f"   {said}")
     folder = ROOT / DIFFS
     folder.mkdir(parents=True, exist_ok=True)
     prompts: dict[str, str] = {}
     words: dict[str, str] = {}
+    # What a follow-up's prompt is made of, but the investigation: prompt_for()'s arguments.
+    parts: dict[str, tuple] = {}
     # The lists of each diff a bug-reviewer is given, by the trees it runs between.
     lists: dict[tuple[str, str], str] = {}
     for vendor, start in due.items():
@@ -969,28 +1226,32 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         if state["reviewers"][vendor]["readings"]:
             earlier = [found for found in unread_back(state) if found["vendor"] == vendor]
         if not within and (start, key) not in lists:
-            lists[(start, key)] = aids_for(state["id"], start, key, folder)
+            lists[(start, key)] = aids_for(state["id"], start, key, folder, tree)
         aids = "" if within else f"Your reads: {dispatch.READS[vendor]}\n{lists[(start, key)]}"
-        prompts[vendor] = prompt_for(body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part, aids)
+        parts[vendor] = (body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part, aids)
+        prompts[vendor] = prompt_for(*parts[vendor])
 
     # Each attempt of every reviewer, in the order it ended. Each is held: its record, answer and all, reaches the
     # run log only once every run of the reading has ended, so no reviewer still reading can open another's there.
     finished: list[dispatch.Run] = []
 
-    def attempt(vendor: str, reviewer: dict, tags: dict[str, str]) -> dispatch.Run:
-        done = dispatch.run(vendor, reviewer["name"], prompts[vendor], kind=KIND, tags=tags, timeout=timeout, held=True)
+    def attempt(vendor: str, reviewer: dict, tags: dict[str, str], prompt: str) -> dispatch.Run:
+        done = dispatch.run(vendor, reviewer["name"], prompt, kind=KIND, tags=tags, timeout=timeout, held=True)
         finished.append(done)
         return done
+
+    def tags_of(vendor: str) -> dict[str, str]:
+        reviewer = state["reviewers"][vendor]
+        return {"review": state["id"], "round": str(len(reviewer["readings"]) + 1), "brief": role(reviewer)}
 
     def one(vendor: str) -> list[dispatch.Run]:
         """Every attempt of one reviewer's reading, in order: the last is the one that is judged."""
         reviewer = state["reviewers"][vendor]
-        tags = {"review": state["id"], "round": str(len(reviewer["readings"]) + 1), "brief": role(reviewer)}
-        tried = [attempt(vendor, reviewer, tags)]
-        if tried[-1].status == "failed":
+        tried_runs = [attempt(vendor, reviewer, tags_of(vendor), prompts[vendor])]
+        if tried_runs[-1].status == "failed":
             # Once more: agy returns no answer at all when one of its tool calls is denied.
-            tried.append(attempt(vendor, reviewer, tags))
-        return tried
+            tried_runs.append(attempt(vendor, reviewer, tags_of(vendor), prompts[vendor]))
+        return tried_runs
 
     alone = {vendor: read_before(state, vendor) for vendor in prompts}
     for vendor, others in alone.items():
@@ -1003,6 +1264,10 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
     # the order it showed it, is what is kept. Beside it, the id of each attempt, for the reading's record.
     runs: dict[str, tuple[dispatch.Run, tuple[list[dict], str, str] | str, str]] = {}
     attempts: dict[str, list[str]] = {}
+    # The tries each bug-reviewer asked for, by its vendor; then how each ended, and its follow-up's run.
+    asked: dict[str, list[dict]] = {}
+    made: dict[str, list[dict]] = {}
+    follow: dict[str, dispatch.Run] = {}
     # How many findings the previews numbered, and how many previews printed: one may have no finding.
     shown, previews, void = 0, 0, False
     try:
@@ -1010,17 +1275,24 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
             running = {pool.submit(one, vendor): vendor for vendor in prompts}
             for ended in as_completed(running):
                 vendor = running[ended]
-                tried = ended.result()
-                done = tried[-1]
-                attempts[vendor] = [made.dispatch_id for made in tried]
+                tried_runs = ended.result()
+                done = tried_runs[-1]
+                attempts[vendor] = [ran.dispatch_id for ran in tried_runs]
                 report, fault = judged(state["reviewers"][vendor], done, words[vendor])
                 runs[vendor] = done, report, fault
+                if not isinstance(report, str) and role(state["reviewers"][vendor]) == BUG:
+                    asked[vendor] = tries_in(done.output)
                 left = len(prompts) - len(runs)
                 if not left or void:
                     continue  # the last report is shown with the rest; a void run shows none
                 if isinstance(report, str):
                     with verify.live():
                         print(f"-- {vendor} has ended and gives no preview: {report}", flush=True)
+                    continue
+                if asked.get(vendor):
+                    # Its report stands only if its follow-up gives none, so a number shown now could change.
+                    with verify.live():
+                        print(f"-- {vendor} has ended and asked for {len(asked[vendor])} tries: no preview", flush=True)
                     continue
                 # The tree is asked again before each preview: a preview of a tree that moved would be void.
                 if key_of(verify.working_tree()) != key:
@@ -1032,10 +1304,79 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
                 with verify.live() if report[0] else contextlib.nullcontext():
                     preview(state["reviewers"][vendor], vendor, done, report, len(state["findings"]) + shown + 1, left)
                 shown, previews = shown + len(report[0]), previews + 1
+        # Every first run has ended. The tries run one at a time, each in a clone of its own that is gone before
+        # the next is made, so no worker and no other try can find one; then the follow-ups, side by side. A tree
+        # seen to have moved voids the run, as it does at a preview, though it be moved back later.
+        if any(asked.values()) and not void and key_of(verify.working_tree()) != key:
+            void = True
+            print(f"!! the tree outside {UNREVIEWED}/ changed while the reviewers read: {VOID}")
+        if any(asked.values()) and not void:
+            # A clone that could not be deleted is one a later try could open: no try runs after it.
+            left = False
+            for vendor, wanted in asked.items():
+                taken: set[int] = set()
+                made[vendor] = []
+                for one_try in wanted:
+                    if left:
+                        why = "an earlier try's clone could not be deleted, and a try may not find another's"
+                        made[vendor].append({**one_try, "outcome": NOT_RUN, "exit": None, "seconds": 0.0,
+                                             "output": why, "left": False})  # fmt: skip
+                    else:
+                        made[vendor].append(tried(tree, one_try, taken))
+                    # When it ended: its record is written later, and the tally reads its span from this.
+                    made[vendor][-1]["at"] = now()
+                    left = left or made[vendor][-1]["left"]
+                    print(f"   {vendor}'s try {made[vendor][-1]['n']}: {outcome_line(made[vendor][-1])}")
+            if key_of(verify.working_tree()) != key:
+                void = True
+                print(f"!! the tree outside {UNREVIEWED}/ changed while the tries ran: {VOID}")
+            elif left:
+                # A follow-up's worker reads the copies' folder, where the clone that was left lies.
+                print("-- a try's clone could not be deleted, so no follow-up runs: each first report stands")
+            else:
+
+                def followed(vendor: str) -> dispatch.Run:
+                    bare = prompt_for(*parts[vendor][:5], "", *parts[vendor][6:])
+                    room = dispatch.MAX_PROMPT - len(bare) - 400
+                    told = investigation(report_block(runs[vendor][0].output), made[vendor], room)
+                    prompt = prompt_for(*parts[vendor], kept=len(told)) + told
+                    reviewer = state["reviewers"][vendor]
+                    return attempt(vendor, reviewer, {**tags_of(vendor), "step": FOLLOW_UP}, prompt)
+
+                # A reviewer none of whose tries ran has nothing to read again: its first report stands.
+                wanted = [vendor for vendor in made if any(one["outcome"] != NOT_RUN for one in made[vendor])]
+                if wanted:
+                    with ThreadPoolExecutor(max_workers=len(wanted)) as pool:
+                        for vendor, done in zip(wanted, pool.map(followed, wanted), strict=True):
+                            follow[vendor] = done
     finally:
         # The pool has waited for every run, so none still reads: each held record is written, in the order its
-        # run ended, and so it is when something above raised, an interrupt from the keyboard among them.
+        # run ended, and so it is when something above raised, an interrupt from the keyboard among them. The
+        # tries' records too, only now: the review log is where another reviewer's try could read them.
         dispatch.release(finished)
+        for vendor, mine in made.items():
+            reviewer = state["reviewers"][vendor]
+            facts = {"vendor": vendor, "brief": role(reviewer), "round": len(reviewer["readings"]) + 1}
+            for ended_as in mine:
+                why = {"why": ended_as["output"]} if ended_as["outcome"] == NOT_RUN else {}
+                log("try", state, **facts, n=ended_as["n"], outcome=ended_as["outcome"], exit=ended_as["exit"],
+                    seconds=ended_as["seconds"], **why, at=ended_as.get("at") or now())  # fmt: skip
+    # A follow-up's report is its reading's: one that does not count leaves the first, every finding inferred, and
+    # the fault it named is kept with the first's.
+    for vendor, done in follow.items():
+        first_fault = runs[vendor][2]
+        report, fault = judged(state["reviewers"][vendor], done, words[vendor])
+        if isinstance(report, str):
+            stands = f"its first report stands, every finding {INFERRED}"
+            print(f"-- {vendor}'s follow-up does not count ({report}): {stands}")
+            faults_met = [said for said in (first_fault, fault) if met(said)]
+            report, fault = runs[vendor][1], "; ".join(faults_met) or first_fault
+            for entry in report[0]:
+                entry["seen_as"] = ""
+        runs[vendor] = done, report, fault
+    # Each reviewer that asked for a try gave no preview, so its findings are numbered after every one that did.
+    for vendor in [vendor for vendor in runs if asked.get(vendor)]:
+        runs[vendor] = runs.pop(vendor)
     # A reviewer opens the files around the diff as they stand, so a tree that moved was read by nobody: and one
     # that moved back was not one tree to a reviewer that read while it had moved.
     moved = void or key_of(verify.working_tree()) != key
@@ -1046,31 +1387,56 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int) -> None:
         turn = len(reviewer["readings"]) + 1
         if moved and not isinstance(report, str):
             report = f"the tree outside {UNREVIEWED}/ changed while it read, so what it read is not one tree"
-        facts = {"vendor": vendor, "model": done.model, "brief": role(reviewer), "round": turn, "seconds": done.seconds}
+        mine = made.get(vendor, [])
+        spent = round(done.seconds + sum(one_try["seconds"] for one_try in mine), 1)
+        if vendor in follow:
+            spent = round(spent + runs_first_seconds(finished, attempts[vendor]), 1)
+        facts = {"vendor": vendor, "model": done.model, "brief": role(reviewer), "round": turn, "seconds": spent}
         apart = not alone[vendor]
+        extra: dict[str, object] = {}
+        if mine:
+            extra["tries"] = [{"n": one_try["n"], "outcome": one_try["outcome"]} for one_try in mine]
+        if vendor in follow:
+            extra["follow"] = follow[vendor].dispatch_id
         if isinstance(report, str):
             status = ("moved" if moved else "unparsed") if done.status == "ok" else done.status
-            log("reading", state, **facts, status=status, findings=0, fault=fault, runs=attempts[vendor], apart=apart)
+            log("reading", state, **facts, status=status, findings=0, fault=fault, runs=attempts[vendor], apart=apart,
+                **extra)  # fmt: skip
             print(f"!! {vendor} {done.model}, the {role(reviewer)}, has not reviewed: {report}")
             if met(fault):
                 print(f"-- {vendor}, the {role(reviewer)}, met a fault in that run: {fault}\n   {FAULT_NEXT}")
             continue
         found, unread, _ = report
+        # A number given twice is the first try's: the second did not run.
+        by_number: dict[int, dict] = {}
+        for one_try in mine:
+            by_number.setdefault(one_try["n"], one_try)
+        for entry in found:
+            entry["evidence"], note = seen(entry, by_number)
+            del entry["seen_as"]
+            if note:
+                print(f"-- {vendor}'s finding at {entry['path']}:{entry['line']} {note}")
         reading = {"round": turn, "model": done.model, "from": due[vendor], "key": key, "at": now()}
-        reviewer["readings"].append({**reading, "seconds": done.seconds, "unread": unread, "fault": fault})
+        reviewer["readings"].append({**reading, "seconds": spent, "unread": unread, "fault": fault, **extra})
         state["read"] = key
         said = {"findings": len(found), "unread": unread, "fault": fault, "runs": attempts[vendor]}
-        log("reading", state, **facts, status="ok", **said, apart=apart)
+        log("reading", state, **facts, status="ok", **said, apart=apart, **extra)
         for entry in found:
             number = len(state["findings"]) + 1
             raised = {"n": number, "vendor": vendor, "model": done.model, "round": turn, "key": key}
             entry = {**raised, **entry, "outcome": "open", "reason": ""}
             state["findings"].append(entry)
-            log("finding", state, **{name: entry[name] for name in ("n", "path", "line", "claim", "fails")}, **facts)
-        read_in = f"{vendor} {done.model}, the {role(reviewer)}, read it in {done.seconds} s"
+            named = ("n", "path", "line", "claim", "fails", "evidence")
+            log("finding", state, **{name: entry[name] for name in named}, **facts)
+        read_in = f"{vendor} {done.model}, the {role(reviewer)}, read it in {spent} s"
         print(f"   {read_in}: {len(found)} finding(s); unread: {unread}; fault: {fault}")
         if met(fault):
             print(f"-- {vendor}, the {role(reviewer)}, met a fault in reading {turn}: {fault}\n   {FAULT_NEXT}")
+
+
+def runs_first_seconds(finished: list[dispatch.Run], ids: list[str]) -> float:
+    """The seconds of a reading's attempts before its follow-up, by their ids among the runs that ended."""
+    return sum(ran.seconds for ran in finished if ran.dispatch_id in ids)
 
 
 def faults(reviewers: dict) -> list[str]:
@@ -1094,7 +1460,9 @@ def show(state: dict) -> None:
         print(f"-- {line}")
     for found in state["findings"]:
         missing = "" if (ROOT / found["path"]).is_file() else "  (no file at this path)"
-        print(f"{found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['outcome']}{missing}")
+        # A finding raised before #102 has no `evidence`, and says nothing of it.
+        how = f"  [{found['evidence']}]" if found.get("evidence") else ""
+        print(f"{found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['outcome']}{how}{missing}")
         print(f"     Claim: {found['claim']}\n     Fails: {found['fails']}")
         if found["reason"]:
             print(f"     Dismissed: {found['reason']}")
@@ -1347,7 +1715,7 @@ def step(args: argparse.Namespace, tree: str) -> int:
                 f"{', '.join(ahead)} read it. Every reviewer reads the one change: --restart"
             )
             return 1
-        read(state, first, key, args.timeout)
+        read(state, first, key, args.timeout, tree)
     if still_open():
         return 1
     pending = unread_back(state)
@@ -1381,7 +1749,7 @@ def step(args: argparse.Namespace, tree: str) -> int:
             elif vendor in raised:
                 print(f"   {vendor} has read this change {READINGS} times and reads no more: there is no third reading")
         if second:
-            read(state, second, key, args.timeout)
+            read(state, second, key, args.timeout, tree)
             if still_open():
                 return 1
             if any(last_key(state, vendor) != key for vendor in second):
@@ -1657,6 +2025,8 @@ def attempt_of(run: dict) -> dict:
         "span": (end - (seconds or 0.0), end),
         "prompt": run.get("prompt"),
         "reading": None,
+        # A reading's follow-up, after its tries (#102): an attempt of its own, never a retry of the run before it.
+        "follow": tags.get("step") == FOLLOW_UP,
     }
 
 
@@ -1691,9 +2061,15 @@ def tallied(review: str, mine: list[dict], runs: list[dict]) -> dict:
     by_id = {made["id"]: made for made in attempts if made["id"]}
     missing, unjoined = [], []
     for record in readings:
+        follow = record.get("follow")
+        if isinstance(follow, str) and follow:
+            if follow in by_id:
+                by_id[follow]["reading"] = record
+            elif record not in missing:
+                missing.append(record)
         if "runs" in record:
             named = record["runs"] or []
-            if not named or not all(made and made in by_id for made in named):
+            if (not named or not all(made and made in by_id for made in named)) and record not in missing:
                 missing.append(record)
             for before, made in zip(["", *named], named, strict=False):
                 if made in by_id:
@@ -1722,6 +2098,9 @@ def tallied(review: str, mine: list[dict], runs: list[dict]) -> dict:
     before_of: dict[tuple, str | None] = {}
     for made in attempts:
         where = (made["vendor"], made["brief"], made["round"])
+        if made["follow"]:
+            made["input"] = FOLLOW_UP
+            continue
         if made.get("after_missing"):
             made["input"] = "unknown"
         elif where not in before_of:
@@ -1733,6 +2112,22 @@ def tallied(review: str, mine: list[dict], runs: list[dict]) -> dict:
         before_of[where] = made["prompt"]
     issue_of = {record["issue"] for record in mine if "issue" in record}
     counted_all = bool(attempts) and not missing
+    # Each try a reviewer asked for (#102) ran while no model did, and its time is the review's too.
+    tries = [record for record in mine if record.get("kind") == "try"]
+    try_spans = [
+        (moment(record["at"]) - float(record["seconds"]), moment(record["at"]))
+        for record in tries
+        if isinstance(record.get("seconds"), (int, float))
+    ]
+    # A reading names its tries; one whose `try` records the log lacks, as a write it could not make leaves it, has
+    # its review's time unknown, never short.
+    # A round can hold two readings of one reviewer, a moved one and the one after it: they are counted together.
+    logged_tries = Counter((record.get("vendor"), int(record.get("round") or 0)) for record in tries)
+    named_tries: Counter[tuple] = Counter()
+    for record in readings:
+        if isinstance(record.get("tries"), list):
+            named_tries[(record.get("vendor"), int(record.get("round") or 0))] += len(record["tries"])
+    tries_lost = any(count > logged_tries[where] for where, count in named_tries.items()) or len(try_spans) < len(tries)
     return {
         "review": review,
         "issue": issue_of.pop() if len(issue_of) == 1 else "?",
@@ -1749,8 +2144,12 @@ def tallied(review: str, mine: list[dict], runs: list[dict]) -> dict:
         "attempts": attempts,
         "counted": counted_all,
         "timed": counted_all and all(made["timed"] for made in attempts),
+        # The tries' time is the elapsed time's alone: one lost leaves that unknown and the models' time known.
+        "tries_lost": tries_lost,
         "missing": missing,
         "unjoined": unjoined,
+        "tries": tries,
+        "spans": [made["span"] for made in attempts] + try_spans,
     }
 
 
@@ -1814,7 +2213,7 @@ def tally(wanted: str) -> int:
         timed, tried, whole = row["timed"], row["counted"], not row["short"]
         failed = sum(made["status"] != "ok" for made in row["attempts"])
         worker = sum(made["seconds"] for made in row["attempts"])
-        spent = elapsed([made["span"] for made in row["attempts"]])
+        spent = elapsed(row["spans"])
         # A review whose findings are short in the log has every count that rests on them short too.
         shown = {name: number(value, whole) for name, value in counts.items()}
         shown["confirmed"] = number(counts["confirmed"], whole and row["recorded"])
@@ -1823,7 +2222,7 @@ def tally(wanted: str) -> int:
             f"{shown['defects']:>8} {len(row['open']):4} {shown['fixed']:>5} {shown['dismissed']:>9} "
             f"{shown['confirmed']:>9} {shown['unresolved']:>10} {shown['shared']:>6} "
             f"{number(len(row['attempts']), tried):>8} {number(failed, tried):>6} {number(worker, timed):>8} "
-            f"{number(spent, timed):>9}"
+            f"{number(spent, timed and not row['tries_lost']):>9}"
         )
     print()
     reviewers(rows)
@@ -1958,10 +2357,15 @@ def one(row: dict) -> None:
         )
     if not row["attempts"]:
         print("   none in the run log: the time is unknown, not nothing")
+    if row["tries"]:
+        print("tries")
+    for record in row["tries"]:
+        ended_as = f"{record.get('outcome')}, exit {record.get('exit')}, {record.get('seconds')} s"
+        print(f"   {record.get('vendor', '?'):8} round {record.get('round')}  try {record.get('n')}: {ended_as}")
     worker = sum(made["seconds"] for made in row["attempts"])
-    spent = elapsed([made["span"] for made in row["attempts"]])
+    spent = elapsed(row["spans"])
     timed = row["timed"]
-    print(f"   worker time {number(worker, timed)} s, elapsed {number(spent, timed)} s")
+    print(f"   worker time {number(worker, timed)} s, elapsed {number(spent, timed and not row['tries_lost'])} s")
     for record in row["missing"]:
         print(f"   unknown: {record['vendor']}'s reading in round {record['round']} has an attempt the run log lacks")
     for record in row["unjoined"]:

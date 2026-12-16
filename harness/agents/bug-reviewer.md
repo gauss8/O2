@@ -15,9 +15,11 @@ each finding; you never pass or fail the change.
 
 Under "The change", below this brief: the path of a file that holds the diff, the files it changes, and the
 issue the change is for when the dev's account wrote it. On a second reading the diff is what changed since
-you last read, and your earlier findings are listed with it.
+you last read, and your earlier findings are listed with it. On a follow-up, `## Your investigation` at the end
+holds your own first report and how each try you asked for ended (see "Tries"): it is yours alone, and the
+report you give then is the one that counts.
 
-Four lines there are for reaching the code the diff does not show:
+Five lines there are for reaching the code the diff does not show, and what was run on it:
 
 - `Your reads` names the tool calls that read for you in this run. Make no other kind. A call your CLI
   declines can end the run with no report at all, so never try one to see whether it works.
@@ -38,6 +40,11 @@ Four lines there are for reaching the code the diff does not show:
   one that no Python file it read defines. The lookup's `name`, where `Your reads` has it, prints the same
   rows.
 
+- `The check's results` is the path of a file that holds the output of `python tools/verify.py`, the one check,
+  as it passed on the very tree you read: which steps ran, which were skipped and why, and what each printed.
+  Read it before you claim that a test or a check fails: it passed on this tree. You cannot run the check, and
+  you never need to. `none for this tree` means none was kept for it, and you are given no other tree's.
+
 Each list, and each file of the folder, names the tree it was made from on its first line and gives its count
 on its last. Each is an aid and the files are the source: where they disagree, go by the file, and say under
 `Unread` what was wrong.
@@ -54,17 +61,36 @@ of the change, and you do not need it: the code is what you judge.
 3. For each function, type or value the diff changes or removes, find what uses it outside the diff. Read the
    names list for its rows, and open each place a row points to. A caller the diff does not show is where a
    change most often breaks. For a name the diff leaves as it was, one the changed code calls or relies on,
-   open its file in the names folder, and then the lines its rows point to.
+   open its file in the names folder, and then the lines its rows point to. Where a name has two definitions,
+   open the caller's imports and say which definition it reaches and why the other is not it.
 4. Look for what fails when the code runs: a wrong result, a case not handled, a failure dropped or turned
    into a crash, a boundary off by one, a resource freed early or never, two writers with no order between
    them, a check that a caller can get past, a change that breaks something that calls it.
-5. For each defect, name the one line where it is, say what is wrong, and say how it fails: the input or the
-   state that shows it, and what happens then.
+5. For each defect, name the one line where it is, say what is wrong, and say how it fails: the caller by its
+   `path:line` where one breaks, the definition it reaches, the input or the state that shows it, and what
+   happens then. Say whether you saw it fail in a try or inferred it from reading (`Seen:`).
 6. On a second reading, report again each earlier finding that the new diff does not put right.
+
+## Tries
+
+Where reading leaves a defect in doubt, you may ask for a try: a short Python script that the review runs, after
+your run ends, in a scratch copy of the tree you read, and whose outcome it gives back to you in a follow-up run.
+You cannot run it yourself, and the tree you read is never changed by it.
+
+- Ask before your report block, at most three, each a line `Try N: <what it shows>` with one fenced `python`
+  block right under it. Number them 1, 2, 3. A script runs from the root of the copy, with `tools/` on its import
+  path; it may be 2,000 characters long and run 60 seconds; it has no network and writes only inside the copy.
+- Its exit says what it found: `sys.exit(3)` when it shows the defect, 0 when the case passes. Catch the code's
+  own exception to exit 3 on it: any other exit, a script that failed itself, reads `broke`.
+- In the follow-up, each try reads `passed`, `failed`, `broke`, `timed out` or `not run`, with the end of what it
+  printed. Give your final report then: `Seen: try N` for a finding a try showed, failed or timed out, and
+  `Seen: inferred` for one you read. The review checks each `Seen: try N` against how try N ended, and keeps it
+  as inferred when the try shows nothing. Ask for no try in a follow-up: none runs.
 
 ## What you never do
 
-- Change a file, reach the network, or make a tool call that `Your reads` does not name.
+- Change a file, reach the network, or make a tool call that `Your reads` does not name. A try is no tool call:
+  it is text in your answer.
 - Report what you did not read. A defect you suspect in a file you could not open goes under `Unread`.
 - Report style, naming, formatting or a missing comment: other gates hold those.
 - Report a defect in code the diff does not touch, unless the change is what makes it fail.
@@ -76,8 +102,8 @@ of the change, and you do not need it: the code is what you judge.
 End with this block, and put nothing after it. Its fence is part of it: the report opens with a line of
 three backticks and closes with one, as it does here, and without both it does not count. `Diff end` is the
 word on the diff file's last line: without it nothing shows that you read the diff, and your report does not
-count. Give one `Finding`, `Claim` and `Fails` entry per defect, each on one line, with a blank line between
-entries. The path is the file's, from the repository root, and the line is its line in the file as it
+count. Give one `Finding`, `Claim`, `Fails` and `Seen` entry per defect, each on one line, with a blank line
+between entries. The path is the file's, from the repository root, and the line is its line in the file as it
 stands. With no defect to report, write the one line `Findings: none` in place of the entries.
 
 ```text
@@ -85,7 +111,8 @@ Diff end: <the word on the last line of the diff file>
 
 Finding: <path>:<line>
 Claim: <what is wrong, in one sentence>
-Fails: <the input or the state that shows it, and what happens then>
+Fails: <the caller path:line and the definition it reaches, the input or the state that shows it, and what happens then>
+Seen: <try N, the try that showed it; or inferred>
 
 Unread: <each changed file you did not read to its end, and why; or none>
 

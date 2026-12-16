@@ -578,5 +578,63 @@ class Evidence(Scratch):
         self.assertIsNone(verify.read_evidence())
 
 
+class Passed(Scratch):
+    """The results of a pass, kept for a reviewer of that tree alone (#102)."""
+
+    def test_a_pass_keeps_its_output_for_its_tree_and_no_other(self) -> None:
+        self.put({"tools/a.py": "one = 1\n"})
+        code, _, said = self.verify()
+        self.assertEqual(code, 0, said)
+        tree = verify.working_tree()
+        kept = verify.passed_output(tree)
+        self.assertIsNotNone(kept)
+        # The run's own output as it stood at the record step: every step it ran, the record's line among them.
+        self.assertIn("== tooltest", kept)
+        self.assertIn(f"  tree {tree[:12]}", kept)
+        first = (self.root / verify.OUT / verify.PASSED).read_text(encoding="utf-8").splitlines()[0]
+        self.assertEqual(first, f"tree {tree}")
+        # Another tree, the record's or not, is given nothing: its results were never kept.
+        self.put({"tools/a.py": "one = 2\n"})
+        self.assertIsNone(verify.passed_output(verify.working_tree()))
+        self.assertIsNone(verify.passed_output(tree[:12]))
+
+    def test_a_failed_run_leaves_the_pass_before_it_and_names_no_other_tree(self) -> None:
+        self.put({"tools/a.py": "one = 1\n"})
+        self.verify()
+        passed = verify.working_tree()
+        self.put({"tools/a.py": "one = 2\n"})
+        with mock.patch.object(verify, "_commands", side_effect=self.steps(1)):
+            self.assertEqual(self.verify()[0], 1)
+        self.assertIsNone(verify.passed_output(verify.working_tree()))
+        self.assertIsNotNone(verify.passed_output(passed))
+
+    def test_if_changed_on_a_recorded_tree_keeps_the_full_pass_s_output(self) -> None:
+        self.put({"tools/a.py": "one = 1\n"})
+        self.verify()
+        tree = verify.working_tree()
+        whole = verify.passed_output(tree)
+        code, ran, _ = self.verify(verify.AGAIN)
+        self.assertEqual((code, ran), (0, [verify.HARNESS]))
+        # The short run checks the commits alone: the full pass's results stand for the tree.
+        self.assertEqual(verify.passed_output(tree), whole)
+
+    def test_a_copy_that_cannot_be_written_costs_the_pass_nothing_and_is_never_stale(self) -> None:
+        self.put({"tools/a.py": "one = 1\n"})
+        self.verify()
+        self.put({"tools/a.py": "one = 2\n"})
+        real = Path.replace
+
+        def refused(path: Path, target: Path) -> Path:
+            if Path(target).name == verify.PASSED:
+                raise PermissionError("held open")
+            return real(path, target)
+
+        with mock.patch.object(Path, "replace", refused):
+            code, _, said = self.verify()
+        self.assertEqual(code, 0, said)
+        self.assertIn("were not kept for a reviewer", said)
+        self.assertFalse((self.root / verify.OUT / verify.PASSED).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

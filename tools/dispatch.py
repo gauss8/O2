@@ -66,6 +66,9 @@ reads with under those flags, for a prompt to tell its worker, and tools/readtri
 the CLIs themselves. harness/models.toml names the models and each vendor's default effort; a caller may ask
 for another of EFFORTS. It also says which model a brief's tier means for a vendor: `tier()`.
 
+A reviewer's try (#102) is code a model wrote and no model run: `sandboxed()` runs it in a clone of its own under
+Codex's sandbox, which may write that clone alone, and is not logged here. Its docstring has how.
+
 The log is JSON lines beside the gate log, in the git common directory (shared by every worktree, never
 committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one. It holds one object per run
 with the time, kind, vendor, model, effort, CLI version, the worktree whose tools/ started it, status, seconds,
@@ -140,15 +143,17 @@ not `ok`; a retry is a run with the kind, vendor, model, tags and prompt of a ru
 it began, failed or not, so an answer review.py could not read and asked for again is one; so is each attempt after
 a review reading's first. An attempt a review's reading names that the run log lacks, or an older reading's that no
 run of its review, round and reader stands for, is an attempt whose count is unknown: each but a reading's last
-failed, since review.py tries again only after a failure. Tokens are the one total all three CLIs give (ONE_TOTAL):
-never a cache read, and a cache write once, inside it. A run that did not report each field of it is unknown: it
-adds nothing, and the row and every total over it say `partial`. Beside it, each field each vendor gives apart
-(APART), `not given` for one it does not, and the total with cache reads (WITH_READS), which is never added to the
-first. Native subagents and sessions carry no tokens, so they are counted as agents and tool calls, and verify as
-runs, and the issue's total says `partial` while any did work. Within the window, from the issue's first record to
-the later of its last and its landing, every record that no rule ties to one issue is counted and not added, since
-it may be this issue's: a model run that ran at any time inside it, a native subagent's or a session's record, a
-worker's hook record joined to no run in the log, and a verify run on no issue's branch. A count it could add to
+failed, since review.py tries again only after a failure. A reading's follow-up (#102), the run after its tries that
+the reading names apart from its attempts, is neither a retry nor a sign that the run before it failed; one the run
+log lacks is an attempt whose count is unknown, and no failure. Tokens are the one total all three CLIs give
+(ONE_TOTAL): never a cache read, and a cache write once, inside it. A run that did not report each field of it is
+unknown: it adds nothing, and the row and every total over it say `partial`. Beside it, each field each vendor gives
+apart (APART), `not given` for one it does not, and the total with cache reads (WITH_READS), which is never added to
+the first. Native subagents and sessions carry no tokens, so they are counted as agents and tool calls, and verify
+as runs, and the issue's total says `partial` while any did work. Within the window, from the issue's first record
+to the later of its last and its landing, every record that no rule ties to one issue is counted and not added,
+since it may be this issue's: a model run that ran at any time inside it, a native subagent's or a session's record,
+a worker's hook record joined to no run in the log, and a verify run on no issue's branch. A count it could add to
 says `partial`, the token total among them. The landing is the first commit on origin/main whose subject starts
 `Issue #NN:`; a record a rule ties to the issue after it is still the issue's.
 
@@ -157,6 +162,7 @@ A dispatched worker cannot dispatch: `run()` refuses inside one, so a council se
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import functools
 import json
@@ -190,6 +196,10 @@ STUBS = "o2-held-{month}.jsonl"
 STUB_KEYS = ("at", "dispatch_id", "kind", "vendor", "model", "status", "seconds", "tags")
 # The permission profile a Codex worker runs under, and the folders it refuses: `_unread()` has why.
 PROFILE = "o2-worker"
+# The profile a reviewer's try runs under (#102): read as a worker reads, write its own copy alone, no network.
+TRY_PROFILE = "o2-try"
+# How much of what a sandboxed command printed is kept, from its end: a try is read by its last lines.
+TRY_TAIL = 64 * 1024
 # A conversation id as agy gives one. `agy conversations clean` is never run with anything else: with no id it
 # could match every saved conversation.
 CONVERSATION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -936,6 +946,129 @@ def _profile() -> list[str]:
         "-c",
         f"permissions.{PROFILE}.network.enabled=false",
     ]
+
+
+@dataclass(frozen=True)
+class Sandboxed:
+    """How a command run by `sandboxed()` ended. `code` is its exit code, None when it ran out of time; `refused`
+    says why it never ran, and is empty when it ran. `output` is the end of what it printed, TRY_TAIL bytes at most.
+    `left` is true when its clone could not be deleted: a later command could open what it left.
+    """
+
+    code: int | None
+    output: str
+    seconds: float
+    refused: str = ""
+    left: bool = False
+
+
+def sandboxed(tree: str, files: dict[str, str], argv: list[str], timeout: int) -> Sandboxed:
+    """Run `argv` in a throwaway clone of the tree `tree`, under Codex's own sandbox, and delete the clone.
+
+    It is how a reviewer's try runs (tools/review.py, #102): code a model wrote, so it never runs outside the
+    sandbox. The clone is made as a worker's copy is, under COPIES, by clone_tree(), and `files` is written into it,
+    each a path from its root and its text. The profile TRY_PROFILE reads what a Codex worker reads, every folder
+    `_unread()` refuses refused, writes the clone alone, and has no network; on Windows it is the elevated sandbox,
+    as `_command()` names it for a worker. Tried on Windows with codex-cli 0.177.4 (2026-12-15): a write in the
+    folder worked, one in the user's home was refused, the network was refused, the exit code came back as the
+    command gave it, and an endless loop killed by `_stop()` left no process. The command runs in the clone's
+    root with a worker's environment and gh signed out, PYTHONPATH the clone's tools/, and the temporary folder
+    and the logs inside the clone, so nothing it writes reaches this checkout. Past `timeout` seconds it is killed
+    with every child it started. Codex missing, or a clone that could not be made, is a run that never started,
+    and never raises: `refused` says why. An interrupt from the keyboard passes, the command killed first.
+    """
+    program = shutil.which(CLI["chatgpt"])
+    if program is None:
+        return Sandboxed(None, "", 0.0, "codex is not installed, and a try never runs outside its sandbox")
+    started = time.monotonic()
+    try:
+        home = _copies_home()
+    except OSError as error:
+        return Sandboxed(None, "", _since(started), f"its clone could not be made ({type(error).__name__})")
+    # Made by mkdir, as a worker's copy is (`_copy()` says why); a name taken is drawn again.
+    while True:
+        try:
+            copy = (home / f"try-{os.urandom(8).hex()}").resolve()
+            copy.mkdir()
+            break
+        except FileExistsError:
+            continue
+        except OSError as error:
+            return Sandboxed(None, "", _since(started), f"its clone could not be made ({type(error).__name__})")
+    try:
+        clone_tree(ROOT, tree, copy)
+        for path, text in files.items():
+            (copy / path).parent.mkdir(parents=True, exist_ok=True)
+            (copy / path).write_text(text, encoding="utf-8", newline="\n")
+        local = copy / "local"
+        for folder in ("tmp", "logs", "gh"):
+            (local / folder).mkdir(parents=True, exist_ok=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        why = f"its clone could not be made ({type(error).__name__})"
+        return Sandboxed(None, "", _since(started), why, left=not _gone(copy))
+    dropped = {*LEAD_SESSION, *GH_TOKENS, *_git_locals()}
+    env = {key: value for key, value in pins.environment().items() if key not in dropped}
+    env |= {INSIDE: "1", "GH_CONFIG_DIR": str(local / "gh"), "PYTHONDONTWRITEBYTECODE": "1"}
+    env |= {"PYTHONPATH": str(copy / "tools"), "PYTHONIOENCODING": "utf-8", gatelog.LOGS: str(local / "logs")}
+    env |= {"TEMP": str(local / "tmp"), "TMP": str(local / "tmp"), "TMPDIR": str(local / "tmp")}
+    refused = "".join(f', {json.dumps(folder.as_posix())} = "none"' for folder in _unread())
+    written = f'{json.dumps(copy.as_posix())} = "write"'
+    flags = ["-c", 'windows.sandbox="elevated"'] if sys.platform == "win32" else []
+    flags += ["-c", f'permissions.{TRY_PROFILE}.filesystem={{":root" = "read"{refused}, {written}}}']
+    flags += ["-c", f"permissions.{TRY_PROFILE}.network.enabled=false", "-P", TRY_PROFILE]
+    # The clone is deleted however this ends, an interrupt among them; `gone` says whether it went.
+    gone = False
+    try:
+        with tempfile.TemporaryFile() as printed:
+            # Off Windows, a session of its own, so that its whole group is killed with it (`_ended()`).
+            process = subprocess.Popen(
+                [program, "sandbox", *flags, "--", *argv],
+                cwd=copy,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=printed,
+                stderr=subprocess.STDOUT,
+                start_new_session=sys.platform != "win32",
+            )
+            try:
+                code = _wait(process, timeout, None)
+            except BaseException:
+                _ended(process)
+                raise
+            if code is None:
+                _ended(process)
+            seconds = _since(started)
+            size = printed.seek(0, os.SEEK_END)
+            printed.seek(max(0, size - TRY_TAIL))
+            output = printed.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
+    except OSError as error:
+        gone, why = _gone(copy), f"codex could not be started ({type(error).__name__})"
+        return Sandboxed(None, "", _since(started), why, left=not gone)
+    finally:
+        gone = gone or _gone(copy)
+    return Sandboxed(code if isinstance(code, int) else None, output, seconds, left=not gone)
+
+
+def _ended(process: subprocess.Popen) -> None:
+    """Kill a sandboxed command with every child it started: on Windows by its tree (`_stop()`), elsewhere by the
+    session it was started in, so that a child which starts a session of its own is not killed there. Never raises
+    for a process that has already gone."""
+    if sys.platform != "win32":
+        import signal
+
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+    _stop(process)
+
+
+def _gone(copy: Path) -> bool:
+    """Delete a try's clone, trying again for LET_GO seconds while something holds a file of it; whether it went."""
+    ends = time.monotonic() + LET_GO
+    while True:
+        shutil.rmtree(copy, onexc=_writable)
+        if not copy.exists() or time.monotonic() >= ends:
+            return not copy.exists()
+        time.sleep(0.5)
 
 
 def _read_claude(stdout: str, _stderr: str, _answer: Path) -> tuple[str, dict, str]:
@@ -1731,10 +1864,23 @@ def issue_usage(argv: list[str]) -> int:
         if run.get("kind") == "review" and (tags := run.get("tags") or {})
     }
     lost_by: Counter = Counter()
+
+    def reading_row(record: dict) -> tuple:
+        """The row of a review reading's runs: the review stage, its brief, its vendor and model."""
+        brief = str(record.get("brief") or review.BUG)
+        return ("review", brief, record.get("vendor", ""), record.get("model") or NOT_GIVEN)
+
     for record in readings:
         if record.get("kind") != "reading":
             continue
         named = record.get("runs")
+        # A reading's follow-up (#102) is a run of its own after its tries, never a retry nor a sign of a failure.
+        follow = record.get("follow")
+        if isinstance(follow, str) and follow and follow not in known_ids:
+            known_ids.add(follow)
+            row = rows.setdefault(reading_row(record), Counter())
+            row.update({"attempts": 1, "unknown": 1, "lost": 1})
+            lost_by[(record.get("vendor", ""), record.get("model") or NOT_GIVEN)] += 1
         if isinstance(named, list):
             lost = [(place, made) for place, made in enumerate(named) if made not in known_ids]
             last = len(named) - 1
@@ -1745,7 +1891,7 @@ def issue_usage(argv: list[str]) -> int:
             continue
         known_ids.update(made for _, made in lost if made)
         vendor, model = record.get("vendor", ""), record.get("model") or NOT_GIVEN
-        row = rows.setdefault(("review", str(record.get("brief") or review.BUG), vendor, model), Counter())
+        row = rows.setdefault(reading_row(record), Counter())
         failed = sum(place < last or record.get("status") not in (None, "ok") for place, _ in lost)
         row.update(
             {"attempts": len(lost), "unknown": len(lost), "lost": len(lost), "failed": failed}
