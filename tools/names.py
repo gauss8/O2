@@ -295,6 +295,24 @@ def renamed(facts: dict) -> list[tuple[str, str]]:
     return [(name, other) for _, is_from, _, _, name, other, _ in facts["imports"] if is_from and other]
 
 
+def binds(facts: dict) -> tuple[dict[str, list[tuple[str, int, str | None, str]]], list[tuple[str, int, str]]]:
+    """What a file's imports bind, by the name bound: each module, level and name it may stand for, the name None
+    when it is the module itself, and the function or class the import is in. Then each `from module import *`:
+    its module, level and the function or class it is in, which may bind any name."""
+    bound: dict[str, list[tuple[str, int, str | None, str]]] = {}
+    starred: list[tuple[str, int, str]] = []
+    for _, is_from, module, level, name, other, scope in facts["imports"]:
+        if is_from and name == "*":
+            starred.append((module, level, scope))
+        elif is_from:
+            bound.setdefault(other or name, []).append((module, level, name, scope))
+        elif other:
+            bound.setdefault(other, []).append((name, 0, None, scope))
+        else:
+            bound.setdefault(name.split(".", 1)[0], []).append((name.split(".", 1)[0], 0, None, scope))
+    return bound, starred
+
+
 def uses_of(facts: dict) -> Iterable[tuple[str, int, str]]:
     """Each place this file has a name: the name, the line, and `defined`, `ref`, `keyword` or `import`.
 
@@ -464,22 +482,14 @@ class Tree:
         self.files = {path: facts for path, facts in sorted(files.items()) if facts is not None}
         self.unparsed = sorted(path for path, facts in files.items() if facts is None)
         self.unread = sorted(unread)
-        # What a file's imports bind, by the name bound: each module, level and name it may stand for,
-        # the name None when it is the module itself, and the function or class the import is in.
+        # What a file's imports bind, as binds() gives it; and the files where a plain name may be bound out of
+        # sight: by `from module import *`.
         self.binds: dict[str, dict[str, list[tuple[str, int, str | None, str]]]] = {}
-        # The files where a plain name may be bound out of sight: by `from module import *`.
         self.starred: set[str] = set()
         for path, facts in self.files.items():
-            binds = self.binds.setdefault(path, {})
-            for _, is_from, module, level, name, other, scope in facts["imports"]:
-                if is_from and name == "*":
-                    self.starred.add(path)
-                elif is_from:
-                    binds.setdefault(other or name, []).append((module, level, name, scope))
-                elif other:
-                    binds.setdefault(other, []).append((name, 0, None, scope))
-                else:
-                    binds.setdefault(name.split(".", 1)[0], []).append((name.split(".", 1)[0], 0, None, scope))
+            self.binds[path], starred = binds(facts)
+            if starred:
+                self.starred.add(path)
 
     def names(self) -> list[str]:
         """Every name a file of the tree defines."""

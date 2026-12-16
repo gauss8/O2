@@ -66,6 +66,13 @@ BEFORE = {
 }
 AFTER = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return abs(w * h)\n'}
 HOUSED = {"crates/sample/src/lib.rs": "pub fn one() -> u32 {\n    2\n}\n"}
+# Files of a base that call area() where a change of main's may reach: a class at its own level, on a line its edit
+# leaves as it was, and a value between two others.
+BOX = (
+    "from sample import area\n\n\nclass Box:\n    if area(\n        1, 2\n    ):\n        SIDE = 1\n\n"
+    "    def side(self):\n        return 1\n"
+)
+VALUES = "from sample import area\n\nA = 1\nB = area(1, 2)\nC = 3\n"
 # A report in the bug-reviewer brief's shape with no finding, and one with a finding; `{word}` is the diff's.
 GOOD = "I read the diff.\n\n```text\nDiff end: {word}\n\nFindings: none\n\nUnread: none\n\nFault: none\n```"
 FOUND = """\
@@ -1287,8 +1294,8 @@ class Stamp(Review):
         code, out = self.main("--status")
         self.assertEqual(code, 0, out)
 
-    def with_origin(self) -> None:
-        """Give the scratch repository an origin to push to and ask, and commit the change on the branch."""
+    def with_origin(self, change: dict[str, str] = AFTER) -> None:
+        """Give the scratch repository an origin to push to and ask, and commit `change` on the branch."""
         origin = self.folder / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
         self.git("remote", "add", "origin", origin.as_posix())
@@ -1297,7 +1304,7 @@ class Stamp(Review):
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop(reviewed.PUSHED, None)
         self.addCleanup(reviewed.commits.origin_main.cache_clear)
-        self.put(AFTER)
+        self.put(change)
         self.git("add", "--all")
         self.git("commit", "-q", "-m", f"Issue #{NUMBER}: give area() a docstring")
         self.change({})
@@ -1364,6 +1371,217 @@ class Stamp(Review):
         again = self.assert_stamped(out)
         self.assertEqual(again["base"], review.key_of(landed))
         self.assertEqual(self.pushed(), [])
+
+    def stamped_then_moved(
+        self, base: dict[str, str] | None = None, change: dict[str, str] = AFTER
+    ) -> tuple[str, dict]:
+        """Stamp `change` on the branch from origin/main, with `base` landed on it first; return that commit and the
+        stamp."""
+        if base:
+            self.put(base)
+            self.git("add", "--all")
+            self.git("commit", "-q", "-m", "Sample: more of the base")
+            self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.with_origin(change)
+        first = self.git("rev-parse", "origin/main")
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        return first, self.assert_stamped(out)
+
+    def rebuilt(self, first: str, name: str, landed: dict[str, str], branch: dict[str, str]) -> tuple[int, str]:
+        """Land `landed` on a main from `first`, as origin/main here, then check out a branch on it holding `branch`
+        as its change, and record that verify passed it, as a rebase onto the new main and a verify run would leave
+        it. Return what --status returns and prints."""
+        self.git("switch", "-q", "-c", f"main-{name}", first)
+        self.put(landed)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Sample: main lands {name}")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "-c", f"{NUMBER}-{name}")
+        self.put(branch)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Issue #{NUMBER}: give area() a docstring")
+        self.change({})
+        return self.main("--status")
+
+    def test_a_stamp_carries_across_a_clean_rebase_onto_a_main_that_changed_other_files(self) -> None:
+        first, held = self.stamped_then_moved()
+        landed = self.main_lands()
+        self.git("rebase", "-q", "origin/main")
+        key, base = review.key_of(self.git("rev-parse", "HEAD^{tree}")), review.key_of(landed)
+        self.assertNotEqual((key, base), (held["key"], held["base"]))
+        # Not before verify has passed the rebased tree.
+        code, out = self.main("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify has not passed this tree: once it has, the stamp carries", out)
+        hits = self.pushed()
+        self.assertEqual([hit.rule for hit in hits], ["review-stamp"], hits)
+        self.assertIn("verify has not passed this tree", hits[0].message)
+        self.change({})
+        self.assertEqual(review.standing(key, base), (review.STAMPED, held))
+        code, out = self.main("--status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the stamp carries to this tree", out)
+        self.assertIn(f"its review read tree {held['key'][:12]} from base {held['base'][:12]}", out)
+        self.assertEqual(self.pushed(), [])
+        # The step runs no reviewer, and the stamp is left as its review wrote it.
+        calls = len(self.runs.calls)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertIn("carried across a moved base", out)
+        self.assertEqual(len(self.runs.calls), calls)
+        self.assertEqual(self.stamp(), held)
+        self.assertEqual(review.key_of(first), held["base"])
+
+    def test_a_stamp_does_not_carry_where_main_and_the_change_meet(self) -> None:
+        # Files main does not change give area() other names, one through another; and call it from a class, and
+        # between two values.
+        first, held = self.stamped_then_moved(
+            {
+                "tools/shapes.py": "from sample import area as size\n",
+                "tools/facade.py": "from shapes import size as measure\n",
+                "tools/box.py": BOX,
+                "tools/values.py": VALUES,
+            }
+        )
+        # git set to hide every Python line from a diff, and to join hunks across 30 lines: neither changes an answer.
+        (self.root / ".git" / "info").mkdir(exist_ok=True)
+        (self.root / ".git" / "info" / "attributes").write_text("*.py diff=same\n", encoding="utf-8")
+        self.git("config", "diff.same.textconv", "true")
+        self.git("config", "diff.interHunkContext", "30")
+        after = AFTER["tools/sample.py"]
+        cases = {
+            # Main changed the file the change changes, though the change's own lines are as they were read.
+            "same-path": (
+                {"tools/sample.py": BEFORE["tools/sample.py"] + "\n\nSIDES = 4\n"},
+                {"tools/sample.py": after + "\n\nSIDES = 4\n"},
+                f"{review.MAIN} changed tools/sample.py since, and so does the change",
+            ),
+            # Main calls the name the change changes.
+            "caller": (
+                {"tools/landed.py": "from sample import area\n\nLANDED = area(2, 3)\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/landed.py:3",
+            ),
+            # Main calls it under another name, which a file main does not change gives it.
+            "caller-by-alias": (
+                {"tools/landed.py": "from shapes import size\n\nLANDED = size(2, 3)\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/landed.py:3",
+            ),
+            # Main calls it under a name that two imports give it.
+            "caller-by-two-aliases": (
+                {"tools/landed.py": "from facade import measure\n\nLANDED = measure(2, 3)\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/landed.py:3",
+            ),
+            # Main edits a class at its own level and in a method: the class reaches its call on an unchanged line.
+            "class": (
+                {"tools/box.py": BOX.replace("1, 2", "1, 3").replace("return 1", "return 2")},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/box.py:5",
+            ),
+            # Main defines a name the change calls.
+            "callee": (
+                {"tools/landed.py": "def abs(value):\n    return value\n"},
+                AFTER,
+                f"the change uses or defines `abs`, which {review.MAIN} changed since, at tools/sample.py:",
+            ),
+            # The rebase changed the change: a file of it edited, as a conflict resolved would.
+            "edited": (
+                {"tools/landed.py": "LANDED = True\n"},
+                {"tools/sample.py": after.replace("abs(w * h)", "w * h")},
+                "the change from the new base is not the one its review read",
+            ),
+            "unparsed": (
+                {"tools/landed.py": "def (:\n"},
+                AFTER,
+                "tools/landed.py is changed Python whose names cannot be read",
+            ),
+        }
+        for name, (landed, branch, why) in cases.items():
+            with self.subTest(case=name):
+                code, out = self.rebuilt(first, name, landed, branch)
+                self.assertEqual(code, 1, out)
+                self.assertIn("the stamp is stale: the stamp's review read tree", out)
+                self.assertIn(f"the stamp does not carry across, as {why}", out)
+        # The nearby cases that carry: main lands a file whose names the change does not touch, and edits a method
+        # alone, and the two values around a call it leaves as it was.
+        landed = {
+            "tools/landed.py": "def side():\n    return 2\n",
+            "tools/box.py": BOX.replace("return 1", "return 2"),
+            "tools/values.py": VALUES.replace("A = 1", "A = 10").replace("C = 3", "C = 30"),
+        }
+        code, out = self.rebuilt(first, "apart", landed, AFTER)
+        self.assertEqual(code, 0, out)
+        self.assertIn("the stamp carries to this tree", out)
+        self.assertEqual(self.stamp(), held)
+
+    def test_a_stamp_does_not_carry_where_main_points_a_name_the_change_calls_elsewhere(self) -> None:
+        # The change calls shapes.size(), which is sample's area(), and math's sqrt().
+        user = "from math import sqrt\n\nfrom shapes import size\n\n\ndef total():\n    return 1\n"
+        change = {"tools/user.py": user.replace("return 1", "return size(1, 2) + sqrt(4)")}
+        first, held = self.stamped_then_moved(
+            {
+                "tools/shapes.py": "from sample import (\n    area as size,\n)\n",
+                "tools/other.py": "def area(w, h):\n    return w * h * 2\n",
+                "tools/roots.py": "from math import sqrt\n\nROOT = sqrt(4)\n",
+                "tools/stars.py": "from sample import *\n",
+            },
+            change,
+        )
+        cases = {
+            # Main points the import at another module on a line that is not the alias's own.
+            "rebound": (
+                {"tools/shapes.py": "from other import (\n    area as size,\n)\n"},
+                f"the change uses `size`, which an import {review.MAIN} changed since binds anew, at tools/user.py:7",
+            ),
+            "star": ({"tools/stars.py": "from other import *\n"}, "tools/stars.py changes a `*` import"),
+        }
+        for name, (landed, why) in cases.items():
+            with self.subTest(case=name):
+                code, out = self.rebuilt(first, name, landed, change)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"the stamp does not carry across, as {why}", out)
+        # The nearby case that carries: main imports one more name on a line that imports sqrt, which still binds it.
+        roots = "from math import floor, sqrt\n\nROOT = sqrt(4)\nLOW = floor(1.5)\n"
+        code, out = self.rebuilt(first, "extended", {"tools/roots.py": roots}, change)
+        self.assertEqual(code, 0, out)
+        self.assertIn("the stamp carries to this tree", out)
+
+    def test_a_stamp_whose_tree_or_base_is_no_tree_does_not_carry(self) -> None:
+        first, held = self.stamped_then_moved()
+        self.main_lands()
+        self.git("rebase", "-q", "origin/main")
+        self.change({})
+        path = review.kept(review.STAMP)
+        cases = {
+            "not text": {"key": 1, "base": 2},
+            "no tree": {"base": "f" * 40},
+            "revisions": {"key": "HEAD^{tree}", "base": "origin/main^{tree}"},
+            "a tag of a full id's length": {"key": "a" * 64},
+        }
+        self.git("tag", "a" * 64, held["key"])
+        for case, given in cases.items():
+            with self.subTest(case=case):
+                path.write_text(json.dumps({**held, **given}), encoding="utf-8")
+                code, out = self.main("--status")
+                self.assertEqual(code, 1, out)
+                self.assertIn("the stamp is stale", out)
+                self.assertEqual([hit.rule for hit in self.pushed()], ["review-stamp"])
+        path.write_text(json.dumps(held), encoding="utf-8")
+        self.assertEqual(self.main("--status")[0], 0)
+        # Nor where verify's record names its tree by a revision.
+        verify.record_path().write_text(f"HEAD {self.git('rev-parse', 'HEAD')} 0\n", encoding="utf-8")
+        code, out = self.main("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify has not passed this tree", out)
 
     def test_no_stamp_is_written_when_the_base_moved_while_the_change_was_read(self) -> None:
         # The branch already holds origin's newer main, and this checkout's origin/main is behind it until a fetch

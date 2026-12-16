@@ -141,6 +141,14 @@ It also names the base its review measured from, keyed the same way (Tyler, 2026
 reached from two bases, and the diff from the second is not the one that was read. So a stamp is stale for
 the same tree measured from another base, as it is when a branch that took in main kept its own side of
 every file, and with no base to measure from no stamp stands.
+A stamp carries across a moved base all the same (Tyler, 2026-12-15, issue #193), to another tree from another
+base, as a clean rebase onto a newer origin/main makes, when four things hold: no path origin/main changed since
+the stamp's base is one the change changes; the change from the new base is the one that was read, each path with
+the same modes and contents on both sides, so its patch is byte for byte the same; the two changes meet at no
+Python name, by tools/names.py's reading of the files they change; and verify passed the new tree. unmoved() holds
+the rule, and stale_why() names the first that fails. A file of the change edited, a conflict resolved in it, or a
+change of main's that reaches it leaves the stamp stale. The stamp is not rewritten when it carries: a later move
+of origin/main is measured from its own base again.
 A push is refused without it: the pre-push hook runs the `review-stamp` check (tools/check/reviewed.py),
 which reads the stamp through standing() here.
 
@@ -304,6 +312,8 @@ ALONE = (
 UNREVIEWED = "docs"
 # What standing() answers.
 UNOWED, STAMPED, STALE, UNSTAMPED = "unowed", "stamped", "stale", "unstamped"
+# How many paths a stale stamp's reason names at most, when the change and origin/main's both change them.
+PATHS_NAMED = 3
 # A reviewer reads the whole diff and the files around it, on its vendor's large model.
 TIMEOUT = 1800
 # How often one reviewer reads one change at most: the whole of it, then the fixes when they call for it.
@@ -464,10 +474,11 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
 
     `base` is the key of the tree the change is measured from: where the branch left main. The answer is
     UNOWED when the two keys are one, so nothing outside docs/ changed; STAMPED when the stamp is for
-    `key` from `base`; STALE when it is for another tree, or for this one from another base; UNSTAMPED when
-    no stamp is here. `base` is empty when the change can be measured from nowhere: a review is then owed,
-    and no stamp stands for it. tools/check/reviewed.py and tools/doctor.py ask this too, so a push, the
-    report and --status give one answer; stale_why() says which of the two a STALE stamp is for.
+    `key` from `base`, or carries to it across a moved base, as unmoved() decides; STALE when it is for another
+    tree, or for this one from another base, and does not carry; UNSTAMPED when no stamp is here. `base` is
+    empty when the change can be measured from nowhere: a review is then owed, and no stamp stands for it.
+    tools/check/reviewed.py and tools/doctor.py ask this too, so a push, the report and --status give one
+    answer; stale_why() says why a STALE stamp stands for no review of this change.
 
     A record that lacks what stamp() always writes is no stamp: its tree, its base, its review, the time,
     and who read the change or was waived. Neither is one for this tree whose review had no
@@ -483,8 +494,9 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
         return UNSTAMPED, None
     if not held.get("reviewers") and not held.get("waived"):
         return UNSTAMPED, None
-    # One tree can be reached from two bases, and its review read the diff from one of them alone.
-    if held["key"] != key or held["base"] != base:
+    # One tree can be reached from two bases, and its review read the diff from one of them alone; a stamp carries
+    # to another tree from another base only when unmoved() finds the change the one that was read.
+    if (held["key"] != key or held["base"] != base) and unmoved(held, key, base):
         return STALE, held
     # The author's vendor is a reviewer only as the house-reviewer, so its waiver is that brief's.
     house = any(isinstance(row, dict) and row.get("brief") == HOUSE for row in held.get("reviewers") or [])
@@ -502,13 +514,218 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
 
 def stale_why(held: dict, key: str, base: str) -> str:
     """Why a stamp that standing() calls STALE for `key` from `base` stands for no review of it, in a clause."""
-    if held["key"] != key:
+    if held["key"] != key and (not base or held["base"] == base):
         return f"the stamp is for tree {str(held['key'])[:12]}, and this tree is {key[:12]}"
-    now_from = f"from {base[:12]}" if base else f"from nowhere, as where it left {MAIN} is not known"
+    if held["key"] == key or not base:
+        now_from = f"from {base[:12]}" if base else f"from nowhere, as where it left {MAIN} is not known"
+        return (
+            f"the stamp's review measured this tree from base {str(held['base'])[:12]}, and the change is now "
+            f"measured {now_from}: the diff is not the one that was read"
+        )
     return (
-        f"the stamp's review measured this tree from base {str(held['base'])[:12]}, and the change is now "
-        f"measured {now_from}: the diff is not the one that was read"
+        f"the stamp's review read tree {str(held['key'])[:12]} from base {str(held['base'])[:12]}, and this tree is "
+        f"{key[:12]} from base {base[:12]}; the stamp does not carry across, as {unmoved(held, key, base)}"
     )
+
+
+def carried(held: dict, key: str, base: str) -> str:
+    """For a stamp that standing() calls STAMPED for `key` from `base`: a clause that says it carried across a moved
+    base, from the tree and base its review read, opening with a comma; "" when it is for this tree from this base."""
+    if (held["key"], held["base"]) == (key, base):
+        return ""
+    return (
+        f", carried across a moved base: its review read tree {held['key'][:12]} from base {held['base'][:12]}, "
+        f"and since then {MAIN} changed nothing the change touches"
+    )
+
+
+def unmoved(held: dict, key: str, base: str) -> str:
+    """Why the stamp `held` does not carry to the tree `key` from the base `base`, in a clause; "" when it does.
+
+    A stamp carries across a moved base (Tyler, 2026-12-15, issue #193, narrowing his ruling of 2026-12-09) when
+    four things hold, asked in this order, and the first that does not is named: no path that origin/main changed
+    from the stamp's base to this one is a path the change changes; the change from this base is the one that was
+    read, row for row, each path with the same modes and contents on both sides, so its patch is byte for byte the
+    one the review read; the two changes meet at no Python name, as meeting() asks; and verify passed this tree, docs/
+    aside. It never carries without a base, from the stamp's own base, or for the stamp's own tree: one tree from
+    two bases is the case of the 2026-12-09 ruling, and its diff from the new base undoes what main changed.
+    """
+    was_key, was_base = held["key"], held["base"]
+    if not base or was_base == base or was_key == key:
+        return "a stamp carries only to another tree from another base"
+    try:
+        if not (is_tree(was_key) and is_tree(was_base)):
+            return "the stamp does not name its tree and its base by the full ids of trees"
+        why = moved_apart(was_base, was_key, base, key)
+        if why:
+            return why
+        record = verify.recorded()
+        if record is None or not is_tree(record[0]) or key_of(record[0]) != key:
+            return "verify has not passed this tree: once it has, the stamp carries"
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        return f"a tree it would compare could not be read: {error}"
+    return ""
+
+
+def is_tree(given: object) -> bool:
+    """Whether `given` is the full id of a tree this repository holds, and not a ref or a revision that names one."""
+    if not (isinstance(given, str) and verify.OBJECT_ID.fullmatch(given)):
+        return False
+    done = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{given}^{{tree}}"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    return done.returncode == 0 and done.stdout.strip() == given
+
+
+@by_object
+def moved_apart(was_base: str, was_key: str, base: str, key: str) -> str:
+    """unmoved()'s first three conditions, for the stamp's change from `was_base` to `was_key` and this change from
+    `base` to `key`: the first that does not hold, in a clause; "" when all three do."""
+    both = sorted(changed_paths(was_base, base) & changed_paths(base, key))
+    if both:
+        named = ", ".join(both[:PATHS_NAMED]) + (f" and {len(both) - PATHS_NAMED} more" if both[PATHS_NAMED:] else "")
+        return f"{MAIN} changed {named} since, and so does the change"
+    if rows_of(was_base, was_key) != rows_of(base, key):
+        return "the change from the new base is not the one its review read: a file of it differs"
+    return meeting(was_base, base, base, key)
+
+
+@by_object
+def changed_paths(start: str, key: str) -> frozenset[str]:
+    """Each path that differs between two trees, a folder's files one by one."""
+    listed = git("diff-tree", "-r", "-z", "--no-renames", "--name-only", start, key)
+    return frozenset(path for path in listed.split("\0") if path)
+
+
+@by_object
+def rows_of(start: str, key: str) -> bytes:
+    """git's raw rows for the diff between two trees: each path, with its modes and full blob ids on both sides."""
+    return raw("diff-tree", "-r", "-z", "--no-renames", start, key)
+
+
+@by_object
+def tree_facts(tree: str) -> dict[str, dict | None]:
+    """names.of_tree() of a whole tree, with nothing kept: standing() writes no file."""
+    return names.of_tree(tree, keep=False)
+
+
+def meeting(their_start: str, their_end: str, start: str, key: str) -> str:
+    """Where origin/main's change, from `their_start` to `their_end`, and this one, from `start` to `key`, meet at a
+    Python name, in a clause; "" where they do not.
+
+    They meet when both change a definition of one name; when a line that one of them reaches uses or defines a name
+    the other changes; or when a line that one reaches uses a name that an import in a file the other changes bound
+    before it and binds otherwise now, or no longer, as names.binds() reads it: a re-export pointed at another
+    definition. A file whose `from module import *` changes may bind any name anew, so it meets everything. A use is
+    matched by the name, or by another name that imports give it in any Python file of that side's tree, through
+    however many of them. A name is changed when its definition holds a changed line, as names.touched() finds it. A
+    change reaches the lines it changes, on each side, and each definition that holds one, but a class or function
+    whose changed lines all lie in a definition inside it reaches only that one. Matched by the name alone, so a
+    name of another module meets too: it errs towards a review. A changed Python file that does not parse, or is a
+    link, meets everything too.
+    """
+    theirs, ours = reach(their_start, their_end), reach(start, key)
+    if isinstance(theirs, str) or isinstance(ours, str):
+        return theirs if isinstance(theirs, str) else str(ours)
+    both = sorted(theirs[0] & ours[0])
+    if both:
+        return f"{MAIN} changed a definition of `{both[0]}` since, and so does the change"
+    found = met_at(ours[0], theirs[2])
+    if found:
+        name, path, line = found
+        return f"what {MAIN} changed since uses or defines `{name}`, which the change changes, at {path}:{line}"
+    found = met_at(theirs[0], ours[2])
+    if found:
+        name, path, line = found
+        return f"the change uses or defines `{name}`, which {MAIN} changed since, at {path}:{line}"
+    found = met_at(theirs[1], ours[2])
+    if found:
+        name, path, line = found
+        return f"the change uses `{name}`, which an import {MAIN} changed since binds anew, at {path}:{line}"
+    found = met_at(ours[1], theirs[2])
+    if found:
+        name, path, line = found
+        return f"what {MAIN} changed since uses `{name}`, rebound by an import the change changes, at {path}:{line}"
+    return ""
+
+
+Reached = list[tuple[str, str, dict, list[range]]]
+
+
+def reach(start: str, key: str) -> tuple[set[str], set[str], Reached] | str:
+    """The Python names the diff from `start` to `key` changes; the names an import of a file it changes bound on the
+    side it leaves and binds otherwise, or not, on the side it makes; and what it reaches: each side's tree, path,
+    facts and lines, as meeting() has them. Instead, a clause, when a changed Python file cannot be read for its
+    names or changes a `*` import."""
+    moved = sorted(path for path in changed_paths(start, key) if path.endswith(names.NAMED))
+    touched: set[str] = set()
+    rebound: set[str] = set()
+    reached: Reached = []
+    for path in moved:
+        bound: list[tuple[dict, list]] = []
+        for tree, spans in zip((start, key), lines_of(start, key, path), strict=True):
+            held = tree_facts(tree)
+            if path not in held:
+                bound.append(({}, []))
+                continue  # not on this side: the diff adds it, or removes it
+            facts = held[path]
+            if facts is None:
+                return f"{path} is changed Python whose names cannot be read"
+            bound.append(names.binds(facts))
+            spans = [span for span in spans if span]
+            lines = {line for span in spans for line in span}
+            touched |= names.touched(facts, spans)
+            defs = {
+                (first, last)
+                for _, _, _, first, last, _, top, *_ in facts["defs"]
+                if top and any(first <= line <= last for line in lines)
+            }
+            kept = [range(first, last + 1) for first, last in defs if outside(first, last, defs, lines)]
+            reached.append((tree, path, facts, spans + kept))
+        (was, was_starred), (now, now_starred) = bound
+        if was_starred and sorted(was_starred) != sorted(now_starred):
+            return f"{path} changes a `*` import, which may bind any name anew"
+        rebound |= {name for name, ways in was.items() if sorted(ways, key=repr) != sorted(now.get(name, []), key=repr)}
+    return touched, rebound, reached
+
+
+def outside(first: int, last: int, defs: set[tuple[int, int]], lines: set[int]) -> bool:
+    """Whether a changed line of `lines` lies in the definition from `first` to `last` and in no other definition of
+    `defs` inside it: then the definition reaches its whole span, as a class edited at its own level does."""
+    inner = [(low, high) for low, high in defs if (low, high) != (first, last) and first <= low and high <= last]
+    return any(first <= line <= last and not any(low <= line <= high for low, high in inner) for line in lines)
+
+
+def met_at(wanted: set[str], reached: Reached) -> tuple[str, str, int] | None:
+    """The first place `reached` holds that uses or defines a name of `wanted`, by the name or another name imports
+    give it in any Python file of that side's tree, through however many: the name, the path and the line. None when
+    there is none."""
+    for tree, path, facts, spans in reached:
+        others = aliases(tree, frozenset(wanted))
+        for word, line, _ in names.uses_of(facts):
+            name = word if word in wanted else others.get(word)
+            if name and any(line in span for span in spans):
+                return name, path, line
+    return None
+
+
+def aliases(tree: str, wanted: frozenset[str]) -> dict[str, str]:
+    """Each other name that imports in the Python files of `tree` give a name of `wanted`, through however many
+    imports, to the name of `wanted` it stands for."""
+    pairs = [pair for found in filter(None, tree_facts(tree).values()) for pair in names.renamed(found)]
+    others: dict[str, str] = {}
+    grown = True
+    while grown:
+        grown = False
+        for name, other in pairs:
+            root = name if name in wanted else others.get(name)
+            if root and other not in wanted and other not in others:
+                others[other] = root
+                grown = True
+    return others
 
 
 def write(name: str, text: str) -> None:
@@ -630,6 +847,24 @@ def file_list(key: str) -> tuple[str, int]:
     return "\n".join([head, *paths, f"end of the file list: {len(paths)} paths"]) + "\n", len(paths)
 
 
+def lines_of(start: str, key: str, path: str) -> tuple[list[range], list[range]]:
+    """The lines of `path` that the diff from `start` to `key` takes out, on the side it leaves, and puts in, on the
+    side it makes: a range for each hunk, empty on a side the hunk has no line on."""
+    spans: tuple[list[range], list[range]] = ([], [])
+    # As text whatever an attribute says of the file, with no text conversion, and as bytes: no `-diff`, no textconv
+    # driver and no Latin-1 line hides a hunk. The path is a literal, never a pattern; and no hunk holds a line of
+    # context or is joined to another, whatever git is set to or given in the environment.
+    asked = ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--text", "--unified=0"]
+    asked += ["--inter-hunk-context=0", start, key, "--", f":(literal){path}"]
+    env = {name: value for name, value in os.environ.items() if name not in DIFF_ENV}
+    patch = subprocess.run(asked, cwd=ROOT, env=env, capture_output=True, check=True).stdout
+    for hunk in HUNK.finditer(patch):
+        at, taken, to, put = (1 if part is None else int(part) for part in hunk.groups())
+        spans[0].append(range(at, at + taken))
+        spans[1].append(range(to, to + put))
+    return spans
+
+
 def names_list(start: str, key: str, sources: dict[str, dict | None] | None = None) -> tuple[str, int]:
     """The names list of the diff from `start` to `key`, and how many rows it holds.
 
@@ -652,13 +887,7 @@ def names_list(start: str, key: str, sources: dict[str, dict | None] | None = No
     found: set[str] = set()
     unfound: set[str] = set()
     for path in moved:
-        spans: tuple[list[range], list[range]] = ([], [])
-        # As text whatever an attribute says of the file, and as bytes: no `-diff` and no Latin-1 line hides a hunk.
-        patch = raw("diff", "--no-ext-diff", "--no-color", "--no-renames", "--text", "-U0", start, key, "--", path)
-        for hunk in HUNK.finditer(patch):
-            at, taken, to, put = (1 if part is None else int(part) for part in hunk.groups())
-            spans[0].append(range(at, at + taken))
-            spans[1].append(range(to, to + put))
+        spans = lines_of(start, key, path)
         for (_, held), facts, lines in zip(sides, (before.get(path), sources.get(path)), spans, strict=True):
             if facts is not None:
                 found |= names.touched(facts, lines)
@@ -1655,7 +1884,7 @@ def step(args: argparse.Namespace, tree: str) -> int:
     if state is None or state["stamped"]:
         how, held = standing(key, base)
         if how == STAMPED:
-            print(f"review: this tree has its stamp, from review {held['review']}")
+            print(f"review: this tree has its stamp, from review {held['review']}{carried(held, key, base)}")
             return 0
         if how == STALE:
             print(f"   {stale_why(held, key, base)}")
@@ -1843,6 +2072,10 @@ def status() -> int:
     how, held = standing(key, base)
     if how == UNOWED:
         print(f"nothing outside {UNREVIEWED}/ differs from where the branch left {MAIN}: no review is owed")
+        return 0
+    if how == STAMPED and carried(held, key, base):
+        print(f"the stamp carries to this tree from where it left {MAIN}: {key[:12]}, review {held['review']}")
+        print(f"   {carried(held, key, base).removeprefix(', ')}")
         return 0
     if how == STAMPED:
         print(f"the stamp is for this tree from where it left {MAIN}: {key[:12]}, review {held['review']}")
