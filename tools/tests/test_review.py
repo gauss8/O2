@@ -1154,6 +1154,78 @@ class OneReading(Review):
         due, why = review.calls_for(state, OTHERS[0], now)
         self.assertFalse(due, why)
 
+    def test_a_vendor_of_once_reads_first_and_never_its_fixes_whatever_they_call_for(self) -> None:
+        once = next(vendor for vendor in OTHERS if vendor in review.ONCE)
+        # A fix that reaches a file no finding names, which calls for a second reading by calls_for().
+        out = self.fixed(edited(3, more={"tools/extra.py": "SIGNED = True\n"}), {once: (NAMED,)})
+        self.assertEqual(sorted(call["vendor"] for call in self.runs.calls), sorted(OTHERS))
+        self.assertIn(f"{once} does not read again, and the stamp names its fixes as not read back: its", out)
+        self.assertEqual([(found["n"], found["vendor"]) for found in self.stamp()["unread_back"]], [(1, once)])
+
+    def test_only_the_reviewer_outside_once_reads_its_fixes_again(self) -> None:
+        once = next(vendor for vendor in OTHERS if vendor in review.ONCE)
+        again = next(vendor for vendor in OTHERS if vendor not in review.ONCE)
+        fix = edited(3, 14, more={"tools/extra.py": "SIGNED = True\n"})
+        out = self.fixed(fix, {again: (NAMED,), once: ("tools/sample.py:14",)}, second=(again,))
+        self.assertIn(f"{again} reads the fixes since it read: they change tools/extra.py", out)
+        self.assertIn(f"{once} does not read again", out)
+        self.assertEqual([found["vendor"] for found in self.stamp()["unread_back"]], [once])
+
+    def test_a_fix_of_once_marked_before_a_later_fix_is_marked_again_and_then_stamps(self) -> None:
+        # The fix no reviewer will read back was marked on a tree the lead has since moved: the lead marks it again
+        # on the tree the stamp is for, as for any fix not read back.
+        once = next(vendor for vendor in OTHERS if vendor in review.ONCE)
+        again = next(vendor for vendor in OTHERS if vendor not in review.ONCE)
+        self.change(edited())
+        self.runs.script(again, scripted(found_at(NAMED)))
+        self.runs.script(once, scripted(found_at("tools/sample.py:14")))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        number = {found["vendor"]: found["n"] for found in review.load()["findings"]}
+        self.change(edited(3, 14, more={"tools/extra.py": "SIGNED = True\n"}))
+        code, out = self.main("--fixed", *(str(n) for n in number.values()))
+        self.assertEqual(code, 0, out)
+        self.runs.script(again, scripted(found_at("tools/extra.py:1")))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no stamp: 1 finding(s) neither fixed nor dismissed", out)
+        self.change(edited(3, 14, more={"tools/extra.py": "SIGNED = False\n"}))
+        code, out = self.main("--fixed", "3")
+        self.assertEqual(code, 0, out)
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"no stamp: marked fixed on another tree than this one: {number[once]}.", out)
+        self.assert_unstamped()
+        code, out = self.main("--fixed", str(number[once]))
+        self.assertEqual(code, 0, out)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual(sorted(found["n"] for found in held["unread_back"]), sorted([number[once], 3]))
+        self.assertEqual([call["vendor"] for call in self.runs.calls].count(once), 1)
+        self.assertEqual([call["vendor"] for call in self.runs.calls].count(again), 2)
+
+    def test_a_house_reviewer_of_a_vendor_of_once_still_reads_its_fixes_again(self) -> None:
+        author = review.ONCE[0]
+        self.change({**AFTER, **HOUSED})
+        for vendor in review.VENDORS:
+            if vendor != author:
+                self.runs.script(vendor, scripted(GOOD))
+        self.runs.script(author, scripted(found_at("crates/sample/src/lib.rs:2")))
+        code, out = self.main("--author", author, "--issue", str(NUMBER))
+        self.assertEqual(code, 1, out)
+        many = [f"    // added {number}" for number in range(review.FIX_LINES + 1)]
+        self.change({"crates/sample/src/lib.rs": "\n".join(["pub fn one() -> u32 {", *many, "    1", "}"]) + "\n"})
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        self.runs.script(author, scripted(GOOD))
+        code, out = self.main("--author", author, "--issue", str(NUMBER))
+        self.assertEqual(code, 0, out)
+        self.assert_stamped(out)
+        self.assertIn(f"{author} reads the fixes since it read: they change", out)
+        self.assertEqual((self.runs.calls[-1]["vendor"], self.runs.calls[-1]["brief"]), (author, review.HOUSE))
+        self.assertEqual(self.stamp()["unread_back"], [])
+
     def test_the_stamp_is_refused_while_a_finding_is_open_under_one_reading(self) -> None:
         self.change(edited())
         self.runs.script(OTHERS[0], scripted(found_at(NAMED, "tools/sample.py:14")))
