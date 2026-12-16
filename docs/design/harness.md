@@ -270,6 +270,7 @@ Agreed by Tyler on 2026-12-06. The evidence for each is in
 | A release too new to trust | `.cargo/config.toml`, a seven-day publish age |
 | An invented crate name: a direct dependency, normal, dev or build, that is not on the approved list | the `crate-approved` check, run by `python tools/check` and so by `verify`, against `tools/check/crates.toml` (built 2026-12-14, issue #119) |
 | An unused dependency | verify's `shear` step, `cargo shear --deny-warnings --locked`, pinned 1.14.1; rule id `unused-deps`, which `python tools/check --list` prints (built 2026-12-15, issue #120) |
+| A run that reads the wall clock | `clippy.toml` `disallowed-methods` rows for `std::time::Instant::now`, `Instant::elapsed`, `SystemTime::now` and `SystemTime::elapsed`, each with its reason; the clock's one owner lifts its row with `#[expect]` and its reason. `std::thread::sleep` has no row (built 2026-12-15, issue #21) |
 
 cargo shear honours its own ignore list: `ignored = [...]` under `[package.metadata.cargo-shear]` or
 `[workspace.metadata.cargo-shear]`, and a crate listed there passes the step. Its failure output advises that
@@ -285,7 +286,6 @@ The gates still to build are under parent issue #43, which stays open until they
 | Base | Held by |
 |---|---|
 | Shapes clippy has no lint for: `unsafe impl Send`/`Sync`, an empty `Err` arm, `Arc<Mutex<…>>` and `Rc<RefCell<…>>`, `allow` inside `cfg_attr` | ast-grep rules in `tools/rules/`, one id each, run by a check |
-| A run that reads the wall clock | `clippy.toml` ban on `Instant::now` and `SystemTime::now`; the one place that reads the clock lifts it with `#[expect]` and its reason (issue #21) |
 | A gate quietly weakened: a nested `clippy.toml`, `deny.toml`, `rustfmt.toml` or cargo config; `RUSTFLAGS` and its kin set. The root config's `rustc-wrapper = "sccache"` is allowed: the lead's note on issue #166, not Tyler's | a Python check |
 | Stray files: `*.bak`, `*.orig`, `*_v2.rs`, empty files | a Python check |
 | A secret in a pushed commit | built 2026-12-07: the `secret` check, run by `verify` and so by `pre-push` |

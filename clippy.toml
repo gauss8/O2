@@ -13,4 +13,8 @@ disallowed-types = [
 ]
 disallowed-methods = [
     { path = "core::mem::transmute", reason = "it reinterprets bits with no check on size, alignment or validity; convert through a typed cast or a checked byte view" },
+    { path = "std::time::Instant::now", reason = "it reads the clock, so a simulation that calls it is not repeatable; the clock's one owner lifts this with #[expect] and its reason" },
+    { path = "std::time::Instant::elapsed", reason = "it reads the clock, so a simulation that calls it is not repeatable; the clock's one owner lifts this with #[expect] and its reason" },
+    { path = "std::time::SystemTime::now", reason = "it reads the clock, so a simulation that calls it is not repeatable; the clock's one owner lifts this with #[expect] and its reason" },
+    { path = "std::time::SystemTime::elapsed", reason = "it reads the clock, so a simulation that calls it is not repeatable; the clock's one owner lifts this with #[expect] and its reason" },
 ]
