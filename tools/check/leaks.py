@@ -20,15 +20,14 @@ public_fault(), since they reach the build report and the pull request. public_f
     private()        a secret's shape above, or a path into a user's folder
     hidden text      a character a page does not show (hidden()): every character of Unicode category Cf
                      (zero-width, the direction marks, the tag characters, the byte-order mark, the soft
-                     hyphen) and the variation selectors, the grapheme joiner and the blank fillers, which are
-                     not Cf; an HTML comment's `<!--` outside a code span; and a link's definition,
-                     `[label]: ...` at a line's start, in a quote or a list item too, read before any code
-                     span, which a page does not show either
-    an `@name`       outside a code span and not after a word's character, as in an email address: GitHub
-                     notifies that account
-A code span runs from a run of backticks no backslash escapes to the next run of the same length, within a
-paragraph (uncoded()); a text of many lines is read whole, so a span or a link's label that runs over a line is
-read as a page reads it, and a line that opens with `<!--` is refused wherever a span would put it.
+                     hyphen) or Cn (not assigned), and the rest of Unicode's default-ignorable characters,
+                     which are neither: the variation selectors, the grapheme joiner, the fillers; an HTML
+                     comment's `<!--`; and a link's definition, `[label]: ...` at a line's start, in a quote
+                     or a list item too, which a page does not show either
+    an `@name`       not after a word's character, as in an email address: GitHub notifies that account
+`<!--` and an `@name` are refused anywhere, a code span's inside too. Telling a span from text as a page does takes
+the page's whole parser, its blocks, fences and escapes, and a rule that reads less of it lets the rest through; a
+description or a lead's line needs neither, and a refused description costs only the plain title.
 shown() is what a fenced block on a page gets in place of refusing: each hidden character as `<U+XXXX>`, since
 a fence shows a `<!--` and an `@name` as they are, and no character it cannot show.
 """
@@ -54,21 +53,20 @@ SHAPES: list[tuple[str, re.Pattern[str]]] = [
     ("a Slack token", re.compile(r"\bxox[abeprs]-[A-Za-z0-9-]{10,}")),
 ]
 # A path into a user's folder, on Windows or elsewhere: it names the user.
+# A path into a user's folder, on Windows or elsewhere: it names the user. It is read in words, never in a path of
+# the repository, where a folder named `users` is no one's (public_fault()'s `names`).
 HOME = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]|/home/\w|/users/\w")
-# The characters a page does not show that are not of category Cf: the variation selectors, the grapheme joiner,
-# and the Hangul and Braille blanks. Each run is from its first to its last, both in.
-INVISIBLE = ((0x034F, 0x034F), (0x115F, 0x1160), (0x2800, 0x2800), (0x3164, 0x3164), (0xFE00, 0xFE0F),
-             (0xFFA0, 0xFFA0), (0xE0100, 0xE01EF))  # fmt: skip
+# Unicode's default-ignorable characters that are neither Cf nor Cn: the grapheme joiner, the Hangul fillers, the
+# Khmer inherent vowels, the Mongolian variation selectors, the variation selectors and their supplement; and the
+# Braille blank, which shows as nothing. Each run is from its first to its last, both in.
+INVISIBLE = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2800, 0x2800),
+             (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xE0100, 0xE01EF))  # fmt: skip
 MENTION = re.compile(r"(?<!\w)@[A-Za-z0-9]")
 # What may open a line before its text: indents, quote marks and list marks.
 OPENING = r"^(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*"
 # A link's definition: at a line's start, a label in brackets that may run over lines and may hold an escaped
 # bracket, then a colon. It is read before any code span, as a page reads it.
 DEFINITION = re.compile(OPENING + r"\[(?:\\.|[^\]\\])+\]:", re.MULTILINE | re.DOTALL)
-# An HTML comment that opens a line opens a block of its own, which ends any code span a line above began.
-COMMENT_LINE = re.compile(OPENING + r"<!--", re.MULTILINE)
-# A blank line, which ends a paragraph: no code span runs over one.
-BLANK = re.compile(r"\n[ \t]*\n")
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 # A file with a NUL in its first bytes is binary, as git itself decides it.
 BINARY_PROBE = 8000
@@ -79,24 +77,25 @@ def kind(line: str) -> str | None:
     return next((name for name, shape in SHAPES if shape.search(line)), None)
 
 
-def private(line: str) -> str | None:
+def private(line: str, names: bool = False) -> str | None:
     """Why a line may not be on a public page because of what it gives away, or None: a secret's shape or a path
-    into a user's folder."""
+    into a user's folder. When the line `names` a path of the repository, a folder named for users is no one's."""
     found = kind(line)
     if found:
         return f"looks like {found}"
-    return "holds a path into a user's folder" if HOME.search(line) else None
+    return "holds a path into a user's folder" if not names and HOME.search(line) else None
 
 
 def hidden(character: str) -> bool:
     """Whether a page shows nothing for the character."""
     point = ord(character)
-    return unicodedata.category(character) == "Cf" or any(low <= point <= high for low, high in INVISIBLE)
+    return unicodedata.category(character) in ("Cf", "Cn") or any(low <= point <= high for low, high in INVISIBLE)
 
 
-def public_fault(text: str) -> str | None:
-    """Why text, a line or many, may not be on a public page, or None: the module's docstring has each reason."""
-    said = next(filter(None, map(private, text.splitlines())), None)
+def public_fault(text: str, names: bool = False) -> str | None:
+    """Why text, a line or many, may not be on a public page, or None: the module's docstring has each reason.
+    `names` is private()'s: the text is a path of the repository."""
+    said = next((fault for line in text.splitlines() if (fault := private(line, names))), None)
     if said:
         return said
     unseen = next((character for character in text if hidden(character)), None)
@@ -104,39 +103,9 @@ def public_fault(text: str) -> str | None:
         return f"holds U+{ord(unseen):04X}, a character a page does not show"
     if DEFINITION.search(text):
         return "holds a link's definition, which a page does not show"
-    bare = "\n\n".join(map(uncoded, BLANK.split(text)))
-    if COMMENT_LINE.search(text) or "<!--" in bare:
+    if "<!--" in text:
         return "holds an HTML comment, which a page does not show"
-    return "names an account with @, which notifies it" if MENTION.search(bare) else None
-
-
-def uncoded(paragraph: str) -> str:
-    """The paragraph with each code span put as a space. A span opens at a run of backticks that no backslash
-    escapes, a backslash itself escaped by one before it, and closes at the next run of the same length, over
-    lines too; a run with no such close is text. Inside a span a backslash is only a backslash."""
-    kept: list[str] = []
-    at = 0
-    while at < len(paragraph):
-        if paragraph[at] == "\\":
-            kept.append(paragraph[at : at + 2])
-            at += 2
-            continue
-        if paragraph[at] != "`":
-            kept.append(paragraph[at])
-            at += 1
-            continue
-        end = at
-        while end < len(paragraph) and paragraph[end] == "`":
-            end += 1
-        run = paragraph[at:end]
-        close = next((found.start() for found in re.finditer(r"`+", paragraph[end:]) if found[0] == run), None)
-        if close is None:
-            kept.append(run)
-            at = end
-        else:
-            kept.append(" ")
-            at = end + close + len(run)
-    return "".join(kept)
+    return "names an account with @, which notifies it" if MENTION.search(text) else None
 
 
 def shown(text: str) -> str:

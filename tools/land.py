@@ -57,22 +57,22 @@ What is left alone, each with a line in the report that says why:
 
 The model's text is refused, and the plain title used, when the title is not one line `Issue #NN: ...` of at
 most 100 characters with this branch's number; when the description is empty or over 4,000 characters; when
-either names an issue to close, which would close it at the merge; when a line of either is unfit for a public
-page by tools/check/leaks.py's public_fault(): a secret's shape, a path into a user's folder, a character a page
-does not show, an HTML comment, a link's definition, or an `@name` outside a code span; when a line of either
-holds, word for word once runs of whitespace are one space, a line of a file in the pushed diff of COPY_MIN
-characters or more (added, removed or unchanged; a line of a hunk, whatever it reads like), or a line that opens
-a file's part or a hunk of a diff, as a copy of the whole prompt does; when the diff cannot be read to see; or
-when either
+either names an issue to close, which would close it at the merge; when either is unfit for a public page by
+tools/check/leaks.py's public_fault(): a secret's shape, a path into a user's folder, a character a page does
+not show, an HTML comment, a link's definition, or an `@name`, in a code span or not; when either
+holds a line of a file in the pushed diff (added, removed or unchanged; a line of a hunk, whatever it reads
+like) of COPY_WORDS words and COPY_MIN letters and digits or more, its letters and digits in order whatever is
+put between them, so a wrapped, quoted or marked-up copy is one; or a line that opens a file's part or a hunk of a
+diff, as a copy of the whole prompt does; when the diff cannot be read to see; or when either
 uses a phrase that the glossary lists as not used for a term (tools/check/glossary.py).
     Those are #133's. The writer is given the diff and the lead's lines as data, and either can carry an
 instruction another hand planted or a marker that is not for a public page. Its brief tells it to follow none
 and to write its own words; these checks hold what it posts, whatever it did, so a writer that copied its whole
 input into its answer posts none of it. And its copy of the tree carries nothing from `local/` (dispatch.run's
 `carry`), though the diff or the lines name a file there: an instruction to read one finds nothing to read.
-The plain title is held to the same checks: a last commit's subject that fails them, or that holds a line of the
-diff, or when the diff cannot be read, gives way to the branch's name as words, and a name that fails them, or
-holds a line of the diff, to `Issue #NN: see its commits`.
+The plain title is held to the same checks, the glossary's among them: a last commit's subject that fails them,
+or that holds a line of the diff, or when the diff cannot be read, gives way to the branch's name as words, and a
+name that fails them, or holds a line of the diff, to `Issue #NN: see its commits`.
 
 The `pr-writer`'s block ends on a `Fault:` line, as every brief's does (tools/check/briefs.py): what its
 environment did to it. That line is for the lead and no part of the description. Before any check above,
@@ -172,13 +172,18 @@ CLOSED = re.compile(r"^(?:`{3,}|~{3,})$")
 FAULT_MAX = 400
 # The words GitHub closes an issue on at a merge, before a number or a link.
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*(?:[\w.-]+/[\w.-]+)?(?:#\d|https?://)", re.I)
-# The fewest characters a line of the diff has, once runs of whitespace are one space, for the writer's text to
-# be refused when it holds that line whole: an instruction planted in the diff is a sentence at least this long.
-COPY_MIN = 20
+# The fewest words that hold a letter or a digit, and letters and digits, a line of a file in the diff has for the
+# writer's text to be refused when it holds that line: an instruction planted in the diff is a sentence at least
+# this long, and a path alone, as a list of paths has, is one word.
+COPY_WORDS, COPY_MIN = 2, 16
 # A line that opens a file's part of a diff, and one that opens a hunk of it: a line between the two is a header,
 # and a line after a hunk's opening is a line of the file, whatever it reads like.
 DIFF_FILE = re.compile(r"^diff --git ")
 DIFF_HUNK = re.compile(r"^@@ -\d")
+# Either, anywhere in the writer's text, however it is marked up: a copy of the whole prompt holds both.
+DIFF_OWN = re.compile(r"diff\s+--git\s|@@\s*-\d")
+# A Markdown link's or image's target, `](...)`, and a reference's, `][...]`.
+LINK_TARGET = re.compile(r"\]\([^)]*\)|\]\[[^\]]*\]")
 TITLE_MAX = 100
 DESCRIPTION_MAX = 4000
 WRITER_TIMEOUT = 180
@@ -430,7 +435,7 @@ def text_fault(title: str, description: str, number: int, diff: str | None) -> s
         return fault
     if diff is None:
         return "the pushed diff could not be read, so whether it copies the diff went unchecked"
-    copied = copy_of(diff, (title, *description.splitlines()))
+    copied = copy_of(diff, (title, description))
     if copied:
         return copied
     # The glossary's words are held here and not in line_fault: a review's text is its reviewer's own.
@@ -478,19 +483,32 @@ def file_lines(diff: str) -> list[str]:
     return lines
 
 
-def copy_of(diff: str, lines: Iterable[str]) -> str | None:
-    """Why the text copies the diff, or None: a line of it opens a file's part or a hunk of a diff, as any copy of
-    the whole prompt does, or holds a line of a file in the diff whole, of COPY_MIN characters or more once runs of
-    whitespace are one space. Which line is not said: it may be what no report should hold."""
-    held = {copied for copied in map(flat, file_lines(diff)) if len(copied) >= COPY_MIN}
-    for number, line in enumerate(lines):
-        said = flat(line)
-        where = "its title" if number == 0 else "a line of its description"
-        if DIFF_FILE.match(said) or DIFF_HUNK.match(said):
-            return f"{where} is a line of the diff's own"
-        if any(copied in said for copied in held):
-            return f"{where} holds a line of the diff word for word"
+def copy_of(diff: str, texts: Iterable[str]) -> str | None:
+    """Why the title or the description, in that order in `texts`, copies the diff, or None. Text that holds the
+    opening of a file's part or a hunk of a diff anywhere holds the diff's own, as any copy of the whole prompt
+    does. And a text copies a line of a file in the diff when it holds that line's letters and digits in order,
+    whatever stands between them but a link's target: a line of COPY_WORDS words or more and COPY_MIN letters and
+    digits, so a path or a short line that a description may name is no copy. Which line is not said: it may be
+    what no report should hold.
+
+    It is a backstop for a copy, not a reader of meaning: a copy disguised past it, as an instruction a writer
+    obeys in its own words, is held by the brief alone."""
+    lines = (line for line in file_lines(diff) if len([word for word in line.split() if letters(word)]) >= COPY_WORDS)
+    held = {key for key in map(letters, lines) if len(key) >= COPY_MIN}
+    for number, text in enumerate(texts):
+        where = "its title" if number == 0 else "its description"
+        if DIFF_OWN.search(text):
+            return f"{where} holds a line of the diff's own"
+        # A link's target is not shown on the page: what it shows is the words around it.
+        whole = letters(LINK_TARGET.sub("", text))
+        if any(key in whole for key in held):
+            return f"{where} holds a line of the diff, whatever is put between its words"
     return None
+
+
+def letters(text: str) -> str:
+    """The text's letters and digits alone, in lower case."""
+    return "".join(character for character in text.casefold() if character.isalnum())
 
 
 def pushed_diff(sha: str) -> str | None:
@@ -537,11 +555,22 @@ def plain_title(branch: str, number: int, sha: str) -> str:
     named = f"Issue #{number}: {branch.partition('-')[2].replace('-', ' ')}"
     # A title that copies a line of the diff is not used, nor a subject when the diff cannot be read to see.
     diff = pushed_diff(sha)
-    fits = [subject] if subject.startswith(f"Issue #{number}: ") and len(subject) <= TITLE_MAX and diff else []
+    readable = diff is not None
+    fits = [subject] if subject.startswith(f"Issue #{number}: ") and len(subject) <= TITLE_MAX and readable else []
     for title in (*fits, named[:TITLE_MAX]):
-        if not (line_fault([title]) or public_fault([title]) or (diff and copy_of(diff, [title]))):
+        if not (line_fault([title]) or public_fault([title]) or worded(title) or (readable and copy_of(diff, [title]))):
             return title
     return f"Issue #{number}: see its commits"
+
+
+def worded(title: str) -> str | None:
+    """Why a title uses a phrase the glossary lists as not used for a term, as text_fault() holds the writer's, or
+    None. A glossary that cannot be read refuses the title, as it refuses the writer's."""
+    try:
+        found = glossary.refused(title, "")
+    except (OSError, ValueError):
+        return "the glossary could not be read"
+    return f'it says "{found[0].phrase}"' if found else None
 
 
 # --- the review, as comments
