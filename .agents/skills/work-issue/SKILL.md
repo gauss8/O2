@@ -10,11 +10,11 @@ run `python tools/notify.py question NN "QUESTION"`.
 
 ## 0. In Claude Code, start fresh
 
-The session Tyler names an issue to, the main agent, builds none of it. It starts a native subagent:
-`general-purpose`, no fork, neither `model` nor `effort`, prompted with the issue, this skill and
-Tyler's message, quoted. It is the lead, for steps 1 to 8; an issue whose newest lead still answers
-goes back to it. It sends back each question for Tyler, then its report, ending with its faults.
-The main agent asks him unchanged, sends on his answer, and does step 9 from the issue's worktree. While Tyler is away, `tools/idleq.py`'s idle period runs instead.
+The session Tyler names an issue to, the main agent, builds none of it. It starts the `lead` agent,
+`.claude/agents/lead.md`: no fork, neither `model` nor `effort`, prompted with the issue and Tyler's
+message, quoted. The lead does steps 1 to 8; an issue whose newest lead still answers goes back to it.
+The main agent asks Tyler each of its questions unchanged, sends on his answer, and does step 9 from the
+issue's worktree. While Tyler is away, `tools/idleq.py`'s idle period runs instead.
 
 Between design and build, or build and review, a lead may hand over, filling `local/handover.md` from this
 skill's `handover.md` (the issue, settled design, Tyler's answers quoted, what is built and open), passing

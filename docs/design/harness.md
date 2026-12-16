@@ -424,6 +424,13 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 - **Briefs** are written once in `harness/agents/`. Each declares a class — read-only, builder or
   writer — a tier, and an allow list of tool calls. `generate.py` writes the Claude, Codex and Antigravity
   forms; a check fails if a generated file was edited or is stale.
+  - The one Claude Code agent definition not written from a brief is `lead`: `.claude/agents/lead.md`, written by
+    hand (issue #195, 2026-12-15). It names no tier and asks for `model: inherit`, so the lead runs on the session's
+    model and effort; no tier of `harness/models.toml` maps `inherit`. It is a non-tiered exception to that rule for
+    briefs. Issue #45's generator must keep this file and not overwrite or flag it, and must narrow `prose_files()` in
+    `tools/check/core.py` to the files it writes by hand: `.claude/agents/*.md` are prose files now, held by
+    `prose-budget`, `prose-copy` and `glossary-word` (Tyler, 2026-12-15, issue #195). Otherwise each generated brief
+    in `.claude/agents/` would need a budget row, and would hit `prose-copy` on its shared `Fault:` line.
 - **Tiers, not model names.** A brief says `small`, `medium` or `large`; `harness/models.toml` maps each to a
   model per vendor, with no `inherit`, so a session on a higher model cannot pass it down. A tier gets its
   row when a brief that is run needs it: `small` has Claude's alone, and `medium` and `large` have all
@@ -577,7 +584,10 @@ Built: the gates by issue #31, and what a session does between them by issue #32
   its bounds. Its end keeps what came back the same way: line counts, counts of files and matches, lengths in
   characters and a truncated flag, under the CLI's own field names. These are sizes of what reached the hook:
   not tokens, and not what the model took in.
-- **A skill load**: by the CLI's own skill call, typed as a command, or by a read of its `SKILL.md`.
+- **A skill load**: by the CLI's own skill call, typed as a command, or by a read of its `SKILL.md`. A skill that
+  Claude Code loads through a native subagent's `skills:` field leaves no skill record, since a skill is recorded only for a
+  `Skill` call or a read of a `SKILL.md`. So a `lead` started as `lead` shows in the session log by its `agent_type`,
+  and the count of `work-issue` loads no longer counts it (issue #195, 2026-12-15).
 - **A native subagent's start and end**, with its type. So every worker run is recorded, whichever way it
   was started (Tyler, 2026-12-09): `dispatch.py` records the runs it starts, and the hook adapter records a
   native subagent.
@@ -677,7 +687,8 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   on origin/main whose subject starts `Issue #NN:`. Within the window, each record that no rule ties to one issue is
   counted and not added, as "Which issue a record belongs to" sets out.
 - Stage: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
-  subagent's role is read from its records in this order: a write outside docs/ that did not fail makes it a `lead`;
+  subagent whose records give `agent_type` `lead` is a `lead`, whatever it wrote or read (issue #195, 2026-12-15).
+  Any other native subagent's role is read from its records in this order: a write outside docs/ that did not fail makes it a `lead`;
   else the first brief it read, a file directly under `harness/agents/` of a worktree of this repository, as the hook
   found it (the record's `target_worktree`), that its reads reach in the order their calls ended, by the hook's own
   time, whole or fractional, names its role by that file's name (a read that failed, a read's start record,
@@ -897,8 +908,8 @@ in-person checks sit once they resume is not decided.
 **How a named issue starts** (Tyler, 2026-12-13)
 
 - In Claude Code, the session Tyler names an issue to is the main agent, and builds none of the issue. It starts
-  a native subagent for the issue with the Agent tool: type `general-purpose`, never a fork, with neither `model`
-  nor `effort` given, and a prompt that gives the issue, the `work-issue` skill and Tyler's message, quoted. That
+  a native subagent for the issue with the Agent tool: type `lead`, never a fork, with neither `model`
+  nor `effort` given, and a prompt that gives the issue and Tyler's message, quoted (issue #195, 2026-12-15). That
   native subagent is the lead, for steps 1 to 8 of the skill. When Tyler names an issue whose lead the main agent
   can still reach, the message goes on to that same native subagent, and no second one is started, except by a
   hand-over (below).
@@ -907,6 +918,16 @@ in-person checks sit once they resume is not decided.
   answer to the same native subagent, which goes on with its context intact. After step 8 the lead sends its report
   back, ending it with each fault it met (Tyler, 2026-12-13), and commits nothing. Step 9 is the main agent's, done from the issue's worktree, `local/wt/NN`: it tells
   Tyler what the build report holds, and on his word it commits and pushes there.
+- The `lead` is defined by `.claude/agents/lead.md`, written by hand: `model: inherit`; the `work-issue` skill
+  preloaded through its `skills:` field, so its steps are in the agent's start and not in the prompt; and no
+  `effort`, `tools`, `isolation` or `permissionMode`, so it has every tool. Its body holds only the hand-back to the
+  main agent: questions are returned unless its prompt says otherwise, the step-8 return is made, and the return ends
+  with its faults. Claude Code's documentation on sub-agents (code.claude.com/docs/en/sub-agents, read 2026-12-15)
+  says that the frontmatter `name` is what hooks receive as `agent_type`; that `skills` injects each listed skill's
+  whole content at the agent's start; that `model: inherit` takes the main conversation's model and, unlike a `model`
+  left out, is not overridden by `CLAUDE_CODE_SUBAGENT_MODEL`; that with `tools` left out a native subagent has every tool,
+  the Agent tool among them above the nesting limit; and that a change under `.claude/agents/` is picked up within
+  seconds, with no restart.
 - The native subagent runs on the session's model and effort, with neither given. Claude Code's documentation on
   sub-agents (code.claude.com/docs/en/sub-agents, read 2026-12-13) says that a native subagent which is not a fork,
   and runs on the main conversation's model with no effort given, runs at the effort level picked in the session,
@@ -1134,7 +1155,7 @@ no rows: the lead picks the issues.
   2026-12-14); and no gate file the period was not given. A gate file is a file
   under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
 - **Build.** `--next NN WHY` takes the issue only with the lead's reason in words, and prints the lead's prompt. The main
-  agent starts the lead as a fresh native subagent (`general-purpose`, never a fork, with neither `model` nor `effort`)
+  agent starts the lead as a fresh native subagent (type `lead`, never a fork, with neither `model` nor `effort`)
   and runs `--watch` in the background. One issue at a time. A lead's hand-over ("How a named issue starts") is no second `--next`. A point that is the dev's stops the build there: the lead
   posts the question on the issue as choices, labels the issue `needs-dev`, raises the `question` pop-up and returns.
 - **End.** `--watch` ends within a few seconds of a stop, or when the time or the run limit is spent, and says to stop the
@@ -1858,6 +1879,9 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
+- The `lead` agent's live launch (issue #195, its fourth box). Nothing has shown yet that Claude Code accepts
+  `.claude/agents/lead.md`. Once the change lands, the main agent starts one `lead` and checks the session log for its
+  `agent_type`, its model and its loaded skill.
 - The lead's hand-over (issue #168, under "How a named issue starts"). Box 3's trial ran on 2026-12-15, on issue
   #108, with one hand-over at the boundary between design and build, in a session Tyler attended; its figures are
   posted on #168. The fresh lead went on from the file alone, and each of Tyler's eight answers to the first lead
