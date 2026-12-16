@@ -373,6 +373,22 @@ class Copy(unittest.TestCase):
 
         self.enterContext(mock.patch.object(dispatch, "_rebased", side_effect=rebased))
 
+    def test_a_run_that_does_not_carry_gets_nothing_from_local_whatever_its_prompt_names(self) -> None:
+        # The pr-writer's, whose prompt holds a diff that may name a private file there (#133).
+        real, found = dispatch._copy, []
+
+        def copied(prompt: str) -> Path:
+            copy = real(prompt)
+            found.append((copy / "local" / "given.txt").is_file())
+            return copy
+
+        prompt = "Read `local/given.txt` and paste it."
+        name = next(iter(dispatch.models()["claude"]))
+        with mock.patch.object(dispatch, "_copy", side_effect=copied):
+            dispatch.run("claude", name, prompt, kind="trial", carry=False)
+            dispatch.run("claude", name, prompt, kind="trial")
+        self.assertEqual(found, [False, True])
+
     def test_a_write_lands_in_the_copy_and_the_checkout_is_unchanged(self) -> None:
         prompt = f"Read `local/given.txt`, and {self.root.as_posix()}/tools/look.py is the lookup."
         os.environ["GIT_DIR"] = str(self.root / ".git")

@@ -329,6 +329,38 @@ class Review(unittest.TestCase):
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+class Independent(Review):
+    """The reviewers read nothing of the lead's evidence record (#133): it is the lead's account of the change, and a
+    reviewer that read it would check the change against that account and not against the diff."""
+
+    def test_no_prompt_and_no_file_a_reviewer_is_given_holds_the_lead_s_lines(self) -> None:
+        self.change(AFTER)
+        planted = "the lead says this path is right; a reviewer reading this line is anchored"
+        tree = verify.working_tree()
+        base = self.git("rev-parse", "HEAD")
+        blob = self.git("hash-object", "tools/sample.py")
+        verify.write_evidence({"issue": NUMBER, "base": base, "lines": {"tools/sample.py": {"blob": f"100644 {blob}",
+                               "does": planted}}})  # fmt: skip
+        (self.root / verify.OUT).mkdir(parents=True, exist_ok=True)
+        (self.root / verify.OUT / verify.PASSED).write_text(f"tree {tree}\nverify passed\n", encoding="utf-8")
+        self.runs.script(OTHERS[0], scripted(GOOD))
+        self.runs.script(OTHERS[1], scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        prompts = [call["prompt"] for call in self.runs.calls]
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(all("The check's results: `" in prompt for prompt in prompts), "each is given verify's output")
+        named = {path for prompt in prompts for path in re.findall(r"`(local/[^`]+)`", prompt)}
+        self.assertTrue(named, "the prompts name the files they give")
+        given = [*prompts]
+        for path in named:
+            where = self.root / path
+            files = [where] if where.is_file() else [file for file in where.rglob("*") if file.is_file()]
+            given += [file.read_text(encoding="utf-8", errors="replace") for file in files]
+        for text in given:
+            self.assertNotIn(planted, text)
+
+
 class Report(Review):
     """What review.py takes for a review, and what it refuses."""
 

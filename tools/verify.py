@@ -86,7 +86,15 @@ record is another issue's, or was given from another base, its lines are all dro
     The block it prints names the issue, the branch, the base and the tree; then a line for each path, `- ` and
 the lead's line where it can be used, and `!!` where it cannot: no line given, changed since its line was given,
 or the change does not hold it. A FILE line in the `!!` shape is refused, so a status cannot come back as the lead's
-words. Then whether verify passed on this tree, and tools/review.py's line for the stamp. It exits 0 only when
+words.
+    The lines reach two public pages, the build report and the pull request, and the doc-keeper writes tracked
+docs from them, so they are held to what a public page's text is (#133, tools/check/leaks.py's public_fault()):
+no secret's shape, no path into a user's folder, no character a page does not show, no HTML comment, no link's
+definition and no `@name` outside a code span. A FILE line that holds one is refused with the rest, by its number
+and the kind of thing it holds, never its text. A line already in the record that holds one, as a record edited
+by hand can, is `!!`, and so is a path whose name holds one: a path is printed in a code span whose backticks
+outnumber any run in the name (spanned()), so only a character a page does not show, or a secret's shape, can
+make it unfit. Then whether verify passed on this tree, and tools/review.py's line for the stamp. It exits 0 only when
 every path has a line that can be used and verify passed on this tree. The lead gives lines for the paths the
 doc-keeper adds once it has written, and runs verify again, so the block in the build report is the change as
 it then stands.
@@ -119,6 +127,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gatelog  # noqa: E402
 import pins  # noqa: E402
+
+CHECKS = Path(__file__).resolve().parent / "check"
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
@@ -439,13 +449,34 @@ def changed_blobs(base: str, tree: str) -> dict[str, str]:
 
 
 def unusable(lines: dict, blobs: dict[str, str]) -> dict[str, str]:
-    """Each path whose line cannot be used, and why: it has none, it changed since its line was given, or the
-    change does not hold it."""
-    why = {path: "no line given for it" for path in blobs if path not in lines}
+    """Each path whose line cannot be used, and why: it has none, it changed since its line was given, the change
+    does not hold it, or its line or its name holds what no public page may."""
+    unfit = _leaks().public_fault
+    why = {path: f"its line {fault}" for path in lines if (fault := unfit(lines[path]["does"]))}
+    why |= {path: f"its name {fault}" for path in {*lines, *blobs} if (fault := unfit(spanned(path)))}
+    why |= {path: "no line given for it" for path in blobs if path not in lines}
     why |= {path: "the change does not hold it" for path in lines if path not in blobs}
     moved = (path for path in lines.keys() & blobs.keys() if lines[path]["blob"] != blobs[path])
     why |= {path: "changed since its line was given" for path in moved}
     return dict(sorted(why.items()))
+
+
+def spanned(path: str) -> str:
+    """The path in a code span that no backtick in it can close: its backticks are one more than the longest run
+    in the path, with a space inside each end when there is more than one."""
+    fence = "`" * (1 + max(map(len, re.findall(r"`+", path)), default=0))
+    pad = " " if len(fence) > 1 else ""
+    return f"{fence}{pad}{path}{pad}{fence}"
+
+
+def _leaks():  # noqa: ANN202 - a module
+    """tools/check/leaks.py, which holds what a public page's text is held to. Its folder is put on the path here
+    and not at the top, so nothing verify runs before it finds the check's modules first."""
+    if str(CHECKS) not in sys.path:
+        sys.path.append(str(CHECKS))
+    import leaks
+
+    return leaks
 
 
 def evidence_for(number: int, commit: str) -> tuple[list[tuple[str, str]], str]:
@@ -492,6 +523,8 @@ def given_lines(text: str, blobs: dict[str, str]) -> tuple[dict[str, str], list[
             faults.append(f"line {number} gives `{path}` a second time")
         elif path not in blobs:
             faults.append(f"line {number} names `{path}`, which the change does not hold")
+        elif unfit := _leaks().public_fault(found[3].strip()):
+            faults.append(f"line {number} {unfit}: its words reach the build report and the pull request")
         else:
             lines[path] = found[3].strip()
     return lines, faults
@@ -550,7 +583,8 @@ def evidence(file: str | None) -> int:
     faults = unusable(lines, blobs)
     print(f"evidence: #{number}, branch {branch}, from origin/main at {base[:12]}, tree {tree[:12]}")
     for path in sorted({*blobs, *lines}):
-        print(f"{UNUSABLE} `{path}`: {faults[path]}" if path in faults else f"- `{path}`: {lines[path]['does']}")
+        shown = spanned(path)
+        print(f"{UNUSABLE} {shown}: {faults[path]}" if path in faults else f"- {shown}: {lines[path]['does']}")
     passed = _again(tree)
     print(f"verify: passed on this tree at {passed}" if passed else "verify: has not passed on this tree")
     said = review.summary(tree)

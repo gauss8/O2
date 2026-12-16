@@ -1753,8 +1753,11 @@ the gate was not tried.
 - The pull request's title and description are the `pr-writer`'s text, not a source. They are written from the
   facts above and checked by `tools/land.py`, whose plain title stands in when the text is refused or the model
   cannot run.
-- What is kept out of a fact before it is reused, such as text another account wrote or a private path, is issue
-  #133. How much the reuse saves is measured under issue #135.
+- What is kept out of a fact before it is reused, such as text another account wrote or a private path, is held
+  by `tools/check/leaks.py`'s `public_fault()`: `tools/verify.py --evidence` refuses a line given that it refuses
+  and marks a stored one `!!`; `tools/land.py` refuses the `pr-writer`'s text that it refuses or that copies a line
+  of the diff, and runs the writer with nothing carried from `local/` (issue #133). How much the reuse saves is
+  measured under issue #135.
 
 **Pop-ups for Tyler** (Tyler, 2026-12-13)
 
@@ -1893,7 +1896,12 @@ From the stack study, and accepted by Tyler:
   and the check in a live hand-over, and no lead has yet filled the template.
 - The evidence record (issue #130). No live run of the `pr-writer` with the lead's lines has been made. The push
   leg was tried with the model stood in for, in `tools/tests/test_land.py` and in a scratch clone. Whether the
-  reuse saves anything is measured under issue #135; what is kept out of a reused line is issue #133.
+  reuse saves anything is measured under issue #135. Issue #133 built what is kept out of a reused line, and was
+  tried only with every model run stood in for, in `tools/tests/test_land.py`, `tools/tests/test_review.py` and
+  `tools/tests/test_dispatch.py`, and in one trip of `--evidence` in a scratch clone. Not tried: a live `pr-writer`
+  run given planted text; a writer that obeys a planted instruction in its own words, with no marker, hidden text,
+  `@name` or copied line, which no check holds, the brief alone being the only guard; and a page's own rendering of
+  the forms the checks refuse, which were taken from how a Markdown page reads them and not tried on GitHub.
 - The files that `calls_for()` leaves out under "After fixes" (issue #190): built, and tested with stand-in reviewers
   in `tools/tests/test_review.py`; not tried in a live review.
 - A review in which a reviewer's fixes called for no second reading: built, and not tried in a live review. In the one

@@ -54,9 +54,22 @@ What is left alone, each with a line in the report that says why:
 
 The model's text is refused, and the plain title used, when the title is not one line `Issue #NN: ...` of at
 most 100 characters with this branch's number; when the description is empty or over 4,000 characters; when
-either names an issue to close, which would close it at the merge; when a line looks like a secret
-(tools/check/leaks.py); when it holds a path into a user's folder; or when either uses a phrase that the
-glossary lists as not used for a term (tools/check/glossary.py).
+either names an issue to close, which would close it at the merge; when a line of either is unfit for a public
+page by tools/check/leaks.py's public_fault(): a secret's shape, a path into a user's folder, a character a page
+does not show, an HTML comment, a link's definition, or an `@name` outside a code span; when a line of either
+holds, word for word once runs of whitespace are one space, a line of a file in the pushed diff of COPY_MIN
+characters or more (added, removed or unchanged; a line of a hunk, whatever it reads like), or a line that opens
+a file's part or a hunk of a diff, as a copy of the whole prompt does; when the diff cannot be read to see; or
+when either
+uses a phrase that the glossary lists as not used for a term (tools/check/glossary.py).
+    Those are #133's. The writer is given the diff and the lead's lines as data, and either can carry an
+instruction another hand planted or a marker that is not for a public page. Its brief tells it to follow none
+and to write its own words; these checks hold what it posts, whatever it did, so a writer that copied its whole
+input into its answer posts none of it. And its copy of the tree carries nothing from `local/` (dispatch.run's
+`carry`), though the diff or the lines name a file there: an instruction to read one finds nothing to read.
+The plain title is held to the same checks: a last commit's subject that fails them, or that holds a line of the
+diff, or when the diff cannot be read, gives way to the branch's name as words, and a name that fails them, or
+holds a line of the diff, to `Issue #NN: see its commits`.
 
 The `pr-writer`'s block ends on a `Fault:` line, as every brief's does (tools/check/briefs.py): what its
 environment did to it. That line is for the lead and no part of the description. Before any check above,
@@ -80,8 +93,10 @@ or an approval. A reviewer's and the lead's words sit in a fenced block, so a `@
 and a `#NN` links nothing.
     A report is refused, and a comment posted in its place that gives the reviewer, the counts and that the
         text was withheld, when any of its text names an issue to close, looks like a secret or holds a
-        path into a user's folder: three of the checks above, and not the glossary's. A report too long for
-        one comment is cut, with a line that says how much is left out.
+        path into a user's folder: three of the checks above, and not the glossary's. In the fence a `<!--`
+        and an `@name` show as they are, so they withhold nothing; a character a page does not show is
+        written as `<U+XXXX>` (leaks.shown()), so the review is posted whole and nothing in it is hidden.
+        A report too long for one comment is cut, with a line that says how much is left out.
     Nothing is posted for a push that changes only docs/, which no review reads, measured from origin's
         main as a fetch finds it; for a tree this checkout holds no stamp for; when the review behind the
         stamp is no longer here; or on an open pull request for which GitHub holds another commit.
@@ -153,7 +168,13 @@ CLOSED = re.compile(r"^(?:`{3,}|~{3,})$")
 FAULT_MAX = 400
 # The words GitHub closes an issue on at a merge, before a number or a link.
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*(?:[\w.-]+/[\w.-]+)?(?:#\d|https?://)", re.I)
-HOME = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]|/home/\w|/users/\w")
+# The fewest characters a line of the diff has, once runs of whitespace are one space, for the writer's text to
+# be refused when it holds that line whole: an instruction planted in the diff is a sentence at least this long.
+COPY_MIN = 20
+# A line that opens a file's part of a diff, and one that opens a hunk of it: a line between the two is a header,
+# and a line after a hunk's opening is a line of the file, whatever it reads like.
+DIFF_FILE = re.compile(r"^diff --git ")
+DIFF_HUNK = re.compile(r"^@@ -\d")
 TITLE_MAX = 100
 DESCRIPTION_MAX = 4000
 WRITER_TIMEOUT = 180
@@ -302,7 +323,7 @@ def evidence_of(number: int, sha: str) -> tuple[str, str]:
         lines, why = [], f"it could not be read ({type(error).__name__}: {error})"
     if why:
         return "", f"the evidence record was not used: {printable(why)}"
-    given = "\n".join(f"- `{printable(path)}`: {printable(does)}" for path, does in lines)
+    given = "\n".join(f"- {printable(verify.spanned(path))}: {printable(does)}" for path, does in lines)
     block = f"What each path does, in the lead's words, from the evidence record that matches this push:\n{given}\n\n"
     if len(block) > dispatch.MAX_PROMPT // EVIDENCE_SHARE:
         # Lines that long would crowd out the diff.
@@ -389,8 +410,9 @@ def split(below: list[str]) -> tuple[list[str], str]:
     return below[:first], given or review.NOT_GIVEN
 
 
-def text_fault(title: str, description: str, number: int) -> str | None:
-    """Why the model's text is not posted, or None if it is fit to post."""
+def text_fault(title: str, description: str, number: int, diff: str | None) -> str | None:
+    """Why the model's text is not posted, or None if it is fit to post. `diff` is the pushed diff, or None when it
+    could not be read."""
     if not re.fullmatch(rf"Issue #{number}: \S.*", title):
         return f"its title is not one line `Issue #{number}: what changed`"
     if len(title) > TITLE_MAX:
@@ -399,9 +421,14 @@ def text_fault(title: str, description: str, number: int) -> str | None:
         return "it gave no description"
     if len(description) > DESCRIPTION_MAX:
         return f"its description is {len(description):,} characters; the most is {DESCRIPTION_MAX:,}"
-    fault = line_fault((title, *description.splitlines()))
+    fault = line_fault((title, *description.splitlines())) or public_fault((title, description))
     if fault:
         return fault
+    if diff is None:
+        return "the pushed diff could not be read, so whether it copies the diff went unchecked"
+    copied = copy_of(diff, (title, *description.splitlines()))
+    if copied:
+        return copied
     # The glossary's words are held here and not in line_fault: a review's text is its reviewer's own.
     try:
         found = glossary.refused(title, description)
@@ -415,12 +442,57 @@ def line_fault(lines: Iterable[str]) -> str | None:
     for line in lines:
         if CLOSING.search(line):
             return "it names an issue to close"
-        kind = leaks.kind(line)
-        if kind:
-            return f"a line looks like {kind}"
-        if HOME.search(line):
-            return "it holds a path into a user's folder"
+        said = leaks.private(line)
+        if said:
+            return f"a line {said}"
     return None
+
+
+def public_fault(texts: Iterable[str]) -> str | None:
+    """Why a pull request's title or description is not fit for a public page beyond line_fault(), or None. Each
+    text is read whole, so a code span or a link's label that runs over a line is read as the page reads it."""
+    for text in texts:
+        fault = leaks.public_fault(text)
+        if fault:
+            return f"its text {fault}"
+    return None
+
+
+def file_lines(diff: str) -> list[str]:
+    """The lines of the files in a diff, each without its mark: what follows a hunk's opening, up to the next
+    file's part. A line of a file that reads like a header is still the file's."""
+    lines: list[str] = []
+    within = False
+    # git ends a line at a newline alone: a form feed or another separator inside a line is the line's own.
+    for line in diff.split("\n"):
+        if DIFF_FILE.match(line):
+            within = False
+        elif DIFF_HUNK.match(line):
+            within = True
+        elif within and line[:1] in ("+", "-", " "):
+            lines.append(line[1:])
+    return lines
+
+
+def copy_of(diff: str, lines: Iterable[str]) -> str | None:
+    """Why the text copies the diff, or None: a line of it opens a file's part or a hunk of a diff, as any copy of
+    the whole prompt does, or holds a line of a file in the diff whole, of COPY_MIN characters or more once runs of
+    whitespace are one space. Which line is not said: it may be what no report should hold."""
+    held = {copied for copied in map(flat, file_lines(diff)) if len(copied) >= COPY_MIN}
+    for number, line in enumerate(lines):
+        said = flat(line)
+        where = "its title" if number == 0 else "a line of its description"
+        if DIFF_FILE.match(said) or DIFF_HUNK.match(said):
+            return f"{where} is a line of the diff's own"
+        if any(copied in said for copied in held):
+            return f"{where} holds a line of the diff word for word"
+    return None
+
+
+def pushed_diff(sha: str) -> str | None:
+    """The diff from where `sha` left main to `sha`, or None when git cannot give it."""
+    base = ask("merge-base", MAIN, sha)
+    return None if base is None else ask("diff", "--no-ext-diff", "--no-color", base, sha)
 
 
 def written(branch: str, number: int, sha: str, report: Report) -> tuple[tuple[str, str] | str, str]:
@@ -442,6 +514,7 @@ def written(branch: str, number: int, sha: str, report: Report) -> tuple[tuple[s
             effort="low",
             tags={"branch": branch},
             timeout=WRITER_TIMEOUT,
+            carry=False,
         )
     except Exception as error:  # noqa: BLE001 - whatever stops the model, the plain title is the answer
         return f"the pr-writer could not be run ({type(error).__name__}: {error})", review.NOT_GIVEN
@@ -449,16 +522,22 @@ def written(branch: str, number: int, sha: str, report: Report) -> tuple[tuple[s
         said = done.error.splitlines()[0][:200] if done.error else "no answer"
         return f"the pr-writer's run was {done.status}: {said}", review.NOT_GIVEN
     title, description, met = parsed(done.output)
-    fault = text_fault(title, description, number)
+    fault = text_fault(title, description, number, pushed_diff(sha))
     return (f"the pr-writer's text was refused: {fault}" if fault else (title, description)), met
 
 
 def plain_title(branch: str, number: int, sha: str) -> str:
-    """The last commit's subject if it names this issue, else the branch's own name as words."""
+    """The last commit's subject if it names this issue, else the branch's own name as words; each only when it is
+    fit for a public page, and `Issue #NN: see its commits` when neither is."""
     subject = ask("log", "-1", "--format=%s", sha) or ""
-    if subject.startswith(f"Issue #{number}: ") and len(subject) <= TITLE_MAX:
-        return subject
-    return f"Issue #{number}: {branch.partition('-')[2].replace('-', ' ')}"
+    named = f"Issue #{number}: {branch.partition('-')[2].replace('-', ' ')}"
+    # A title that copies a line of the diff is not used, nor a subject when the diff cannot be read to see.
+    diff = pushed_diff(sha)
+    fits = [subject] if subject.startswith(f"Issue #{number}: ") and len(subject) <= TITLE_MAX and diff else []
+    for title in (*fits, named[:TITLE_MAX]):
+        if not (line_fault([title]) or public_fault([title]) or (diff and copy_of(diff, [title]))):
+            return title
+    return f"Issue #{number}: see its commits"
 
 
 # --- the review, as comments
@@ -539,7 +618,8 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
             lines.append(filled("     Dismissed: ", found["reason"], "     "))
     if not findings:
         lines += ["", "Findings: none"]
-    text = "\n".join(lines)
+    # A fence shows what it holds, but not a character no page shows: that is written out, so none is hidden.
+    text = leaks.shown("\n".join(lines))
     # The fence is longer than any run of backticks inside it, so no text of a model's can close it.
     fence = "`" * max(3, 1 + max(map(len, BACKTICKS.findall(text)), default=0))
     # 200 is for the fence's tag, the lines between the parts and the line that says a report is cut.
