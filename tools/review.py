@@ -46,8 +46,13 @@ The next step is the first of these that applies:
        the place a finding named is checked by that finding, the lead's reproduction of it and verify, and a
        second reading costs minutes; a fix that grows or reaches elsewhere is code no reviewer has read, and
        that is where second readings found things: 325 of the 758 findings in the review log by 2026-12-14
-       were raised in one. Left out of the count and of the files held to a named line, unless a finding
-       marked fixed names the file (Tyler, 2026-12-15, #190): any change under tools/tests/, which verify
+       were raised in one. FIX_LINES is 49 and FIX_REACH 30, the lead's pick by Tyler's rule (2026-12-15,
+       #191): of the options measured on the reviews since #163, the one that skips the most second readings
+       and leaves unread no fixed finding of one that read 50 lines of fixes or more. Replayed, those reviews
+       held 18 calls outside ONCE and prose: 49 and 30 skip 5 of them, 20 and 5 skipped 3, and a wider reach
+       up to 100 or a line limit up to 67 skips no more. Left out of the count and of the files held to a named
+       line, unless a finding marked fixed names the file (Tyler, 2026-12-15, #190): any change under
+       tools/tests/, which verify
        runs, and a `.claude/skills/` copy left the same as its `.agents/skills/` source that the same fixes
        change, which the `skill-copy` check holds. Tests added beside a fix helped call for 11 of the 16
        second readings to 2026-12-15, and 2 of those readings' 79 findings were in tests. calls_for() holds
@@ -316,8 +321,8 @@ TIMEOUT = 1800
 READINGS = 2
 # How many lines the fixes since a reviewer read may change, added and removed, and how far each line they change
 # may lie from a line a fixed finding named, before the reviewer reads them: step 4 of the docstring has why.
-FIX_LINES = 20
-FIX_REACH = 5
+FIX_LINES = 49
+FIX_REACH = 30
 # The tools' tests: calls_for() leaves a change to them out unless a fixed finding names the file.
 TESTS = "tools/tests/"
 # What git reads from the environment that would change which lines calls_for() is shown: the lines of context,
