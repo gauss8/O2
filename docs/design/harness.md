@@ -1527,18 +1527,20 @@ the gate was not tried.
   they call for (Tyler, 2026-12-15, issue #192). Its fixes are named on the stamp as not read back, and no
   reviewer reads in its place; Gemini's `house-reviewer` reads again as "The house review" above says. The
   call is `calls_for()` in `tools/review.py`, which holds this rule and is stated in step 4 of its
-  docstring. The fixes call for a second reading when any of these holds: (1) they change more than 20 lines,
-  added and removed counted; (2) they change a line more than 5 lines from every line named by a finding marked
-  fixed, whichever reviewer raised it, where a finding that names a range, `path:10-20`, names each line of it;
-  a file no such finding names counts as far, and so does a binary file and a file whose mode changed; (3) one
-  of the reviewer's own findings marked fixed has no changed line within 5 lines of it, which is a fix made
-  elsewhere or not at all. Two kinds of file are left out of the line count in (1) and of the far test in (2),
-  so they never call for a reading by size or reach (Tyler, 2026-12-15, issue #190): any change under
+  docstring. The fixes call for a second reading when any of these holds: (1) they change 50 lines or more,
+  added and removed counted (`FIX_LINES` is 49); (2) they change a line more than 30 lines (`FIX_REACH`) from
+  every line named by a finding marked fixed, whichever reviewer raised it, where a finding that names a range,
+  `path:10-20`, names each line of it; a file no such finding names counts as far, and so does a binary file
+  and a file whose mode changed; (3) one of the reviewer's own findings marked fixed has no changed line within
+  30 lines of it, which is a fix made elsewhere or not at all. The 49 and 30 are the lead's pick by Tyler's rule
+  (2026-12-15, issue #191): the measured option that skips the most second readings and leaves unread no fixed
+  finding of a second reading of 50 lines of fixes or more. Two kinds of file are left out of the line count in
+  (1) and of the far test in (2), so they never call for a reading by size or reach (Tyler, 2026-12-15, issue #190): any change under
   `tools/tests/`, deleted lines and deleted files included; and a copy under `.claude/skills/` whose source
   under `.agents/skills/` the same fixes also change, when the copy's new blob equals its source's. A file that
   any finding marked fixed names, on any tree, is never left out, including a finding raised in another
   reviewer's second reading. A left-out file is still held to the mode and binary checks, and (3) is unchanged:
-  a finding that names a test file still needs a changed line within 5 lines of it. When any file is left out,
+  a finding that names a test file still needs a changed line within 30 lines of it. When any file is left out,
   the not-due reason ends "; N lines of tests and skill copies left out". When none of (1) to (3) holds, it does
   not read again: its report says so and why, and the stamp names its fixes under "fixed, and not read back by
   the reviewer that raised it". There is never a third reading

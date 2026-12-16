@@ -987,9 +987,15 @@ LONG = [
     '    """The area of a rectangle."""',
     "    return abs(w * h)",
     "",
-    *(f"# note {number}" for number in range(5, 16)),
+    *(f"# note {number}" for number in range(5, 46)),
 ]
 NAMED = "tools/sample.py:3"
+
+
+def added(many: int) -> dict[str, str]:
+    """LONG with `many` lines added right after its line 3, the line NAMED names."""
+    lines = [*LONG[:3], *(f"# added {number}" for number in range(many)), *LONG[3:]]
+    return {"tools/sample.py": "\n".join(lines) + "\n"}
 
 
 def edited(*lines: int, more: dict[str, str] | None = None) -> dict[str, str]:
@@ -1078,11 +1084,22 @@ class OneReading(Review):
     def test_a_fix_of_more_lines_than_the_limit_is_read_a_second_time_however_near(self) -> None:
         # Lines added right after the line named, one more than the limit allows.
         many = review.FIX_LINES + 1
-        lines = [*LONG[:3], *(f"# added {number}" for number in range(many)), *LONG[3:]]
-        self.twice({"tools/sample.py": "\n".join(lines) + "\n"}, f"they change {many} lines, more than")
+        self.twice(added(many), f"they change {many} lines, more than")
+
+    def test_a_fix_of_as_many_lines_as_the_limit_at_the_line_named_is_read_by_nobody(self) -> None:
+        self.once(added(review.FIX_LINES), NAMED)
+
+    def test_fifty_lines_of_fixes_at_the_line_named_are_read_a_second_time(self) -> None:
+        # The dev's rule for #191 (2026-12-15): no fix of 50 lines or more goes unread, however near.
+        self.twice(added(50), "they change 50 lines, more than")
+
+    def test_forty_nine_lines_of_fixes_at_the_line_named_are_read_by_nobody(self) -> None:
+        self.once(added(49), NAMED)
 
     def test_a_fix_inside_the_lines_a_finding_names_is_read_by_nobody(self) -> None:
-        self.once(edited(12), "tools/sample.py:2-12")
+        # The fix is past the reach of the range's first line, so only its last line holds it.
+        last = 2 + review.FIX_REACH + 1
+        self.once(edited(last), f"tools/sample.py:2-{last}")
 
     def test_a_repository_that_colours_its_diffs_gives_the_same_answer(self) -> None:
         self.git("config", "color.diff", "always")
@@ -1092,14 +1109,20 @@ class OneReading(Review):
         self.once(edited(3), "./tools/sample.py:3")
 
     def test_fixes_at_each_reviewers_own_findings_are_read_by_neither(self) -> None:
-        out = self.fixed(edited(3, 14), {OTHERS[0]: (NAMED,), OTHERS[1]: ("tools/sample.py:14",)})
+        # The two lines are further apart than the reach: each fix is near one reviewer's finding alone.
+        far = 3 + review.FIX_REACH + 1
+        out = self.fixed(edited(3, far), {OTHERS[0]: (NAMED,), OTHERS[1]: (f"tools/sample.py:{far}",)})
         for vendor in OTHERS:
             self.assertIn(f"{vendor} does not read again", out)
         self.assertEqual(sorted(found["vendor"] for found in self.stamp()["unread_back"]), sorted(OTHERS))
 
     def test_a_finding_marked_fixed_with_no_change_near_it_is_read_a_second_time(self) -> None:
-        why = "finding 2 names tools/sample.py:14, and they change no line within"
-        self.twice(edited(3), why, NAMED, "tools/sample.py:14")
+        far = 3 + review.FIX_REACH + 1
+        why = f"finding 2 names tools/sample.py:{far}, and they change no line within {review.FIX_REACH} of it"
+        self.twice(edited(3), why, NAMED, f"tools/sample.py:{far}")
+
+    def test_a_finding_marked_fixed_with_a_change_at_the_reach_of_it_is_read_by_nobody(self) -> None:
+        self.once(edited(3), NAMED, f"tools/sample.py:{3 + review.FIX_REACH}")
 
     def test_a_range_to_a_huge_line_is_held_as_its_ends(self) -> None:
         self.once(edited(3), f"tools/sample.py:3-{10**15}")
@@ -1122,11 +1145,13 @@ class OneReading(Review):
         self.once(fix, "tools/file[1].py:3", "tools/file1.py:40", start=start)
 
     def test_hunks_git_would_join_by_its_configuration_are_held_apart(self) -> None:
-        self.git("config", "diff.interHunkContext", "30")
-        body = "".join(f"line {number}\n" for number in range(1, 46))
-        fix = body.replace("line 3\n", "line 3 fixed\n").replace("line 30\n", "line 30 fixed\n")
+        # Two changes with a line between them past the reach of both, which a joined hunk would hold.
+        far = 3 + 2 * review.FIX_REACH + 2
+        self.git("config", "diff.interHunkContext", str(far))
+        body = "".join(f"line {number}\n" for number in range(1, far + 10))
+        fix = body.replace("line 3\n", "line 3 fixed\n").replace(f"line {far}\n", f"line {far} fixed\n")
         start = {"tools/sample.py": body}
-        self.once({"tools/sample.py": fix}, NAMED, "tools/sample.py:30", start=start)
+        self.once({"tools/sample.py": fix}, NAMED, f"tools/sample.py:{far}", start=start)
 
     def set_env(self, **given: str) -> Callable[[], None]:
         """What sets `given` in the environment for the rest of the test, as a lead's shell may have it set."""
@@ -1141,9 +1166,11 @@ class OneReading(Review):
     def test_context_the_environment_asks_for_is_never_counted_as_changed(self) -> None:
         body = "".join(f"line {number}\n" for number in range(1, 46))
         fix = {"tools/sample.py": body.replace("line 10\n", "line 10 fixed\n")}
-        why = "finding 2 names tools/sample.py:17, and they change no line within"
+        # Past the reach of line 10, the line changed, and within it of line 13, the last line of 3 of context.
+        far = 10 + review.FIX_REACH + 2
+        why = f"finding 2 names tools/sample.py:{far}, and they change no line within"
         between = self.set_env(GIT_DIFF_OPTS="--unified=3")
-        places = ("tools/sample.py:10", "tools/sample.py:17")
+        places = ("tools/sample.py:10", f"tools/sample.py:{far}")
         self.twice(fix, why, *places, start={"tools/sample.py": body}, between=between)
 
     def test_a_literal_path_the_environment_asks_for_still_finds_its_file(self) -> None:
@@ -1155,11 +1182,13 @@ class OneReading(Review):
         self.twice({"tools/blob.bin": "\0two\n"}, why, "tools/blob.bin:1", start=start)
 
     def test_a_fix_another_reviewer_read_back_still_counts_as_near(self) -> None:
-        # OTHERS[1] read its fix at line 3 back; OTHERS[0] has read once, and its fix at line 14 is not read back.
-        # The diff from the tree OTHERS[0] read holds both fixes, and both are at a line a finding named.
+        # OTHERS[1] read its fix at line 3 back; OTHERS[0] has read once, and its fix at line `far` is not read
+        # back. The diff from the tree OTHERS[0] read holds both fixes, and both are at a line a finding named,
+        # further apart than the reach.
+        far = 3 + review.FIX_REACH + 1
         self.change(edited())
         first = review.key_of(verify.working_tree())
-        self.change(edited(3, 14))
+        self.change(edited(3, far))
         now = review.key_of(verify.working_tree())
         reviewer = {"brief": review.BUG, "waived": ""}
         state = {
@@ -1169,7 +1198,7 @@ class OneReading(Review):
             },
             "findings": [
                 {"n": n, "vendor": vendor, "path": "tools/sample.py", "line": line, "key": first, "outcome": "fixed"}
-                for n, vendor, line in ((1, OTHERS[1], 3), (2, OTHERS[0], 14))
+                for n, vendor, line in ((1, OTHERS[1], 3), (2, OTHERS[0], far))
             ],
         }
         for found in state["findings"]:
