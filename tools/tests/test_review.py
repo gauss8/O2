@@ -996,6 +996,19 @@ def edited(*lines: int, more: dict[str, str] | None = None) -> dict[str, str]:
     return {"tools/sample.py": "\n".join(text) + "\n", **(more or {})}
 
 
+# A file of numbered lines, and a skill: as it starts, as its fix leaves it, and the line a finding names in it.
+BODY = "".join(f"line {number}\n" for number in range(1, 46))
+SKILL = "".join(f"step {number}\n" for number in range(1, 46))
+SKILL_FIXED = SKILL.replace("step 3\n", "step 3 fixed\n")
+SKILL_NAMED = ".agents/skills/s/SKILL.md:3"
+
+
+def skilled(source: str, copy: str | None = None) -> dict[str, str]:
+    """edited(3), and the skill `s` written as `source`, its Claude copy as `copy`, the same unless given."""
+    copied = source if copy is None else copy
+    return edited(3, more={".agents/skills/s/SKILL.md": source, ".claude/skills/s/SKILL.md": copied})
+
+
 class OneReading(Review):
     """A reviewer reads a change once, and the fixes since only when they call for it (calls_for())."""
 
@@ -1032,11 +1045,13 @@ class OneReading(Review):
         self.assertFalse(read_back & set(second))
         return out
 
-    def once(self, fix: dict[str, str], *places: str, start: dict[str, str] | None = None) -> None:
-        """OTHERS[0] raises a finding at each of `places`, and the fix of them is read by nobody: the stamp says so."""
+    def once(self, fix: dict[str, str], *places: str, start: dict[str, str] | None = None) -> str:
+        """OTHERS[0] raises a finding at each of `places`, and the fix of them is read by nobody: the stamp says so.
+        The output of the step that stamps."""
         out = self.fixed(fix, {OTHERS[0]: places}, start=start)
         self.assertIn(f"{OTHERS[0]} does not read again, and the stamp names its fixes as not read back", out)
         self.assertEqual([found["n"] for found in self.stamp()["unread_back"]], list(range(1, len(places) + 1)))
+        return out
 
     def twice(self, fix: dict[str, str], why: str, *places: str, **given: object) -> None:
         """OTHERS[0] raises a finding at each of `places`, NAMED unless given, and the fix of them is read a second
@@ -1160,6 +1175,67 @@ class OneReading(Review):
         self.assertEqual(review.unread_back(state), [state["findings"][1]])
         due, why = review.calls_for(state, OTHERS[0], now)
         self.assertFalse(due, why)
+
+    def test_tests_added_beside_a_near_fix_are_left_out_however_many(self) -> None:
+        # More test lines than the limit, in a file no finding names: neither the count nor the file calls for it.
+        tests = "".join(f"def test_{number}(): pass\n" for number in range(review.FIX_LINES + 1))
+        out = self.once(edited(3, more={"tools/tests/test_extra.py": tests}), NAMED)
+        self.assertIn(f"; {review.FIX_LINES + 1} lines of tests and skill copies left out", out)
+
+    def test_a_test_file_a_finding_names_is_held_to_a_change_near_it(self) -> None:
+        start = {**edited(), "tools/tests/test_extra.py": BODY}
+        why = "finding 2 names tools/tests/test_extra.py:3, and they change no line within"
+        self.twice(edited(3), why, NAMED, "tools/tests/test_extra.py:3", start=start)
+
+    def test_a_test_file_a_finding_names_is_held_to_the_reach_of_its_line(self) -> None:
+        start = {**edited(), "tools/tests/test_extra.py": BODY}
+        fix = edited(3, more={"tools/tests/test_extra.py": BODY.replace("line 3\n", "x\n").replace("line 40\n", "y\n")})
+        why = f"they change tools/tests/test_extra.py:40, more than {review.FIX_REACH} lines"
+        self.twice(fix, why, NAMED, "tools/tests/test_extra.py:3", start=start)
+
+    def test_a_fix_near_the_line_a_finding_names_in_a_test_file_is_read_by_nobody(self) -> None:
+        start = {**edited(), "tools/tests/test_extra.py": BODY}
+        fix = {"tools/tests/test_extra.py": BODY.replace("line 3\n", "x\n")}
+        self.once(fix, "tools/tests/test_extra.py:3", start=start)
+
+    def test_a_test_file_a_later_reading_names_is_never_left_out(self) -> None:
+        # OTHERS[1]'s second reading raised a finding in a test file on the tree it read then, and it was fixed. The
+        # diff from the tree OTHERS[0] read holds that fix: OTHERS[1] reads no more, so OTHERS[0] reads it.
+        self.change(edited())
+        first = review.key_of(verify.working_tree())
+        self.change(edited(3))
+        later = review.key_of(verify.working_tree())
+        self.change(edited(3, more={"tools/tests/test_extra.py": "def test_one(): pass\n"}))
+        now = review.key_of(verify.working_tree())
+        reviewer = {"brief": review.BUG, "waived": ""}
+        state = {
+            "reviewers": {
+                OTHERS[0]: {**reviewer, "readings": [{"key": first}]},
+                OTHERS[1]: {**reviewer, "readings": [{"key": first}, {"key": later}]},
+            },
+            "findings": [
+                {"n": 1, "vendor": OTHERS[0], "path": "tools/sample.py", "line": 3, "key": first, "outcome": "fixed"}
+            ],
+        }
+        due, why = review.calls_for(state, OTHERS[0], now)
+        self.assertFalse(due, why)
+        later_found = {"n": 2, "vendor": OTHERS[1], "path": "tools/tests/test_extra.py", "line": 1, "key": later}
+        state["findings"].append({**later_found, "outcome": "fixed"})
+        due, why = review.calls_for(state, OTHERS[0], now)
+        self.assertTrue(due, why)
+        self.assertEqual(why, "they change tools/tests/test_extra.py, which no finding marked fixed names")
+
+    def test_a_skill_copy_left_the_same_as_its_changed_source_is_left_out(self) -> None:
+        out = self.once(skilled(SKILL_FIXED), SKILL_NAMED, start=skilled(SKILL))
+        self.assertIn("; 2 lines of tests and skill copies left out", out)
+
+    def test_a_skill_copy_that_differs_from_its_source_is_read_a_second_time(self) -> None:
+        why = "they change .claude/skills/s/SKILL.md, which no finding marked fixed names"
+        self.twice(skilled(SKILL_FIXED, SKILL_FIXED + "more\n"), why, SKILL_NAMED, start=skilled(SKILL))
+
+    def test_a_skill_copy_changed_with_no_change_to_its_source_is_read_a_second_time(self) -> None:
+        why = "they change .claude/skills/s/SKILL.md, which no finding marked fixed names"
+        self.twice(skilled(SKILL, SKILL_FIXED), why, SKILL_NAMED, start=skilled(SKILL))
 
     def test_a_vendor_of_once_reads_first_and_never_its_fixes_whatever_they_call_for(self) -> None:
         once = next(vendor for vendor in OTHERS if vendor in review.ONCE)
