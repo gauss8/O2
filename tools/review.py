@@ -47,7 +47,11 @@ The next step is the first of these that applies:
        second reading costs minutes; a fix that grows or reaches elsewhere is code no reviewer has read, and
        that is where second readings found things: 325 of the 758 findings in the review log by 2026-12-14
        were raised in one. calls_for() holds the rule. One whose findings were all dismissed does not read
-       again. There is no third reading. This holds for either brief.
+       again. There is no third reading. This holds for either brief, but a vendor of ONCE, Gemini, reads a
+       change once as a `bug-reviewer` whatever its fixes call for (Tyler, 2026-12-15): its second readings
+       raised little for their cost. It still reads every change first, and the stamp names its fixes as not
+       read back. No reviewer reads in its place: one that reads its own fixes again is given the whole diff
+       since it read, Gemini's fixes in it, and one with no fix of its own does not read again.
     5. The stamp is written, and the dismissals print for the lead's report to Tyler.
 
 While reviewers read side by side, each report is previewed as it comes in: once its run has ended, its
@@ -320,6 +324,10 @@ DIFF_ENV = (
 # The vendors in the order they read a change, fastest first by the run log: the one reviewer of a prose change
 # is the first of them that did not write it.
 FAST = ("chatgpt", "claude", "gemini")
+# The vendors whose bug-reviewer reads a change once and never reads its fixes, whatever calls_for() says (Tyler,
+# 2026-12-15, issue #192): in the day to 2026-12-15, 8 of Gemini's 11 second readings raised nothing, and each fixed
+# finding no other reviewer raised cost about 262,000 tokens. Its fixes are named on the stamp as not read back.
+ONCE = ("gemini",)
 # What a prose change's paths end in.
 PROSE = ".md"
 # The top-level folders whose files are never prose to a review, whatever they end in.
@@ -1739,7 +1747,12 @@ def step(args: argparse.Namespace, tree: str) -> int:
         raised = {found["vendor"] for found in state["findings"] if found["outcome"] == "fixed"}
         second = {}
         for vendor in behind:
-            if vendor in raised and len(reviewers[vendor]["readings"]) < READINGS:
+            if vendor in raised and vendor in ONCE and role(reviewers[vendor]) == BUG:
+                print(
+                    f"   {vendor} does not read again, and the stamp names its fixes as not read back: its "
+                    f"{BUG} reads a change once (Tyler, 2026-12-15)"
+                )
+            elif vendor in raised and len(reviewers[vendor]["readings"]) < READINGS:
                 due, why = calls_for(state, vendor, key)
                 if due:
                     print(f"   {vendor} reads the fixes since it read: {why}")

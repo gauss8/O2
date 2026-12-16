@@ -1173,7 +1173,8 @@ the gate was not tried.
   claim opens `Not confirmed:`. A review that began before the change touched `crates/` has no
   `house-reviewer`, and writes no stamp: a restart reads the change with one. A report that lists the
   rulebook as unread is not a review. After a fix it reads again only when the fixes under `crates/` call for
-  it, by the rule under "After fixes" applied to that part of the change alone; otherwise its fixes are named on
+  it, by the rule under "After fixes" applied to that part of the change alone, whatever its vendor: Gemini's
+  exception there is its `bug-reviewer`'s alone. Otherwise its fixes are named on
   the stamp as not read back. If the change stops touching `crates/`
   before it has read, it is no longer asked. And a stamp from a review with no `house-reviewer`, read or
   waived, does not stand for a change that touches `crates/`, whatever tree it names:
@@ -1501,7 +1502,10 @@ the gate was not tried.
   `tools/tests/test_review.py` shows each of these with stand-in reviewers.
 - **After fixes.** A reviewer with a finding marked fixed reads the fixes since the tree it last read, once more,
   but only when they call for it (Tyler, 2026-12-14, issue #163); one whose findings were all dismissed does not
-  read again. The call is `calls_for()` in `tools/review.py`, which holds this rule and is stated in step 4 of its
+  read again. Gemini's `bug-reviewer` is the exception: it reads each change once and never its fixes, whatever
+  they call for (Tyler, 2026-12-15, issue #192). Its fixes are named on the stamp as not read back, and no
+  reviewer reads in its place; Gemini's `house-reviewer` reads again as "The house review" above says. The
+  call is `calls_for()` in `tools/review.py`, which holds this rule and is stated in step 4 of its
   docstring. The fixes call for a second reading when any of these holds: (1) they change more than 20 lines,
   added and removed counted; (2) they change a line more than 5 lines from every line named by a finding marked
   fixed, whichever reviewer raised it, where a finding that names a range, `path:10-20`, names each line of it;
