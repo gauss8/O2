@@ -1525,6 +1525,9 @@ class Stamp(Review):
                 "tools/twin.py": "from values import (\n    area as twin,\n)\n",
                 "tools/sizes.py": "size = 1\n",
                 "tools/far.py": "from sizes import (\n    size as far,\n)\n",
+                "tools/plain.py": "PLAIN = 1\n",
+                "tools/calc.py": "import other as calc\n\nRESULT = calc.area(-2, 3)\n",
+                "tools/check.py": "from sample import area\n\nassert area(\n    1, 2\n) <= 2\n",
             }
         )
         # git set to hide every Python line from a diff, and to join hunks across 30 lines: neither changes an answer.
@@ -1572,13 +1575,27 @@ class Stamp(Review):
             "binds-changed": (
                 {"tools/twin.py": "from sample import (\n    area as twin,\n)\n"},
                 AFTER,
-                f"an import {review.MAIN} changed since binds `area` anew, as `area`, which the change changes",
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/twin.py:2",
             ),
             # Main points an import at a module that gives the name the change changes another name.
             "binds-through-alias": (
                 {"tools/far.py": "from shapes import (\n    size as far,\n)\n"},
                 AFTER,
-                f"an import {review.MAIN} changed since binds `far` anew, as `area`, which the change changes",
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at tools/far.py:2",
+            ),
+            # Main points a module's other name at the module the change changes, and its caller keeps its line.
+            "module-alias": (
+                {"tools/calc.py": "import sample as calc\n\nRESULT = calc.area(-2, 3)\n"},
+                AFTER,
+                "tools/calc.py binds the module name `calc` otherwise, through which any name may be used",
+            ),
+            # Main changes an argument of a call of many lines, on a line that does not name what it calls.
+            "argument": (
+                {"tools/check.py": "from sample import area\n\nassert area(\n    -3, 2\n) <= 2\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/check.py:3",
             ),
             # Main defines a name the change calls.
             "callee": (
@@ -1604,12 +1621,10 @@ class Stamp(Review):
                 self.assertEqual(code, 1, out)
                 self.assertIn("the stamp is stale: the stamp's review read tree", out)
                 self.assertIn(f"the stamp does not carry across, as {why}", out)
-        # The nearby cases that carry: main lands a file whose names the change does not touch, and edits a method
-        # alone, and the two values around a call it leaves as it was.
+        # The nearby case that carries: main lands a file, and edits another, neither naming what the change changes.
         landed = {
             "tools/landed.py": "def side():\n    return 2\n",
-            "tools/box.py": BOX.replace("return 1", "return 2"),
-            "tools/values.py": VALUES.replace("A = 1", "A = 10").replace("C = 3", "C = 30"),
+            "tools/plain.py": "PLAIN = 2\n",
         }
         code, out = self.rebuilt(first, "apart", landed, AFTER)
         self.assertEqual(code, 0, out)
@@ -1627,6 +1642,7 @@ class Stamp(Review):
                 "tools/roots.py": "from math import sqrt\n\nROOT = sqrt(4)\n",
                 "tools/stars.py": "from sample import *\n",
                 "tools/local.py": "from other import area as size\n\n\ndef size(w, h):\n    return 0\n",
+                "tools/bridge.py": "import other as calc\n",
             },
             change,
         )
@@ -1648,6 +1664,11 @@ class Stamp(Review):
             "moved": (
                 {"tools/local.py": "def size(w, h):\n    return 0\n\n\nfrom other import area as size\n"},
                 "",
+            ),
+            # A module's other name pointed at another module, which a file neither change touches may call through.
+            "module": (
+                {"tools/bridge.py": "import sample as calc\n"},
+                "tools/bridge.py binds the module name `calc` otherwise, through which any name may be used",
             ),
             # A second import of the name, which now binds it in place of the first.
             "shadowed": (

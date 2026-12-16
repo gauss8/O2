@@ -1578,14 +1578,16 @@ the gate was not tried.
   path the change changes;
   (1) the change from the new base has the same raw diff rows as the one that was read (paths, modes and full
   blob ids), so its patch is byte for byte the one read;
-  (3) the two changes meet at no Python name, by `tools/names.py`'s reading of the changed Python files on both
-  sides: no name whose definition both change; no use or definition of a name that one change alters in what the
-  other reaches; and no name that a file one changes bound before and binds otherwise now, by its imports and
-  definitions of the name in order (`names.bindings()`: an import removed, pointed at another module, or moved past
-  another binding of the name), where the other changes that name or the name an import of it stands for, or uses
-  it in what it reaches. A use is matched by the name, or by another name that imports give it, anywhere in that
-  side's tree, through however many. A file with a `*` import on either side whose bindings change at all, or
-  changed Python that does not parse, meets everything. The match is by name alone, so it errs towards a review;
+  (3) the two changes meet at no Python name, by `tools/names.py`'s reading of the Python files each changes, read
+  whole on both sides: no name whose definition both change; no use or definition, anywhere in a file one changes,
+  of a name the other changes; and no name that a file one changes bound before and binds otherwise now, by its
+  imports and definitions of the name in order (`names.bindings()`: an import removed, pointed at another module, or
+  moved past another binding of the name), where the other changes that name or the name an import of it stands for,
+  or uses it in a file it changes. A use is matched by the name, or by another name that imports give it, anywhere
+  in that side's tree, through however many. Two changes that both rebind one name meet. A file that binds a module
+  name otherwise, or one with a `*` import on either side whose bindings change at all, or changed Python that does
+  not parse, meets everything. The match is by name alone and by whole file, so it errs towards a review: a file one
+  side changes that only mentions a name the other changes keeps the stamp stale;
   (4) `verify`'s record names a tree, by its full id, whose key is the new tree's.
   A stamp never carries without its base, to the empty tree the push check measures from when origin has no
   `main`, from its own base, or for its own tree (the 2026-12-09 case). The stamp

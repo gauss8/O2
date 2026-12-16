@@ -628,18 +628,19 @@ def meeting(their_start: str, their_end: str, start: str, key: str) -> str:
     """Where origin/main's change, from `their_start` to `their_end`, and this one, from `start` to `key`, meet at a
     Python name, in a clause; "" where they do not.
 
-    They meet when both change a definition of one name; when a line that one of them reaches uses or defines a name
-    the other changes; or when a file one of them changes binds a name it bound before otherwise than before, by
-    names.bindings(): its imports and definitions of the name, in order, outside any function or class (an import
-    removed, pointed at another module, or moved past another binding of the name), and the other changes that name,
-    or the name an import of it stands for, or another name imports give one of those, or uses it in a line it
-    reaches. A file with a `from module import *` on either side whose bindings change at all may bind any name
+    They meet when both change a definition of one name; when a Python file one of them changes uses or defines,
+    anywhere in it, a name the other changes; or when a file one of them changes binds a name it bound before
+    otherwise than before, by names.bindings(): its imports and definitions of the name, in order, outside any
+    function or class (an import removed, pointed at another module, or moved past another binding of the name), and
+    the other changes that name, or the name an import of it stands for, or another name imports give one of those,
+    or uses it in a file it changes. Two changes that both rebind one name meet. A file that binds a module name
+    otherwise, or one with a `from module import *` on either side whose bindings change at all, may bind any name
     anew, so it meets everything. A use is matched by the name, or by another name that imports give it in any
     Python file of that side's tree, through however many of them. A name is changed when its definition holds a
-    changed line, as names.touched() finds it. A change reaches the lines it changes, on each side, and each
-    definition that holds one, but a class or function whose changed lines all lie in a definition inside it reaches
-    only that one. Matched by the name alone, so a name of another module meets too: it errs towards a review. A
-    changed Python file that does not parse, or is a link, meets everything too.
+    changed line, as names.touched() finds it. A changed file is read whole, on each side it is on, and not by the
+    lines it changes: a call is a statement of many lines, and a change to one of them changes what the call does.
+    Matched by the name alone, so a name of another module meets too: it errs towards a review. A changed Python
+    file that does not parse, or is a link, meets everything too.
     """
     theirs, ours = reach(their_start, their_end), reach(start, key)
     if isinstance(theirs, str) or isinstance(ours, str):
@@ -655,6 +656,9 @@ def meeting(their_start: str, their_end: str, start: str, key: str) -> str:
     if found:
         name, path, line = found
         return f"the change uses or defines `{name}`, which {MAIN} changed since, at {path}:{line}"
+    both = sorted(theirs[1] & ours[1])
+    if both:
+        return f"{MAIN} changed since what an import binds `{both[0]}` to, and so does the change"
     found = anew(theirs[1], ours[0], their_end)
     if found:
         name, root = found
@@ -674,14 +678,15 @@ def meeting(their_start: str, their_end: str, start: str, key: str) -> str:
     return ""
 
 
-Reached = list[tuple[str, str, dict, list[range]]]
+# What a change reaches: each Python file it changes, on each side it is on, as its tree, its path and its facts.
+Reached = list[tuple[str, str, dict]]
 
 
 def reach(start: str, key: str) -> tuple[set[str], set[str], Reached] | str:
     """The Python names the diff from `start` to `key` changes; the names an import of a file it changes bound on the
-    side it leaves and binds otherwise, or not, on the side it makes; and what it reaches: each side's tree, path,
-    facts and lines, as meeting() has them. Instead, a clause, when a changed Python file cannot be read for its
-    names or changes a `*` import."""
+    side it leaves and binds otherwise, or not, on the side it makes; and what it reaches: each Python file it
+    changes, whole, on each side it is on. Instead, a clause, when a changed Python file cannot be read for its names
+    or changes its bindings beside a `*` import."""
     moved = sorted(path for path in changed_paths(start, key) if path.endswith(names.NAMED))
     touched: set[str] = set()
     rebound: set[str] = set()
@@ -697,16 +702,8 @@ def reach(start: str, key: str) -> tuple[set[str], set[str], Reached] | str:
             if facts is None:
                 return f"{path} is changed Python whose names cannot be read"
             bound.append(names.bindings(facts))
-            spans = [span for span in spans if span]
-            lines = {line for span in spans for line in span}
             touched |= names.touched(facts, spans)
-            defs = {
-                (first, last)
-                for _, _, _, first, last, _, top, *_ in facts["defs"]
-                if top and any(first <= line <= last for line in lines)
-            }
-            kept = [range(first, last + 1) for first, last in defs if outside(first, last, defs, lines)]
-            reached.append((tree, path, facts, spans + kept))
+            reached.append((tree, path, facts))
         if bound[0] != bound[1] and any(name == "*" for side in bound for name, _ in side):
             return f"{path} changes imports or definitions beside a `*` import, which may bind any name anew"
         # Each name's bindings in order: of two, which binds it turns on where each stands. A name the file did not
@@ -715,16 +712,12 @@ def reach(start: str, key: str) -> tuple[set[str], set[str], Reached] | str:
         for name, before in was.items():
             after = now.get(name, [])
             if before != after:
+                # A module bound otherwise: any file may use any name through it, in no line a name of it is on.
+                if any(how[0] == "import" and how[3] is None for how in before + after):
+                    return f"{path} binds the module name `{name}` otherwise, through which any name may be used"
                 # The name each import of it stands for in its module, as `area` for `from sample import area as size`.
                 rebound |= {name, *(how[3] for how in before + after if how[0] == "import" and how[3])}
     return touched, rebound, reached
-
-
-def outside(first: int, last: int, defs: set[tuple[int, int]], lines: set[int]) -> bool:
-    """Whether a changed line of `lines` lies in the definition from `first` to `last` and in no other definition of
-    `defs` inside it: then the definition reaches its whole span, as a class edited at its own level does."""
-    inner = [(low, high) for low, high in defs if (low, high) != (first, last) and first <= low and high <= last]
-    return any(first <= line <= last and not any(low <= line <= high for low, high in inner) for line in lines)
 
 
 def anew(rebound: set[str], touched: set[str], tree: str) -> tuple[str, str] | None:
@@ -741,11 +734,11 @@ def met_at(wanted: set[str], reached: Reached) -> tuple[str, str, int] | None:
     """The first place `reached` holds that uses or defines a name of `wanted`, by the name or another name imports
     give it in any Python file of that side's tree, through however many: the name, the path and the line. None when
     there is none."""
-    for tree, path, facts, spans in reached:
+    for tree, path, facts in reached:
         others = aliases(tree, frozenset(wanted))
         for word, line, _ in names.uses_of(facts):
             name = word if word in wanted else others.get(word)
-            if name and any(line in span for span in spans):
+            if name:
                 return name, path, line
     return None
 
