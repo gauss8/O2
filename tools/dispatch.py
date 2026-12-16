@@ -128,10 +128,11 @@ set of issues, and a record is NN's when that set is NN alone.
     verify, check  its `issue`; a review's records, the issue of their review
 
 Stages: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
-subagent's role is read from what it wrote and read, a write or read that failed not counted: a file outside docs/, a
-`lead`; else the first brief under harness/agents/ of a worktree of this repository it read, by its name, as a
-`design-reviewer` (a target the hook cut names none); else files under docs/ alone, or none after loading
-`keep-docs`, the `doc-keeper`, at `docs`; none, a `reader`. A lead's write under docs/ is at `docs`, and no other
+subagent whose records give its type as `lead`, the agent .claude/agents/lead.md defines, is a `lead`. Any other's role
+is read from what it wrote and read, a write or read that failed not counted: a file outside docs/, a `lead`; else
+the first brief under harness/agents/ of a worktree of this repository it read, by its name, as a `design-reviewer`
+(a target the hook cut names none); else files under docs/ alone, or none after loading `keep-docs`, the
+`doc-keeper`, at `docs`; none, a `reader`. A lead's write under docs/ is at `docs`, and no other
 role's is. The rest of its records, a lead session's own and verify are `build` before the issue's first review began
 and `repairs` from then on; a tool call's start and end are one call, at its start's stage. A run's role is its brief,
 else its kind; a review run with no brief is the `bug-reviewer`'s, as review.py reads it.
@@ -337,6 +338,8 @@ _WRITING = threading.Lock()
 # pattern, a folder or a command's start, which names no one file. A read whose target the hook shortened,
 # or was given none for, is counted as an attempt and under no file.
 FILE_READS = ("Read", "read_file")
+# The `name` of .claude/agents/lead.md, which Claude Code's hooks give as a native subagent's `agent_type`.
+LEAD = "lead"
 # How `--reads` words a call that has a start record and no end record.
 NO_END = "no end"
 # A run of path characters, with a drive before it and a line number after it when they are given.
@@ -1669,9 +1672,12 @@ def _wrote(record: dict) -> bool:
 
 
 def _role(records: list[dict], briefs: str) -> str:
-    """A native subagent's role, from what it wrote and read: a write outside docs/, a `lead`; else the first brief
-    it read, a file under `briefs` in a worktree of this repository, by its name; else writes under docs/ alone, or
-    none after loading `keep-docs`, the `doc-keeper`; nothing, a `reader`."""
+    """A native subagent's role: a `lead` when its records give its type as `LEAD`, whatever it did. Else from what
+    it wrote and read: a write outside docs/, a `lead`; else the first brief it read, a file under `briefs` in a
+    worktree of this repository, by its name; else writes under docs/ alone, or none after loading `keep-docs`, the
+    `doc-keeper`; nothing, a `reader`."""
+    if any(record.get("agent_type") == LEAD for record in records):
+        return "lead"
     written = [_tree_path(record) for record in records if _wrote(record)]
     if any(not path.startswith("docs/") for path in written):
         return "lead"

@@ -1815,7 +1815,7 @@ def next_issue(number: int, why: str, means: Means | None = None) -> int:
     print(lead_prompt(number, held["title"], period))
     print(PROMPT_CLOSE)
     print(
-        "next: start its lead with the Agent tool, type general-purpose, no fork, neither model nor effort, the prompt "
+        "next: start its lead with the Agent tool, type lead, no fork, neither model nor effort, the prompt "
         "above as its prompt; then run `python tools/idleq.py --watch` in the background"
     )
     return 0

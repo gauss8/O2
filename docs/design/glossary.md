@@ -218,7 +218,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **waiver** — Tyler's word that a review goes on without a vendor that cannot answer.
 - **stamp** — the record `tools/review.py` writes once a change's review is complete, keyed by the tree
   with `docs/` left out, and naming the base its review measured from. `pre-push` refuses a tree that has
-  none, or one stamped from another base.
+  none, or one stamped for it from another base that does not carry to it.
+- **carry** — said of a stamp that stands for its tree from a base `origin/main` has since moved away from, when
+  the four conditions of "The landing gate" in `docs/design/harness.md` hold. It is found by `review.standing()`.
 - **push agent** — `tools/land.py`, as git's `reference-transaction` hook starts it. It is a script and
   not a model: it opens the pull request, posts the review, merges and clears.
 - **land** — a change lands when its pull request is merged into `main` by squash.

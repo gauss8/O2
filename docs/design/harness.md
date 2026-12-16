@@ -424,6 +424,13 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 - **Briefs** are written once in `harness/agents/`. Each declares a class — read-only, builder or
   writer — a tier, and an allow list of tool calls. `generate.py` writes the Claude, Codex and Antigravity
   forms; a check fails if a generated file was edited or is stale.
+  - The one Claude Code agent definition not written from a brief is `lead`: `.claude/agents/lead.md`, written by
+    hand (issue #195, 2026-12-15). It names no tier and asks for `model: inherit`, so the lead runs on the session's
+    model and effort; no tier of `harness/models.toml` maps `inherit`. It is a non-tiered exception to that rule for
+    briefs. Issue #45's generator must keep this file and not overwrite or flag it, and must narrow `prose_files()` in
+    `tools/check/core.py` to the files it writes by hand: `.claude/agents/*.md` are prose files now, held by
+    `prose-budget`, `prose-copy` and `glossary-word` (Tyler, 2026-12-15, issue #195). Otherwise each generated brief
+    in `.claude/agents/` would need a budget row, and would hit `prose-copy` on its shared `Fault:` line.
 - **Tiers, not model names.** A brief says `small`, `medium` or `large`; `harness/models.toml` maps each to a
   model per vendor, with no `inherit`, so a session on a higher model cannot pass it down. A tier gets its
   row when a brief that is run needs it: `small` has Claude's alone, and `medium` and `large` have all
@@ -577,7 +584,10 @@ Built: the gates by issue #31, and what a session does between them by issue #32
   its bounds. Its end keeps what came back the same way: line counts, counts of files and matches, lengths in
   characters and a truncated flag, under the CLI's own field names. These are sizes of what reached the hook:
   not tokens, and not what the model took in.
-- **A skill load**: by the CLI's own skill call, typed as a command, or by a read of its `SKILL.md`.
+- **A skill load**: by the CLI's own skill call, typed as a command, or by a read of its `SKILL.md`. A skill that
+  Claude Code loads through a native subagent's `skills:` field leaves no skill record, since a skill is recorded only for a
+  `Skill` call or a read of a `SKILL.md`. So a `lead` started as `lead` shows in the session log by its `agent_type`,
+  and the count of `work-issue` loads no longer counts it (issue #195, 2026-12-15).
 - **A native subagent's start and end**, with its type. So every worker run is recorded, whichever way it
   was started (Tyler, 2026-12-09): `dispatch.py` records the runs it starts, and the hook adapter records a
   native subagent.
@@ -677,7 +687,8 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   on origin/main whose subject starts `Issue #NN:`. Within the window, each record that no rule ties to one issue is
   counted and not added, as "Which issue a record belongs to" sets out.
 - Stage: a model run's kind gives `review`, `pull request` (`pr-text`), `trace` (`idleq`) or `other`. A native
-  subagent's role is read from its records in this order: a write outside docs/ that did not fail makes it a `lead`;
+  subagent whose records give `agent_type` `lead` is a `lead`, whatever it wrote or read (issue #195, 2026-12-15).
+  Any other native subagent's role is read from its records in this order: a write outside docs/ that did not fail makes it a `lead`;
   else the first brief it read, a file directly under `harness/agents/` of a worktree of this repository, as the hook
   found it (the record's `target_worktree`), that its reads reach in the order their calls ended, by the hook's own
   time, whole or fractional, names its role by that file's name (a read that failed, a read's start record,
@@ -897,8 +908,8 @@ in-person checks sit once they resume is not decided.
 **How a named issue starts** (Tyler, 2026-12-13)
 
 - In Claude Code, the session Tyler names an issue to is the main agent, and builds none of the issue. It starts
-  a native subagent for the issue with the Agent tool: type `general-purpose`, never a fork, with neither `model`
-  nor `effort` given, and a prompt that gives the issue, the `work-issue` skill and Tyler's message, quoted. That
+  a native subagent for the issue with the Agent tool: type `lead`, never a fork, with neither `model`
+  nor `effort` given, and a prompt that gives the issue and Tyler's message, quoted (issue #195, 2026-12-15). That
   native subagent is the lead, for steps 1 to 8 of the skill. When Tyler names an issue whose lead the main agent
   can still reach, the message goes on to that same native subagent, and no second one is started, except by a
   hand-over (below).
@@ -907,6 +918,16 @@ in-person checks sit once they resume is not decided.
   answer to the same native subagent, which goes on with its context intact. After step 8 the lead sends its report
   back, ending it with each fault it met (Tyler, 2026-12-13), and commits nothing. Step 9 is the main agent's, done from the issue's worktree, `local/wt/NN`: it tells
   Tyler what the build report holds, and on his word it commits and pushes there.
+- The `lead` is defined by `.claude/agents/lead.md`, written by hand: `model: inherit`; the `work-issue` skill
+  preloaded through its `skills:` field, so its steps are in the agent's start and not in the prompt; and no
+  `effort`, `tools`, `isolation` or `permissionMode`, so it has every tool. Its body holds only the hand-back to the
+  main agent: questions are returned unless its prompt says otherwise, the step-8 return is made, and the return ends
+  with its faults. Claude Code's documentation on sub-agents (code.claude.com/docs/en/sub-agents, read 2026-12-15)
+  says that the frontmatter `name` is what hooks receive as `agent_type`; that `skills` injects each listed skill's
+  whole content at the agent's start; that `model: inherit` takes the main conversation's model and, unlike a `model`
+  left out, is not overridden by `CLAUDE_CODE_SUBAGENT_MODEL`; that with `tools` left out a native subagent has every tool,
+  the Agent tool among them above the nesting limit; and that a change under `.claude/agents/` is picked up within
+  seconds, with no restart.
 - The native subagent runs on the session's model and effort, with neither given. Claude Code's documentation on
   sub-agents (code.claude.com/docs/en/sub-agents, read 2026-12-13) says that a native subagent which is not a fork,
   and runs on the main conversation's model with no effort given, runs at the effort level picked in the session,
@@ -1134,7 +1155,7 @@ no rows: the lead picks the issues.
   2026-12-14); and no gate file the period was not given. A gate file is a file
   under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
 - **Build.** `--next NN WHY` takes the issue only with the lead's reason in words, and prints the lead's prompt. The main
-  agent starts the lead as a fresh native subagent (`general-purpose`, never a fork, with neither `model` nor `effort`)
+  agent starts the lead as a fresh native subagent (type `lead`, never a fork, with neither `model` nor `effort`)
   and runs `--watch` in the background. One issue at a time. A lead's hand-over ("How a named issue starts") is no second `--next`. A point that is the dev's stops the build there: the lead
   posts the question on the issue as choices, labels the issue `needs-dev`, raises the `question` pop-up and returns.
 - **End.** `--watch` ends within a few seconds of a stop, or when the time or the run limit is spent, and says to stop the
@@ -1543,28 +1564,51 @@ the gate was not tried.
   and each reading. Its key is the hash of the tree with `docs/` left out, so an edit under `docs/` leaves
   it standing and any other edit makes it stale. The base is the key of the tree where the branch left
   `origin/main`, with `docs/` left out the same way. A stamp for this tree measured from another base is
-  stale too (Tyler, 2026-12-09): one tree can be reached from two bases, and a branch that merges a newer
-  `main` keeping its own side of every file has the stamped tree while the push undoes what `main` landed.
+  stale too (Tyler, 2026-12-09), unless it carries to the tree as below: one tree can be reached from two
+  bases, and a branch that merges a newer `main` keeping its own side of every file has the stamped tree
+  while the push undoes what `main` landed.
   A record with no base is no stamp, so a change stamped before this rule is reviewed again. With no base to
   measure from, no stamp stands. A review whose base moved while its readers read writes no stamp, since a
   fetch can move the base with the tree unchanged; `--restart` then reads the change from the new base.
   The cost, which Tyler asked the design to state: a branch built on another branch's commits. When the
   first lands and the second takes in `main`, its tree is unchanged and its base has moved, so its stamp
-  goes stale though both changes were read.
+  goes stale though both changes were read. A carry, below, does not reach that case.
+  A stamp carries to another base (Tyler, 2026-12-15, issue #193). A stamp for a tree, measured from a base
+  that `origin/main` has since moved away from, stands for that tree when the four conditions below hold. They
+  are checked in this order, and the first that fails is named by `stale_why()`:
+  (2) no path that `origin/main` changed from the stamp's base to the new base, with `docs/` left out, is a
+  path the change changes;
+  (1) the change from the new base has the same raw diff rows as the one that was read (paths, modes and full
+  blob ids), so its patch is byte for byte the one read;
+  (3) the two changes meet at no Python name, by `tools/names.py`'s reading of the Python files each changes, read
+  whole on both sides: no name whose definition both change; no use or definition, anywhere in a file one changes,
+  of a name the other changes; and no name that a file one changes bound before and binds otherwise now, by its
+  imports and definitions of the name in order (`names.bindings()`: an import removed, pointed at another module, or
+  moved past another binding of the name), where the other changes that name or the name an import of it stands for,
+  or uses it in a file it changes. A use is matched by the name, or by another name that imports give it, anywhere
+  in that side's tree, through however many. Two changes that both rebind one name meet. A file that binds a module
+  name otherwise, or one with a `*` import on either side whose bindings change at all, or changed Python that does
+  not parse, meets everything. The match is by name alone and by whole file, so it errs towards a review: a file one
+  side changes that only mentions a name the other changes keeps the stamp stale;
+  (4) `verify`'s record names a tree, by its full id, whose key is the new tree's.
+  A stamp never carries without its base, to the empty tree the push check measures from when origin has no
+  `main`, from its own base, or for its own tree (the 2026-12-09 case). The stamp
+  is not rewritten when it carries: `stamp()` stays its one writer, and a later move of `origin/main` is measured
+  from the stamp's own base again. A stamp that does not carry is stale, and the change is reviewed again.
 - **What holds a push to it.** The `review-stamp` check in `tools/check/reviewed.py`, which `pre-push`
   runs through `python tools/check --push`: a push whose tree has no stamp, or a stamp for another tree, or
-  for this tree measured from another base, is refused, so the push agent merges only what was reviewed. It
-  runs at a push alone, as the two git
-  checks there do, though it needs no network: the review comes after `verify`, so `verify` always runs
-  on a tree with no stamp yet. It reads the commit git gave the hook, which the hook names in
+  for this tree measured from another base that does not carry to it, is refused, so the push agent merges only
+  what was reviewed. It runs at a push alone, as the two git checks there do, though it needs no network: the
+  review comes after `verify`, so `verify` always runs on a tree with no stamp yet. It reads the commit git gave the hook, which the hook names in
   `O2_PUSHED`, and not whatever is checked out when it runs. It measures the change from the commit
   origin's `main` is at, which on a branch that holds it is where `tools/review.py` measures from. A
   branch that does not hold it gets no hit from this check: `main-held` refuses that push in the same
   run. With no `main` at origin the whole tree is the change. Whether a stamp stands for a tree and its base
   is decided in one place, `review.standing()`, which the check, `tools/doctor.py` and `review.py --status`
-  all ask. `stale_why()` says which of the two a stale stamp is for (another tree, or this tree from another
-  base), and the three print it. Where this checkout's `origin/main` is not where origin's `main` is, the
-  refusal says to run `git fetch origin` first and then `python tools/review.py`: the review measured from an
+  all ask. It is also where a stamp that carries to a new base is found to stand: `--status` and the review
+  step say so when it happens. `stale_why()` says why a stale stamp stands for no review of the change (another
+  tree, this tree from another base, or the first condition of a carry that fails), and the three print it. Where
+  this checkout's `origin/main` is not where origin's `main` is, the refusal says to run `git fetch origin` first and then `python tools/review.py`: the review measured from an
   older base. A record without its review, its time, its base and a reviewer or a waiver is no stamp.
 - **What needs none.** A push that changes only files under `docs/`: the diff leaves that folder out, as
   the key does, so the tree's key is the key of `main`'s.
@@ -1839,6 +1883,9 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
+- The `lead` agent's live launch (issue #195, its fourth box). Nothing has shown yet that Claude Code accepts
+  `.claude/agents/lead.md`. Once the change lands, the main agent starts one `lead` and checks the session log for its
+  `agent_type`, its model and its loaded skill.
 - The lead's hand-over (issue #168, under "How a named issue starts"). Box 3's trial ran on 2026-12-15, on issue
   #108, with one hand-over at the boundary between design and build, in a session Tyler attended; its figures are
   posted on #168. The fresh lead went on from the file alone, and each of Tyler's eight answers to the first lead
@@ -1851,6 +1898,11 @@ From the stack study, and accepted by Tyler:
   in `tools/tests/test_review.py`; not tried in a live review.
 - A review in which a reviewer's fixes called for no second reading: built, and not tried in a live review. In the one
   live review run with this code (issue #163's own), the fixes changed 140 lines, so both reviewers read a second time.
+- A stamp that carries to a new base (issue #193). Built and tested in scratch repositories: the tests in
+  `tools/tests/test_review.py` cover a clean rebase onto a `main` that changed other files, and the cases that
+  stay stale. No stamp has yet carried across a real rebase in this repository. A non-Python file that `main`
+  changes and that the change's Python reads (a brief, a template) is held only by the path rule and by `verify`,
+  as the four conditions say.
 - `verify` itself on a Python older than 3.12, where the `tooltest` step refuses to run. None on this PC can run it:
   3.10 lacks `tomllib`, which `tools/pins.py` imports, and 3.11 is not installed. The refusal was tried only by the
   test in `tools/tests/test_verify.py` that raises the floor above the running Python, with a stand-in for

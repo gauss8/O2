@@ -96,6 +96,7 @@ def instruction_files() -> list[str]:
 
 
 def prose_files() -> list[str]:
-    """The prose a session loads: instruction files and skills."""
+    """The prose a session loads: instruction files, skills and Claude Code's agent definitions."""
     skills = [path for path in files() if path.startswith(".agents/skills/") and path.endswith("/SKILL.md")]
-    return instruction_files() + skills
+    agents = [path for path in files() if path.startswith(".claude/agents/") and path.endswith(".md")]
+    return instruction_files() + skills + agents
