@@ -4,9 +4,11 @@ tools/review.py writes the stamp once both vendors that did not write a change h
 is fixed or dismissed. Nothing held a push to that until this check: verify knows of no review.
 
 One rule, `review-stamp`, at a push: the tree of HEAD has a stamp written for it, from the base the push
-measures it from, unless the push changes only files under docs/. The stamp is keyed by the tree with docs/
-left out, and names its base's key the same way, so all of it is comparisons of keys, and review.standing()
-makes them for this check, for tools/doctor.py and for `review.py --status` alike.
+measures it from, or carries to it across a moved base, unless the push changes only files under docs/. The
+stamp is keyed by the tree with docs/ left out, and names its base's key the same way, and review.standing()
+compares them for this check, for tools/doctor.py and for `review.py --status` alike. Where the keys differ it
+asks review.unmoved() whether the stamp carries: the change from the new base is the one that was read, apart
+from what origin/main changed since, and verify passed the tree (Tyler, 2026-12-15, issue #193).
 
 It runs at a push and not in verify because of the order, not the network: the review comes after verify
 has passed, so verify always runs on a tree that has no stamp yet. The pre-push hook names the commit git
@@ -42,7 +44,8 @@ PUSHED = "O2_PUSHED"
     rule=(
         "A pushed tree carries the stamp tools/review.py writes once both other vendors have reviewed the change, "
         "or one has for a prose change, and the stamp is for that tree measured from the base the push measures "
-        "it from, unless the push changes only files under docs/: the push agent merges what is pushed, so this "
+        "it from, or carries to it across a moved base as tools/review.py's unmoved() allows, unless the push "
+        "changes only files under docs/: the push agent merges what is pushed, so this "
         "is what holds an unreviewed change off main."
     ),
     at_push=True,

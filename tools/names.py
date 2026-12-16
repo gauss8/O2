@@ -295,6 +295,26 @@ def renamed(facts: dict) -> list[tuple[str, str]]:
     return [(name, other) for _, is_from, _, _, name, other, _ in facts["imports"] if is_from and other]
 
 
+def bindings(facts: dict) -> list[tuple[str, tuple]]:
+    """What binds a name at a file's top, outside any function or class, in the order it stands: each import and
+    each definition, as the name bound and what binds it, `("import", module, level, name)` with the name None for
+    a module itself, or `("def", kind)`. A `from module import *` binds `*`. Lines are left out, so moving a file's
+    lines alone changes nothing here; which of two bindings of a name wins does."""
+    events: list[tuple[int, str, tuple]] = []
+    for line, is_from, module, level, name, other, scope in facts["imports"]:
+        if scope:
+            continue
+        if is_from:
+            events.append((line, other or name, ("import", module, level, name)))
+        else:
+            module = name if other else name.split(".", 1)[0]
+            events.append((line, other or module, ("import", module, 0, None)))
+    for name, kind, line, _, _, cls, top, _, scope in facts["defs"]:
+        if top and not cls and not scope:
+            events.append((line, name, ("def", kind)))
+    return [(name, how) for _, name, how in sorted(events, key=lambda event: event[0])]
+
+
 def uses_of(facts: dict) -> Iterable[tuple[str, int, str]]:
     """Each place this file has a name: the name, the line, and `defined`, `ref`, `keyword` or `import`.
 
