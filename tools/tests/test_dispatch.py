@@ -25,10 +25,11 @@ from pathlib import Path
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(TOOLS)]
+sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
+import launch  # noqa: E402
 
 ANSWER = "the answer that must stay out of reach"
 SAVED = "0b1e2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -344,7 +345,7 @@ class Copy(unittest.TestCase):
             ("add", "--all"),
             ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"),
         ):
-            subprocess.run(["git", *args], cwd=self.root, capture_output=True, check=True)
+            launch.run(["git", *args], cwd=self.root, capture_output=True, check=True)
         (self.root / "b.txt").write_text("not committed, and part of the working tree\n", encoding="utf-8")
         self.before = sorted(
             path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if ".git" not in path.parts
@@ -910,16 +911,16 @@ class Sandbox(unittest.TestCase):
         # Copy's scratch checkout and home, without Copy's own tests.
         Copy.setUp(self)
         self.started: list[list[str]] = []
-        real = subprocess.Popen
+        real = launch.start
 
-        def popen(args: list[str], **given: object) -> subprocess.Popen:
-            # git's own commands, which subprocess.run starts through Popen too, run as they are.
+        def start(args: list[str], **given: object) -> subprocess.Popen:
+            # Any other program, started the shared way too, runs as it is.
             if list(args[1:2]) != ["sandbox"]:
                 return real(args, **given)
             self.started.append(list(args))
             return real(args[args.index("--") + 1 :], **given)
 
-        self.enterContext(mock.patch.object(dispatch.subprocess, "Popen", side_effect=popen))
+        self.enterContext(mock.patch.object(launch, "start", side_effect=start))
         import verify
 
         self.tree = verify.working_tree()

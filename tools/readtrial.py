@@ -125,6 +125,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+sys.path[:0] = [str(Path(__file__).resolve().parent / "check")]
+
+import launch  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 HOME = "local/readtrial"
 # A trial's rows, the whole trial's when it joined an earlier one, and what they were run with.
@@ -214,7 +218,7 @@ HEAD = (
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=True)
+    done = launch.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=True)
     return done.stdout
 
 
@@ -317,7 +321,7 @@ def searched(tree: Path, word: str, env: dict[str, str]) -> str:
     if program is None:
         return ""
     try:
-        done = subprocess.run(
+        done = launch.run(
             [program, *RG[1:], word, "crates"], cwd=tree, env=env, capture_output=True, text=True, encoding="utf-8",
             check=False, timeout=LOOK_TIMEOUT,
         )  # fmt: skip
@@ -336,7 +340,7 @@ def looked(tree: Path, word: str) -> str:
     if not look.is_file():
         return ""
     try:
-        done = subprocess.run(
+        done = launch.run(
             [sys.executable, str(look), "find", word], cwd=tree, capture_output=True, text=True, encoding="utf-8",
             check=False, timeout=LOOK_TIMEOUT,
         )  # fmt: skip
@@ -447,7 +451,7 @@ def verdict(task: str, held: dict, tree: Path, status: str, output: str, decline
 
 def hooks_of(tree: Path, run_id: str, kept: Path) -> str:
     """The `observed` line of the run's `--reads` view, with its tool calls when a hook reported them."""
-    done = subprocess.run(
+    done = launch.run(
         [sys.executable, "tools/dispatch.py", "--reads", run_id],
         cwd=tree, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )  # fmt: skip
@@ -517,7 +521,7 @@ def signed_out(dispatch, home: Path, vendor: str) -> tuple[bool, str]:
     folder.mkdir(exist_ok=True)
     env = make(vendor, folder, "0" * 32)
     tokens = [name for name in dispatch.GH_TOKENS if name in env]
-    done = subprocess.run(
+    done = launch.run(
         [gh, "auth", "status"], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
     )
     said = LOGGED_OUT in (done.stdout + done.stderr).lower()
@@ -643,7 +647,7 @@ def main(argv: list[str], means: Means | None = None) -> int:
         before = kept["rows"]
     commit = ""
     if args.at:
-        found = subprocess.run(
+        found = launch.run(
             ["git", "rev-parse", "--verify", "--quiet", f"{args.at}^{{commit}}"],
             cwd=ROOT, capture_output=True, text=True, check=False,
         )  # fmt: skip
@@ -667,8 +671,10 @@ def main(argv: list[str], means: Means | None = None) -> int:
     tree = home / "tree"
     means.clone(tree, commit)
     # The clone's own dispatch.py, and the gatelog.py and pins.py beside it: the tools on trial, the clone's logs,
-    # and the cut its long file is sized by. Imported before the planting, and this checkout's never.
+    # and the cut its long file is sized by. Imported before the planting, and this checkout's never. This
+    # checkout's tools/check/launch.py, which this file starts its own programs with, gives way to the clone's.
     sys.path.insert(0, str(tree / "tools"))
+    sys.modules.pop("launch", None)
     import dispatch
 
     held = means.plant(tree, args.seed, getattr(dispatch, "CODEX_CUT", FALLBACK_CUT))

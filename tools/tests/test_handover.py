@@ -27,6 +27,7 @@ sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
 import gatelog  # noqa: E402
 import handover  # noqa: E402
+import launch  # noqa: E402
 
 TEMPLATE = (TOOLS.parent / handover.TEMPLATE).read_text(encoding="utf-8")
 
@@ -209,7 +210,7 @@ class WhereItSits(unittest.TestCase):
     def test_a_hand_over_git_would_commit_is_a_hit_and_one_it_ignores_is_not(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             run = ["git", "-C", folder]
-            subprocess.run([*run, "init", "-q"], check=True)
+            launch.run([*run, "init", "-q"], capture_output=True, check=True)
             Path(folder, "local").mkdir()
             Path(folder, ".gitignore").write_text("/local/\n/target/\n", encoding="utf-8")
             Path(folder, "target").mkdir()

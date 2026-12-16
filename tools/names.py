@@ -83,14 +83,16 @@ import json
 import os
 import posixpath
 import re
-import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-import dispatch
-import look
+sys.path[:0] = [str(Path(__file__).resolve().parent / "check")]
+
+import dispatch  # noqa: E402
+import launch  # noqa: E402
+import look  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # The files read for names.
@@ -417,7 +419,7 @@ def of_tree(tree: str, paths: Iterable[str] | None = None, keep: bool = True) ->
     A link has no facts: what git holds for one is where it points.
     """
     wanted = None if paths is None else set(paths)
-    done = subprocess.run(["git", "ls-tree", "-r", "-z", tree], cwd=ROOT, capture_output=True, check=True)
+    done = launch.run(["git", "ls-tree", "-r", "-z", tree], cwd=ROOT, capture_output=True, check=True)
     ids: dict[str, str] = {}
     links: list[str] = []
     for row in done.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
@@ -432,7 +434,7 @@ def of_tree(tree: str, paths: Iterable[str] | None = None, keep: bool = True) ->
 
     def read(asked: list[str]) -> dict[str, bytes]:
         given = "".join(f"{ids[path]}\n" for path in asked).encode()
-        out = subprocess.run(
+        out = launch.run(
             ["git", "cat-file", "--batch"], cwd=ROOT, input=given, capture_output=True, check=True
         ).stdout
         found: dict[str, bytes] = {}

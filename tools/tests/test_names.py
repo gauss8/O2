@@ -13,16 +13,17 @@ import io
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
 import dispatch  # noqa: E402
+import launch  # noqa: E402
 import look  # noqa: E402
 import names  # noqa: E402
 import review  # noqa: E402
@@ -407,7 +408,7 @@ class Scratch(unittest.TestCase):
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
         who = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
-        done = subprocess.run(["git", *who, *args], cwd=cwd or self.root, capture_output=True, text=True, check=True)
+        done = launch.run(["git", *who, *args], cwd=cwd or self.root, capture_output=True, text=True, check=True)
         return done.stdout.strip()
 
     def put(self, path: str, text: str, root: Path | None = None) -> None:

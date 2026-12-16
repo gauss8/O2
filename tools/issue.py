@@ -58,6 +58,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
 import gatelog  # noqa: E402
+import launch  # noqa: E402
 import leaks  # noqa: E402
 import pins  # noqa: E402
 from core import Hit  # noqa: E402
@@ -254,7 +255,9 @@ def read_draft(path: str, text: str, slots: dict[str, str]) -> Draft:
 def gh(
     *args: str, body: str | None = None, show: bool = False, timeout: float | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run gh in the repo. With `show`, its output goes straight to the terminal.
+    """Run gh in the repo. With `show`, its output goes straight to the terminal; on Windows it is printed here
+    once gh ends, since gh, started with no window (tools/check/launch.py), has a console of its own that no one
+    sees, and a gh stopped by `timeout` there prints nothing.
 
     With `timeout`, a gh that has not answered in that many seconds is stopped, and that is a GhError.
     """
@@ -263,12 +266,12 @@ def gh(
     if program is None:
         raise GhError("gh is not installed")
     try:
-        return subprocess.run(
+        done = launch.run(
             [program, *args],
             cwd=ROOT,
             env=env,
             input=body,
-            capture_output=not show,
+            capture_output=not show or launch.WINDOWS,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -278,6 +281,10 @@ def gh(
         raise GhError(f"gh did not answer in {timeout:g} s") from error
     except OSError as error:
         raise GhError(f"gh could not be run ({error})") from error
+    if show and launch.WINDOWS:
+        print(done.stdout, end="")
+        print(done.stderr, end="", file=sys.stderr)
+    return done
 
 
 def asked(*args: str) -> str:

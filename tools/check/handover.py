@@ -45,6 +45,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import launch
 from core import ROOT, Hit, check
 from report import CLOSING, FENCE, HEADING
 
@@ -213,7 +214,7 @@ def placed(path: str) -> str | None:
     file = Path(path).absolute()
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", *args], cwd=file.parent, capture_output=True, text=True, check=False)
+        return launch.run(["git", *args], cwd=file.parent, capture_output=True, text=True, check=False)
 
     if git("rev-parse", "--is-inside-work-tree").returncode != 0:
         return None

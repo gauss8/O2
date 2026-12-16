@@ -36,10 +36,10 @@ a fence shows a `<!--` and an `@name` as they are, and no character it cannot sh
 from __future__ import annotations
 
 import re
-import subprocess
 import unicodedata
 from collections.abc import Iterable
 
+import launch
 from core import ROOT, Hit, check, files
 
 # What a hit calls the match, and the shape that gives it away.
@@ -146,7 +146,7 @@ def shown(text: str) -> str:
 
 def unpushed_log() -> str:
     """The patch of every commit reachable from HEAD that no remote holds, one NUL-led short hash each."""
-    done = subprocess.run(
+    done = launch.run(
         [
             "git", "log", "-p", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
             "--diff-merges=remerge", "--format=%x00%h", "HEAD", "--not", "--remotes",

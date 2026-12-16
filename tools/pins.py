@@ -21,6 +21,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.path[:0] = [str(Path(__file__).resolve().parent / "check")]
+
+import launch  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -65,7 +69,7 @@ def resolved(command: list[str], env: dict[str, str]) -> list[str]:
 def version_output(command: list[str], env: dict[str, str]) -> str | None:
     """What a version command prints, or None if the tool cannot be run."""
     try:
-        done = subprocess.run(resolved(command, env), cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        done = launch.run(resolved(command, env), cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return (done.stdout + done.stderr).strip() if done.returncode == 0 else None

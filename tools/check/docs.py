@@ -31,6 +31,7 @@ import re
 import subprocess
 from collections.abc import Iterable
 
+import launch
 from commits import MAIN
 from core import ROOT, Hit, check, files, git
 
@@ -72,7 +73,7 @@ def left_main() -> str | None:
 
 def held_by(base: str, path: str) -> bytes:
     """The bytes of `path` at the commit `base`."""
-    done = subprocess.run(["git", "show", f"{base}:{path}"], cwd=ROOT, capture_output=True, check=True)
+    done = launch.run(["git", "show", f"{base}:{path}"], cwd=ROOT, capture_output=True, check=True)
     return done.stdout
 
 

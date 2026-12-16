@@ -123,9 +123,10 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "check")]
 
 import gatelog  # noqa: E402
+import launch  # noqa: E402
 import pins  # noqa: E402
 
 CHECKS = Path(__file__).resolve().parent / "check"
@@ -316,7 +317,7 @@ def _named(paths: list[str]) -> str:
 
 
 def _out(root: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)
+    done = launch.run(["git", *args], cwd=root, capture_output=True, check=True)
     return done.stdout.decode("utf-8", errors="replace")
 
 
@@ -330,7 +331,7 @@ def ending(writer: Held, root: Path, said: str, state: str) -> None:
 
 def _git(*args: str, env: dict[str, str] | None = None) -> str:
     """Run git in the repo and return what it printed; raise if git fails."""
-    done = subprocess.run(["git", *args], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
+    done = launch.run(["git", *args], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
     return done.stdout.strip()
 
 
@@ -366,7 +367,7 @@ def git_path(name: str, root: Path | None = None) -> Path:
 @functools.cache
 def _git_path(root: Path, name: str, _variables: tuple) -> Path:
     asked = ["git", "rev-parse", "--git-path", name]
-    done = subprocess.run(asked, cwd=root, capture_output=True, text=True, check=True)
+    done = launch.run(asked, cwd=root, capture_output=True, text=True, check=True)
     return (root / done.stdout.strip()).resolve()
 
 
@@ -434,7 +435,7 @@ def changed_blobs(base: str, tree: str) -> dict[str, str]:
     empty for a path `tree` does not hold. A rename is its two paths. A path's bytes that are not UTF-8 are kept
     apart, as surrogates, so no two paths read as one."""
     asked = ["diff", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "-z", base, tree]
-    done = subprocess.run(["git", *asked], cwd=ROOT, capture_output=True, check=True)
+    done = launch.run(["git", *asked], cwd=ROOT, capture_output=True, check=True)
     fields = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")
     blobs: dict[str, str] = {}
     # Each entry is `:old-mode new-mode old-blob new-blob status`, then the path. The mode is kept with the blob:
@@ -640,16 +641,18 @@ def _commands(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
 
 def _run(command: list[str], env: dict[str, str]) -> int:
     """Run one command, its output and errors printed line by line as they come; return its exit code. The
-    command is stopped if anything goes wrong while it runs, an interrupt included."""
+    command is stopped, with each program it started, if anything goes wrong while it runs. On Windows it runs in a
+    console of its own, which a Ctrl+C here does not reach: tools/check/launch.py ends it then, so the read below
+    ends and the interrupt is raised."""
     # A Python command writes UTF-8 to the pipe as it is read, whatever the console's code page.
     env = {**env, "PYTHONIOENCODING": "utf-8"}
-    with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+    with launch.start(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
         try:
             for line in child.stdout:
                 sys.stdout.write(line.decode("utf-8", errors="replace").replace("\r\n", "\n"))
             sys.stdout.flush()
         except BaseException:
-            child.kill()
+            launch.stop(child)
             raise
     return child.returncode
 
@@ -737,7 +740,7 @@ def rust_passed(tree: str) -> str | None:
     for said, other in sides:
         # As bytes, read as UTF-8 whatever the locale: git gives a path's bytes as they are.
         asked = ["diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", other, tree]
-        done = subprocess.run(["git", *asked], cwd=ROOT, capture_output=True)
+        done = launch.run(["git", *asked], cwd=ROOT, capture_output=True)
         if done.returncode != 0:
             continue
         names = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")

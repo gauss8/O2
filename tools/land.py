@@ -31,9 +31,12 @@ git runs the hook when a remote-tracking ref moves, and this script acts on two 
     the gate records waiting in its spool are moved into the log.
     The worktree this run is in, when its branch has landed, cannot go while this run is in it, nor on Windows
     while the push that started it is. This run starts a process of its own in the main worktree, `--after`,
-    and ends. That process waits 15 seconds, then tries every second for two minutes more to remove the
-    worktree and then the branch. Its report is logged as one of its own that names the landing it follows,
-    so `--last` shows it once it has ended.
+    and ends. That process is started through tools/check/launch.py in a process group of its own (a session of
+    its own off Windows), its three streams at nothing, so the push waits on none of them; on Windows its console
+    is one of its own with no window, so the push's console never reaches it, and the git, gh and python it
+    starts open no window either. That process waits 15 seconds, then tries every second for two minutes more
+    to remove the worktree and then the branch. Its report is logged as one of its own that names the landing
+    it follows, so `--last` shows it once it has ended.
 
 What is left alone, each with a line in the report that says why:
     a branch not named `NN-short-name`, or whose NN is not an open issue here: no pull request is opened
@@ -144,6 +147,7 @@ import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import glossary  # noqa: E402
 import issue  # noqa: E402
+import launch  # noqa: E402
 import leaks  # noqa: E402
 import notify  # noqa: E402
 import review  # noqa: E402
@@ -244,7 +248,7 @@ def log_path() -> Path:
 @functools.cache
 def located() -> tuple[str, ...]:
     """The variables by which git finds a repository, as git itself lists them."""
-    done = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=False)
+    done = launch.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=False)
     return tuple(done.stdout.split()) or ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX")
 
 
@@ -263,7 +267,7 @@ def git(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
     `cwd` is the worktree git runs in: this one, unless the caller names another.
     """
     env = {**apart(), GUARD: "1"}
-    return subprocess.run(
+    return launch.run(
         ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
 
@@ -1101,12 +1105,13 @@ def hand_on(report: Report) -> None:
     """Start after() for the worktree this run is in, when its branch has landed. Never raises."""
     for job in report.later:
         try:
-            if os.name == "nt":
-                # Not tied to this run's console or process group, so the push returns without waiting for it.
-                detached = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+            # A process group of its own, and on Windows the windowless console launch.start() gives it, so that
+            # nothing the push's console or group is sent reaches it, and the push returns without waiting for it.
+            if launch.WINDOWS:
+                detached = {"creationflags": launch.CREATE_NEW_PROCESS_GROUP}
             else:
                 detached = {"start_new_session": True}
-            subprocess.Popen(
+            launch.start(
                 [sys.executable, str(Path(__file__).resolve()), "--after", json.dumps(job)],
                 cwd=job["main"],
                 env={**apart(), GUARD: "1"},

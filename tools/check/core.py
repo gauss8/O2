@@ -13,10 +13,11 @@ runs them, through `python tools/check --push`.
 
 from __future__ import annotations
 
-import subprocess
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+import launch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -74,7 +75,7 @@ def check(rule_id: str, *, rule: str, at_push: bool = False) -> Callable[[Check]
 
 def git(*args: str) -> str:
     """Run a read-only git command in the repo and return its stdout; raise if git fails."""
-    done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
+    done = launch.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
     return done.stdout
 
 

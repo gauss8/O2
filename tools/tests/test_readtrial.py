@@ -79,6 +79,8 @@ class Rows(unittest.TestCase):
             mock.patch.object(dispatch, "run", unreached),
             # main() puts the clone's tools/ first on the path; the stand-in clone has none, so dispatch stays this one.
             mock.patch.object(sys, "path", list(sys.path)),
+            # And it sets this checkout's tools/check/launch.py apart for the clone's.
+            mock.patch.dict(sys.modules),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -153,6 +155,29 @@ class Rows(unittest.TestCase):
         means = Clone()
         # This checkout's dispatch is set apart, so that main() can import the clone's and no other.
         with mock.patch.dict(sys.modules), mock.patch.object(dispatch, "CODEX_CUT", cut + 1):
+            sys.modules.pop("dispatch")
+            code, said = self.trial(means, "--row", "chatgpt:list")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(means.cut, cut)
+
+    def test_the_clones_dispatch_starts_programs_the_clones_way(self) -> None:
+        cut = readtrial.FALLBACK_CUT + 2
+        own = (
+            "import sys\nfrom pathlib import Path\n"
+            "sys.path[:0] = [str(Path(__file__).resolve().parent / 'check')]\n"
+            "import launch\nCODEX_CUT = launch.CUT\nEFFORTS = ('low',)\nREADS = {}\nGH_TOKENS = ()\n"
+            "def models():\n    return {'tier': {'medium': {'chatgpt': 'x'}}}\n"
+        )
+
+        class Clone(Trial):
+            def clone(self, tree: Path, commit: str) -> None:
+                (tree / "tools" / "check").mkdir(parents=True)
+                (tree / "tools" / "dispatch.py").write_text(own, encoding="utf-8")
+                (tree / "tools" / "check" / "launch.py").write_text(f"CUT = {cut}\n", encoding="utf-8")
+
+        means = Clone()
+        self.assertIn("launch", sys.modules)
+        with mock.patch.dict(sys.modules):
             sys.modules.pop("dispatch")
             code, said = self.trial(means, "--row", "chatgpt:list")
         self.assertEqual(code, 0, said)
