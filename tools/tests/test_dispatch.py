@@ -788,6 +788,30 @@ class IssueUsage(unittest.TestCase):
         self.assertRegex(said, r"(?m)^build +lead +claude +claude-model +1 +2 +0$")
         self.assertNotIn("doc-keeper", said)
 
+    def test_a_subagent_of_the_lead_type_is_a_lead_with_no_write_and_other_types_keep_their_roles(self) -> None:
+        brief = "local/wt/7/harness/agents/design-reviewer.md"
+        keep_docs = {"kind": "skill", "name": "keep-docs", "how": "read"}
+        self.write(
+            gatelog.SESSIONS,
+            # A lead that read a brief and the keep-docs skill, then stopped on a question, and wrote nothing.
+            hooked(2, "asker", ROOT, HERE, target=brief, agent_type="lead"),
+            {**hooked(3, "asker", ROOT, HERE, agent_type="lead"), **keep_docs},
+            # The same records from a general-purpose subagent: the brief it read first still names its role.
+            hooked(2, "reviewer", ROOT, HERE, target=brief),
+            {**hooked(3, "reviewer", ROOT, HERE), **keep_docs},
+            # Loading keep-docs alone still makes the doc-keeper.
+            {**hooked(4, "keeper", ROOT, HERE), **keep_docs},
+            # Another lead's write under docs/ is at `docs`, as before.
+            hooked(5, "writer", ROOT, HERE, name="Edit", target="local/wt/7/docs/design/harness.md", agent_type="lead"),
+        )
+        said = self.report()
+        # A skill load is a record and no call.
+        self.assertRegex(said, r"(?m)^build +lead +claude +claude-model +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^docs +lead +claude +claude-model +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^build +design-reviewer +claude +claude-model +1 +1 +0$")
+        self.assertRegex(said, r"(?m)^docs +doc-keeper +claude +claude-model +1 +0 +0$")
+        self.assertNotRegex(said, r"(?m)^\w+ +reader ")
+
     def test_the_review_log_names_the_issue_before_a_worktree_and_lost_attempts_are_failures_then_retries(self) -> None:
         tags = {"review": "r1", "round": "1", "brief": "bug-reviewer"}
         self.write(
