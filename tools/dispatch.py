@@ -54,7 +54,8 @@ as it stands when the run starts (`_copy()`), and the copy is deleted when the r
 rules let through lands in the copy, and `Run.changed`, with the record's `changed`, names each file the run
 added, changed or removed there. That holds a write to a path inside the tree; a write that names a path outside
 it by its whole path is held by the CLI's rules alone. The copy shares this repository's objects and holds
-each file under `local/` that the prompt names, the files a caller writes for its worker. In the prompt as sent,
+each file under `local/` that the prompt names, the files a caller writes for its worker, unless the caller runs it
+with `carry` false, as tools/land.py does for the pr-writer. In the prompt as sent,
 this checkout's whole path is the copy's, so the lookup READS names is the copy's; in the answer and the
 error, the copy's whole path is this checkout's again. The record keeps the prompt as its caller gave it. The
 worker's hooks run the copy's tools/hook.py and write to this checkout's logs (gatelog.LOGS), so `--reads` and
@@ -456,12 +457,15 @@ def run(
     timeout: int = TIMEOUT,
     stop: Callable[[], bool] | None = None,
     held: bool = False,
+    carry: bool = True,
 ) -> Run:
     """Run `vendor`'s model `name`, a row of harness/models.toml, on the prompt; record the run and return it.
 
     `effort` is one of EFFORTS, or empty for the vendor's default. `kind` names the caller's task and `tags`
     are the caller's own labels; both go into the record unread. `stop` is asked before the CLI is started
     and every POLL seconds while it runs, and the run ends `stopped` once it answers true.
+    With `carry` false the copy holds nothing from `local/`, whatever the prompt names: for a prompt whose data a
+    caller did not write, as the pr-writer's diff, which may name a file there that is not for a worker (#133).
     A `held` run is one whose answer another worker still running must not reach. Its record is made as it
     ends, its time the end's, and is not written: it rides on the Run, and the caller writes it with
     `release()` once the workers it is held from have ended. A stub of it, with no prompt and no answer, is
@@ -479,7 +483,7 @@ def run(
     seen: dict[str, tuple[str, ...]] = {}
     with tempfile.TemporaryDirectory(prefix="o2-dispatch-", dir=_runs_home(), ignore_cleanup_errors=True) as folder:
         status, output, error, usage, saved = _attempt(
-            vendor, model, effort, prompt, Path(folder), timeout, stop, dispatch_id, seen
+            vendor, model, effort, prompt, Path(folder), timeout, stop, dispatch_id, seen, carry
         )
     output = output.strip() if status == "ok" else ""
     changed = seen.get("changed", ())
@@ -528,10 +532,12 @@ def _attempt(
     stop: Callable[[], bool] | None,
     dispatch_id: str,
     seen: dict | None = None,
+    carry: bool = True,
 ) -> tuple[str, str, str, dict, str]:
     """Start the CLI in a copy of the tree and wait for it. Returns the status, the output, the error, the token
     counts, and the id of the conversation agy saved for the run, or nothing when there is none or its output gave
-    none. `seen` is given `changed`: each file the worker changed in its copy, from the repo root."""
+    none. `seen` is given `changed`: each file the worker changed in its copy, from the repo root. `carry` is
+    run()'s."""
     if os.environ.get(INSIDE):
         return "refused", "", "a dispatched worker cannot dispatch", {}, ""
     program = shutil.which(CLI[vendor])
@@ -544,7 +550,7 @@ def _attempt(
     if stop is not None and stop():
         return "stopped", "", "its caller ended the run before its CLI was started", {}, ""
     try:
-        copy = _copy(prompt)
+        copy = _copy(prompt if carry else "")
     except (OSError, subprocess.CalledProcessError) as error:
         return "failed", "", f"the copy of the tree could not be made ({type(error).__name__}: {error})", {}, ""
     try:
