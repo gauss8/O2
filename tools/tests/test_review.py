@@ -66,6 +66,8 @@ BEFORE = {
 }
 AFTER = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return abs(w * h)\n'}
 HOUSED = {"crates/sample/src/lib.rs": "pub fn one() -> u32 {\n    2\n}\n"}
+# Why a stamp does not carry where main changes a file with a `*` import.
+STARRED = "tools/stars.py changes imports or definitions beside a `*` import, which may bind any name anew"
 # Files of a base that call area() where a change of main's may reach: a class at its own level, on a line its edit
 # leaves as it was, and a value between two others.
 BOX = (
@@ -1520,6 +1522,9 @@ class Stamp(Review):
                 "tools/facade.py": "from shapes import size as measure\n",
                 "tools/box.py": BOX,
                 "tools/values.py": VALUES,
+                "tools/twin.py": "from values import (\n    area as twin,\n)\n",
+                "tools/sizes.py": "size = 1\n",
+                "tools/far.py": "from sizes import (\n    size as far,\n)\n",
             }
         )
         # git set to hide every Python line from a diff, and to join hunks across 30 lines: neither changes an answer.
@@ -1562,6 +1567,18 @@ class Stamp(Review):
                 AFTER,
                 f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
                 "tools/box.py:5",
+            ),
+            # Main points an import at the module whose definition the change changes, off the alias's own line.
+            "binds-changed": (
+                {"tools/twin.py": "from sample import (\n    area as twin,\n)\n"},
+                AFTER,
+                f"an import {review.MAIN} changed since binds `area` anew, as `area`, which the change changes",
+            ),
+            # Main points an import at a module that gives the name the change changes another name.
+            "binds-through-alias": (
+                {"tools/far.py": "from shapes import (\n    size as far,\n)\n"},
+                AFTER,
+                f"an import {review.MAIN} changed since binds `far` anew, as `area`, which the change changes",
             ),
             # Main defines a name the change calls.
             "callee": (
@@ -1609,6 +1626,7 @@ class Stamp(Review):
                 "tools/other.py": "def area(w, h):\n    return w * h * 2\n",
                 "tools/roots.py": "from math import sqrt\n\nROOT = sqrt(4)\n",
                 "tools/stars.py": "from sample import *\n",
+                "tools/local.py": "from other import area as size\n\n\ndef size(w, h):\n    return 0\n",
             },
             change,
         )
@@ -1618,7 +1636,24 @@ class Stamp(Review):
                 {"tools/shapes.py": "from other import (\n    area as size,\n)\n"},
                 f"the change uses `size`, which an import {review.MAIN} changed since binds anew, at tools/user.py:7",
             ),
-            "star": ({"tools/stars.py": "from other import *\n"}, "tools/stars.py changes a `*` import"),
+            "star": ({"tools/stars.py": "from other import *\n"}, STARRED),
+            # A `*` import added where there was none.
+            "star-added": (
+                {"tools/roots.py": "from math import sqrt\nfrom other import *\n\nROOT = sqrt(4)\n"},
+                STARRED.replace("stars", "roots"),
+            ),
+            # An import beside a `*` import, which may decide which of two bindings of a name wins.
+            "star-order": ({"tools/stars.py": "from other import area\nfrom sample import *\n"}, STARRED),
+            # An import moved past the file's own definition of the name, which now binds it in its place.
+            "moved": (
+                {"tools/local.py": "def size(w, h):\n    return 0\n\n\nfrom other import area as size\n"},
+                "",
+            ),
+            # A second import of the name, which now binds it in place of the first.
+            "shadowed": (
+                {"tools/shapes.py": "from sample import (\n    area as size,\n)\nfrom other import area as size\n"},
+                f"the change uses `size`, which an import {review.MAIN} changed since binds anew, at tools/user.py:7",
+            ),
         }
         for name, (landed, why) in cases.items():
             with self.subTest(case=name):
@@ -1653,6 +1688,16 @@ class Stamp(Review):
                 self.assertEqual([hit.rule for hit in self.pushed()], ["review-stamp"])
         path.write_text(json.dumps(held), encoding="utf-8")
         self.assertEqual(self.main("--status")[0], 0)
+        # Nor to the empty tree the push check measures from when origin has no main, though the two changes are apart.
+        blob = {name: review.git("hash-object", "-w", "--stdin", stdin=f"# {name}\n").strip() for name in ("A", "N")}
+
+        def tree(*rows: str) -> str:
+            return review.git("mktree", stdin="".join(f"100644 blob {blob[row]}\t{row}.md\n" for row in rows)).strip()
+
+        empty, alone = tree(), tree("N")
+        verify.record_path().write_text(f"{alone} {self.git('rev-parse', 'HEAD')} 0\n", encoding="utf-8")
+        apart = {**held, "key": tree("A", "N"), "base": tree("A")}
+        self.assertEqual(review.unmoved(apart, alone, empty), f"there is no {review.MAIN} to carry it to")
         # Nor where verify's record names its tree by a revision.
         verify.record_path().write_text(f"HEAD {self.git('rev-parse', 'HEAD')} 0\n", encoding="utf-8")
         code, out = self.main("--status")

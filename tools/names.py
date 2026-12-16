@@ -295,22 +295,24 @@ def renamed(facts: dict) -> list[tuple[str, str]]:
     return [(name, other) for _, is_from, _, _, name, other, _ in facts["imports"] if is_from and other]
 
 
-def binds(facts: dict) -> tuple[dict[str, list[tuple[str, int, str | None, str]]], list[tuple[str, int, str]]]:
-    """What a file's imports bind, by the name bound: each module, level and name it may stand for, the name None
-    when it is the module itself, and the function or class the import is in. Then each `from module import *`:
-    its module, level and the function or class it is in, which may bind any name."""
-    bound: dict[str, list[tuple[str, int, str | None, str]]] = {}
-    starred: list[tuple[str, int, str]] = []
-    for _, is_from, module, level, name, other, scope in facts["imports"]:
-        if is_from and name == "*":
-            starred.append((module, level, scope))
-        elif is_from:
-            bound.setdefault(other or name, []).append((module, level, name, scope))
-        elif other:
-            bound.setdefault(other, []).append((name, 0, None, scope))
+def bindings(facts: dict) -> list[tuple[str, tuple]]:
+    """What binds a name at a file's top, outside any function or class, in the order it stands: each import and
+    each definition, as the name bound and what binds it, `("import", module, level, name)` with the name None for
+    a module itself, or `("def", kind)`. A `from module import *` binds `*`. Lines are left out, so moving a file's
+    lines alone changes nothing here; which of two bindings of a name wins does."""
+    events: list[tuple[int, str, tuple]] = []
+    for line, is_from, module, level, name, other, scope in facts["imports"]:
+        if scope:
+            continue
+        if is_from:
+            events.append((line, other or name, ("import", module, level, name)))
         else:
-            bound.setdefault(name.split(".", 1)[0], []).append((name.split(".", 1)[0], 0, None, scope))
-    return bound, starred
+            module = name if other else name.split(".", 1)[0]
+            events.append((line, other or module, ("import", module, 0, None)))
+    for name, kind, line, _, _, cls, top, _, scope in facts["defs"]:
+        if top and not cls and not scope:
+            events.append((line, name, ("def", kind)))
+    return [(name, how) for _, name, how in sorted(events, key=lambda event: event[0])]
 
 
 def uses_of(facts: dict) -> Iterable[tuple[str, int, str]]:
@@ -482,14 +484,22 @@ class Tree:
         self.files = {path: facts for path, facts in sorted(files.items()) if facts is not None}
         self.unparsed = sorted(path for path, facts in files.items() if facts is None)
         self.unread = sorted(unread)
-        # What a file's imports bind, as binds() gives it; and the files where a plain name may be bound out of
-        # sight: by `from module import *`.
+        # What a file's imports bind, by the name bound: each module, level and name it may stand for,
+        # the name None when it is the module itself, and the function or class the import is in.
         self.binds: dict[str, dict[str, list[tuple[str, int, str | None, str]]]] = {}
+        # The files where a plain name may be bound out of sight: by `from module import *`.
         self.starred: set[str] = set()
         for path, facts in self.files.items():
-            self.binds[path], starred = binds(facts)
-            if starred:
-                self.starred.add(path)
+            binds = self.binds.setdefault(path, {})
+            for _, is_from, module, level, name, other, scope in facts["imports"]:
+                if is_from and name == "*":
+                    self.starred.add(path)
+                elif is_from:
+                    binds.setdefault(other or name, []).append((module, level, name, scope))
+                elif other:
+                    binds.setdefault(other, []).append((name, 0, None, scope))
+                else:
+                    binds.setdefault(name.split(".", 1)[0], []).append((name.split(".", 1)[0], 0, None, scope))
 
     def names(self) -> list[str]:
         """Every name a file of the tree defines."""

@@ -1559,12 +1559,15 @@ the gate was not tried.
   blob ids), so its patch is byte for byte the one read;
   (3) the two changes meet at no Python name, by `tools/names.py`'s reading of the changed Python files on both
   sides: no name whose definition both change; no use or definition of a name that one change alters in what the
-  other reaches; no use, in what one reaches, of a name an import in a file the other changes bound before and
-  binds otherwise or no longer. A use is matched by the name, or by another name that imports give it, anywhere
-  in that side's tree. A changed `*` import, or changed Python that does not parse, meets everything. The match is
-  by name alone, so it errs towards a review;
+  other reaches; and no name that a file one changes bound before and binds otherwise now, by its imports and
+  definitions of the name in order (`names.bindings()`: an import removed, pointed at another module, or moved past
+  another binding of the name), where the other changes that name or the name an import of it stands for, or uses
+  it in what it reaches. A use is matched by the name, or by another name that imports give it, anywhere in that
+  side's tree, through however many. A file with a `*` import on either side whose bindings change at all, or
+  changed Python that does not parse, meets everything. The match is by name alone, so it errs towards a review;
   (4) `verify`'s record names a tree, by its full id, whose key is the new tree's.
-  A stamp never carries without its base, from its own base, or for its own tree (the 2026-12-09 case). The stamp
+  A stamp never carries without its base, to the empty tree the push check measures from when origin has no
+  `main`, from its own base, or for its own tree (the 2026-12-09 case). The stamp
   is not rewritten when it carries: `stamp()` stays its one writer, and a later move of `origin/main` is measured
   from the stamp's own base again. A stamp that does not carry is stale, and the change is reviewed again.
 - **What holds a push to it.** The `review-stamp` check in `tools/check/reviewed.py`, which `pre-push`

@@ -555,13 +555,17 @@ def unmoved(held: dict, key: str, base: str) -> str:
     from the stamp's base to this one is a path the change changes; the change from this base is the one that was
     read, row for row, each path with the same modes and contents on both sides, so its patch is byte for byte the
     one the review read; the two changes meet at no Python name, as meeting() asks; and verify passed this tree, docs/
-    aside. It never carries without a base, from the stamp's own base, or for the stamp's own tree: one tree from
-    two bases is the case of the 2026-12-09 ruling, and its diff from the new base undoes what main changed.
+    aside. It never carries without a base, to the empty tree the push check measures from when origin has no main,
+    from the stamp's own base, or for the stamp's own tree: one tree from two bases is the case of the 2026-12-09
+    ruling, and its diff from the new base undoes what main changed.
     """
     was_key, was_base = held["key"], held["base"]
     if not base or was_base == base or was_key == key:
         return "a stamp carries only to another tree from another base"
     try:
+        # The push check measures from the empty tree when origin has no main: there is no main to carry it to.
+        if base == git("mktree", stdin="").strip():
+            return f"there is no {MAIN} to carry it to"
         if not (is_tree(was_key) and is_tree(was_base)):
             return "the stamp does not name its tree and its base by the full ids of trees"
         why = moved_apart(was_base, was_key, base, key)
@@ -625,15 +629,17 @@ def meeting(their_start: str, their_end: str, start: str, key: str) -> str:
     Python name, in a clause; "" where they do not.
 
     They meet when both change a definition of one name; when a line that one of them reaches uses or defines a name
-    the other changes; or when a line that one reaches uses a name that an import in a file the other changes bound
-    before it and binds otherwise now, or no longer, as names.binds() reads it: a re-export pointed at another
-    definition. A file whose `from module import *` changes may bind any name anew, so it meets everything. A use is
-    matched by the name, or by another name that imports give it in any Python file of that side's tree, through
-    however many of them. A name is changed when its definition holds a changed line, as names.touched() finds it. A
-    change reaches the lines it changes, on each side, and each definition that holds one, but a class or function
-    whose changed lines all lie in a definition inside it reaches only that one. Matched by the name alone, so a
-    name of another module meets too: it errs towards a review. A changed Python file that does not parse, or is a
-    link, meets everything too.
+    the other changes; or when a file one of them changes binds a name it bound before otherwise than before, by
+    names.bindings(): its imports and definitions of the name, in order, outside any function or class (an import
+    removed, pointed at another module, or moved past another binding of the name), and the other changes that name,
+    or the name an import of it stands for, or another name imports give one of those, or uses it in a line it
+    reaches. A file with a `from module import *` on either side whose bindings change at all may bind any name
+    anew, so it meets everything. A use is matched by the name, or by another name that imports give it in any
+    Python file of that side's tree, through however many of them. A name is changed when its definition holds a
+    changed line, as names.touched() finds it. A change reaches the lines it changes, on each side, and each
+    definition that holds one, but a class or function whose changed lines all lie in a definition inside it reaches
+    only that one. Matched by the name alone, so a name of another module meets too: it errs towards a review. A
+    changed Python file that does not parse, or is a link, meets everything too.
     """
     theirs, ours = reach(their_start, their_end), reach(start, key)
     if isinstance(theirs, str) or isinstance(ours, str):
@@ -649,6 +655,14 @@ def meeting(their_start: str, their_end: str, start: str, key: str) -> str:
     if found:
         name, path, line = found
         return f"the change uses or defines `{name}`, which {MAIN} changed since, at {path}:{line}"
+    found = anew(theirs[1], ours[0], their_end)
+    if found:
+        name, root = found
+        return f"an import {MAIN} changed since binds `{name}` anew, as `{root}`, which the change changes"
+    found = anew(ours[1], theirs[0], key)
+    if found:
+        name, root = found
+        return f"an import the change changes binds `{name}` anew, as `{root}`, which {MAIN} changed since"
     found = met_at(theirs[1], ours[2])
     if found:
         name, path, line = found
@@ -673,16 +687,16 @@ def reach(start: str, key: str) -> tuple[set[str], set[str], Reached] | str:
     rebound: set[str] = set()
     reached: Reached = []
     for path in moved:
-        bound: list[tuple[dict, list]] = []
+        bound: list[list[tuple[str, tuple]]] = []
         for tree, spans in zip((start, key), lines_of(start, key, path), strict=True):
             held = tree_facts(tree)
             if path not in held:
-                bound.append(({}, []))
+                bound.append([])
                 continue  # not on this side: the diff adds it, or removes it
             facts = held[path]
             if facts is None:
                 return f"{path} is changed Python whose names cannot be read"
-            bound.append(names.binds(facts))
+            bound.append(names.bindings(facts))
             spans = [span for span in spans if span]
             lines = {line for span in spans for line in span}
             touched |= names.touched(facts, spans)
@@ -693,10 +707,16 @@ def reach(start: str, key: str) -> tuple[set[str], set[str], Reached] | str:
             }
             kept = [range(first, last + 1) for first, last in defs if outside(first, last, defs, lines)]
             reached.append((tree, path, facts, spans + kept))
-        (was, was_starred), (now, now_starred) = bound
-        if was_starred and sorted(was_starred) != sorted(now_starred):
-            return f"{path} changes a `*` import, which may bind any name anew"
-        rebound |= {name for name, ways in was.items() if sorted(ways, key=repr) != sorted(now.get(name, []), key=repr)}
+        if bound[0] != bound[1] and any(name == "*" for side in bound for name, _ in side):
+            return f"{path} changes imports or definitions beside a `*` import, which may bind any name anew"
+        # Each name's bindings in order: of two, which binds it turns on where each stands. A name the file did not
+        # bind before is not bound anew: no use of it there reached anything.
+        was, now = ({name: [how for named, how in side if named == name] for name, _ in side} for side in bound)
+        for name, before in was.items():
+            after = now.get(name, [])
+            if before != after:
+                # The name each import of it stands for in its module, as `area` for `from sample import area as size`.
+                rebound |= {name, *(how[3] for how in before + after if how[0] == "import" and how[3])}
     return touched, rebound, reached
 
 
@@ -705,6 +725,16 @@ def outside(first: int, last: int, defs: set[tuple[int, int]], lines: set[int]) 
     `defs` inside it: then the definition reaches its whole span, as a class edited at its own level does."""
     inner = [(low, high) for low, high in defs if (low, high) != (first, last) and first <= low and high <= last]
     return any(first <= line <= last and not any(low <= line <= high for low, high in inner) for line in lines)
+
+
+def anew(rebound: set[str], touched: set[str], tree: str) -> tuple[str, str] | None:
+    """The first name of `rebound` that is a name of `touched`, or another name imports in `tree` give one, through
+    however many: the name and the name of `touched` it stands for. None when there is none."""
+    others = aliases(tree, frozenset(touched))
+    for name in sorted(rebound):
+        if name in touched or name in others:
+            return name, others.get(name, name)
+    return None
 
 
 def met_at(wanted: set[str], reached: Reached) -> tuple[str, str, int] | None:
