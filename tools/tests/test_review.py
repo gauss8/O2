@@ -67,6 +67,15 @@ BEFORE = {
 }
 AFTER = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return abs(w * h)\n'}
 HOUSED = {"crates/sample/src/lib.rs": "pub fn one() -> u32 {\n    2\n}\n"}
+# Why a stamp does not carry where main changes a file with a `*` import.
+STARRED = "tools/stars.py changes imports or definitions beside a `*` import, which may bind any name anew"
+# Files of a base that call area() where a change of main's may reach: a class at its own level, on a line its edit
+# leaves as it was, and a value between two others.
+BOX = (
+    "from sample import area\n\n\nclass Box:\n    if area(\n        1, 2\n    ):\n        SIDE = 1\n\n"
+    "    def side(self):\n        return 1\n"
+)
+VALUES = "from sample import area\n\nA = 1\nB = area(1, 2)\nC = 3\n"
 # A report in the bug-reviewer brief's shape with no finding, and one with a finding; `{word}` is the diff's.
 GOOD = "I read the diff.\n\n```text\nDiff end: {word}\n\nFindings: none\n\nUnread: none\n\nFault: none\n```"
 FOUND = """\
@@ -979,9 +988,15 @@ LONG = [
     '    """The area of a rectangle."""',
     "    return abs(w * h)",
     "",
-    *(f"# note {number}" for number in range(5, 16)),
+    *(f"# note {number}" for number in range(5, 46)),
 ]
 NAMED = "tools/sample.py:3"
+
+
+def added(many: int) -> dict[str, str]:
+    """LONG with `many` lines added right after its line 3, the line NAMED names."""
+    lines = [*LONG[:3], *(f"# added {number}" for number in range(many)), *LONG[3:]]
+    return {"tools/sample.py": "\n".join(lines) + "\n"}
 
 
 def edited(*lines: int, more: dict[str, str] | None = None) -> dict[str, str]:
@@ -1070,11 +1085,22 @@ class OneReading(Review):
     def test_a_fix_of_more_lines_than_the_limit_is_read_a_second_time_however_near(self) -> None:
         # Lines added right after the line named, one more than the limit allows.
         many = review.FIX_LINES + 1
-        lines = [*LONG[:3], *(f"# added {number}" for number in range(many)), *LONG[3:]]
-        self.twice({"tools/sample.py": "\n".join(lines) + "\n"}, f"they change {many} lines, more than")
+        self.twice(added(many), f"they change {many} lines, more than")
+
+    def test_a_fix_of_as_many_lines_as_the_limit_at_the_line_named_is_read_by_nobody(self) -> None:
+        self.once(added(review.FIX_LINES), NAMED)
+
+    def test_fifty_lines_of_fixes_at_the_line_named_are_read_a_second_time(self) -> None:
+        # The dev's rule for #191 (2026-12-15): no fix of 50 lines or more goes unread, however near.
+        self.twice(added(50), "they change 50 lines, more than")
+
+    def test_forty_nine_lines_of_fixes_at_the_line_named_are_read_by_nobody(self) -> None:
+        self.once(added(49), NAMED)
 
     def test_a_fix_inside_the_lines_a_finding_names_is_read_by_nobody(self) -> None:
-        self.once(edited(12), "tools/sample.py:2-12")
+        # The fix is past the reach of the range's first line, so only its last line holds it.
+        last = 2 + review.FIX_REACH + 1
+        self.once(edited(last), f"tools/sample.py:2-{last}")
 
     def test_a_repository_that_colours_its_diffs_gives_the_same_answer(self) -> None:
         self.git("config", "color.diff", "always")
@@ -1084,14 +1110,20 @@ class OneReading(Review):
         self.once(edited(3), "./tools/sample.py:3")
 
     def test_fixes_at_each_reviewers_own_findings_are_read_by_neither(self) -> None:
-        out = self.fixed(edited(3, 14), {OTHERS[0]: (NAMED,), OTHERS[1]: ("tools/sample.py:14",)})
+        # The two lines are further apart than the reach: each fix is near one reviewer's finding alone.
+        far = 3 + review.FIX_REACH + 1
+        out = self.fixed(edited(3, far), {OTHERS[0]: (NAMED,), OTHERS[1]: (f"tools/sample.py:{far}",)})
         for vendor in OTHERS:
             self.assertIn(f"{vendor} does not read again", out)
         self.assertEqual(sorted(found["vendor"] for found in self.stamp()["unread_back"]), sorted(OTHERS))
 
     def test_a_finding_marked_fixed_with_no_change_near_it_is_read_a_second_time(self) -> None:
-        why = "finding 2 names tools/sample.py:14, and they change no line within"
-        self.twice(edited(3), why, NAMED, "tools/sample.py:14")
+        far = 3 + review.FIX_REACH + 1
+        why = f"finding 2 names tools/sample.py:{far}, and they change no line within {review.FIX_REACH} of it"
+        self.twice(edited(3), why, NAMED, f"tools/sample.py:{far}")
+
+    def test_a_finding_marked_fixed_with_a_change_at_the_reach_of_it_is_read_by_nobody(self) -> None:
+        self.once(edited(3), NAMED, f"tools/sample.py:{3 + review.FIX_REACH}")
 
     def test_a_range_to_a_huge_line_is_held_as_its_ends(self) -> None:
         self.once(edited(3), f"tools/sample.py:3-{10**15}")
@@ -1114,11 +1146,13 @@ class OneReading(Review):
         self.once(fix, "tools/file[1].py:3", "tools/file1.py:40", start=start)
 
     def test_hunks_git_would_join_by_its_configuration_are_held_apart(self) -> None:
-        self.git("config", "diff.interHunkContext", "30")
-        body = "".join(f"line {number}\n" for number in range(1, 46))
-        fix = body.replace("line 3\n", "line 3 fixed\n").replace("line 30\n", "line 30 fixed\n")
+        # Two changes with a line between them past the reach of both, which a joined hunk would hold.
+        far = 3 + 2 * review.FIX_REACH + 2
+        self.git("config", "diff.interHunkContext", str(far))
+        body = "".join(f"line {number}\n" for number in range(1, far + 10))
+        fix = body.replace("line 3\n", "line 3 fixed\n").replace(f"line {far}\n", f"line {far} fixed\n")
         start = {"tools/sample.py": body}
-        self.once({"tools/sample.py": fix}, NAMED, "tools/sample.py:30", start=start)
+        self.once({"tools/sample.py": fix}, NAMED, f"tools/sample.py:{far}", start=start)
 
     def set_env(self, **given: str) -> Callable[[], None]:
         """What sets `given` in the environment for the rest of the test, as a lead's shell may have it set."""
@@ -1133,9 +1167,11 @@ class OneReading(Review):
     def test_context_the_environment_asks_for_is_never_counted_as_changed(self) -> None:
         body = "".join(f"line {number}\n" for number in range(1, 46))
         fix = {"tools/sample.py": body.replace("line 10\n", "line 10 fixed\n")}
-        why = "finding 2 names tools/sample.py:17, and they change no line within"
+        # Past the reach of line 10, the line changed, and within it of line 13, the last line of 3 of context.
+        far = 10 + review.FIX_REACH + 2
+        why = f"finding 2 names tools/sample.py:{far}, and they change no line within"
         between = self.set_env(GIT_DIFF_OPTS="--unified=3")
-        places = ("tools/sample.py:10", "tools/sample.py:17")
+        places = ("tools/sample.py:10", f"tools/sample.py:{far}")
         self.twice(fix, why, *places, start={"tools/sample.py": body}, between=between)
 
     def test_a_literal_path_the_environment_asks_for_still_finds_its_file(self) -> None:
@@ -1147,11 +1183,13 @@ class OneReading(Review):
         self.twice({"tools/blob.bin": "\0two\n"}, why, "tools/blob.bin:1", start=start)
 
     def test_a_fix_another_reviewer_read_back_still_counts_as_near(self) -> None:
-        # OTHERS[1] read its fix at line 3 back; OTHERS[0] has read once, and its fix at line 14 is not read back.
-        # The diff from the tree OTHERS[0] read holds both fixes, and both are at a line a finding named.
+        # OTHERS[1] read its fix at line 3 back; OTHERS[0] has read once, and its fix at line `far` is not read
+        # back. The diff from the tree OTHERS[0] read holds both fixes, and both are at a line a finding named,
+        # further apart than the reach.
+        far = 3 + review.FIX_REACH + 1
         self.change(edited())
         first = review.key_of(verify.working_tree())
-        self.change(edited(3, 14))
+        self.change(edited(3, far))
         now = review.key_of(verify.working_tree())
         reviewer = {"brief": review.BUG, "waived": ""}
         state = {
@@ -1161,7 +1199,7 @@ class OneReading(Review):
             },
             "findings": [
                 {"n": n, "vendor": vendor, "path": "tools/sample.py", "line": line, "key": first, "outcome": "fixed"}
-                for n, vendor, line in ((1, OTHERS[1], 3), (2, OTHERS[0], 14))
+                for n, vendor, line in ((1, OTHERS[1], 3), (2, OTHERS[0], far))
             ],
         }
         for found in state["findings"]:
@@ -1364,8 +1402,8 @@ class Stamp(Review):
         code, out = self.main("--status")
         self.assertEqual(code, 0, out)
 
-    def with_origin(self) -> None:
-        """Give the scratch repository an origin to push to and ask, and commit the change on the branch."""
+    def with_origin(self, change: dict[str, str] = AFTER) -> None:
+        """Give the scratch repository an origin to push to and ask, and commit `change` on the branch."""
         origin = self.folder / "origin.git"
         launch.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
         self.git("remote", "add", "origin", origin.as_posix())
@@ -1374,7 +1412,7 @@ class Stamp(Review):
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop(reviewed.PUSHED, None)
         self.addCleanup(reviewed.commits.origin_main.cache_clear)
-        self.put(AFTER)
+        self.put(change)
         self.git("add", "--all")
         self.git("commit", "-q", "-m", f"Issue #{NUMBER}: give area() a docstring")
         self.change({})
@@ -1441,6 +1479,281 @@ class Stamp(Review):
         again = self.assert_stamped(out)
         self.assertEqual(again["base"], review.key_of(landed))
         self.assertEqual(self.pushed(), [])
+
+    def stamped_then_moved(
+        self, base: dict[str, str] | None = None, change: dict[str, str] = AFTER
+    ) -> tuple[str, dict]:
+        """Stamp `change` on the branch from origin/main, with `base` landed on it first; return that commit and the
+        stamp."""
+        if base:
+            self.put(base)
+            self.git("add", "--all")
+            self.git("commit", "-q", "-m", "Sample: more of the base")
+            self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.with_origin(change)
+        first = self.git("rev-parse", "origin/main")
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        return first, self.assert_stamped(out)
+
+    def rebuilt(self, first: str, name: str, landed: dict[str, str], branch: dict[str, str]) -> tuple[int, str]:
+        """Land `landed` on a main from `first`, as origin/main here, then check out a branch on it holding `branch`
+        as its change, and record that verify passed it, as a rebase onto the new main and a verify run would leave
+        it. Return what --status returns and prints."""
+        self.git("switch", "-q", "-c", f"main-{name}", first)
+        self.put(landed)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Sample: main lands {name}")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "-c", f"{NUMBER}-{name}")
+        self.put(branch)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Issue #{NUMBER}: give area() a docstring")
+        self.change({})
+        return self.main("--status")
+
+    def test_a_stamp_carries_across_a_clean_rebase_onto_a_main_that_changed_other_files(self) -> None:
+        first, held = self.stamped_then_moved()
+        landed = self.main_lands()
+        self.git("rebase", "-q", "origin/main")
+        key, base = review.key_of(self.git("rev-parse", "HEAD^{tree}")), review.key_of(landed)
+        self.assertNotEqual((key, base), (held["key"], held["base"]))
+        # Not before verify has passed the rebased tree.
+        code, out = self.main("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify has not passed this tree: once it has, the stamp carries", out)
+        hits = self.pushed()
+        self.assertEqual([hit.rule for hit in hits], ["review-stamp"], hits)
+        self.assertIn("verify has not passed this tree", hits[0].message)
+        self.change({})
+        self.assertEqual(review.standing(key, base), (review.STAMPED, held))
+        code, out = self.main("--status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the stamp carries to this tree", out)
+        self.assertIn(f"its review read tree {held['key'][:12]} from base {held['base'][:12]}", out)
+        self.assertEqual(self.pushed(), [])
+        # The step runs no reviewer, and the stamp is left as its review wrote it.
+        calls = len(self.runs.calls)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertIn("carried across a moved base", out)
+        self.assertEqual(len(self.runs.calls), calls)
+        self.assertEqual(self.stamp(), held)
+        self.assertEqual(review.key_of(first), held["base"])
+
+    def test_a_stamp_does_not_carry_where_main_and_the_change_meet(self) -> None:
+        # Files main does not change give area() other names, one through another; and call it from a class, and
+        # between two values.
+        first, held = self.stamped_then_moved(
+            {
+                "tools/shapes.py": "from sample import area as size\n",
+                "tools/facade.py": "from shapes import size as measure\n",
+                "tools/box.py": BOX,
+                "tools/values.py": VALUES,
+                "tools/twin.py": "from values import (\n    area as twin,\n)\n",
+                "tools/sizes.py": "size = 1\n",
+                "tools/far.py": "from sizes import (\n    size as far,\n)\n",
+                "tools/plain.py": "PLAIN = 1\n",
+                "tools/calc.py": "import other as calc\n\nRESULT = calc.area(-2, 3)\n",
+                "tools/check.py": "from sample import area\n\nassert area(\n    1, 2\n) <= 2\n",
+            }
+        )
+        # git set to hide every Python line from a diff, and to join hunks across 30 lines: neither changes an answer.
+        (self.root / ".git" / "info").mkdir(exist_ok=True)
+        (self.root / ".git" / "info" / "attributes").write_text("*.py diff=same\n", encoding="utf-8")
+        self.git("config", "diff.same.textconv", "true")
+        self.git("config", "diff.interHunkContext", "30")
+        after = AFTER["tools/sample.py"]
+        cases = {
+            # Main changed the file the change changes, though the change's own lines are as they were read.
+            "same-path": (
+                {"tools/sample.py": BEFORE["tools/sample.py"] + "\n\nSIDES = 4\n"},
+                {"tools/sample.py": after + "\n\nSIDES = 4\n"},
+                f"{review.MAIN} changed tools/sample.py since, and so does the change",
+            ),
+            # Main calls the name the change changes.
+            "caller": (
+                {"tools/landed.py": "from sample import area\n\nLANDED = area(2, 3)\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/landed.py:3",
+            ),
+            # Main calls it under another name, which a file main does not change gives it.
+            "caller-by-alias": (
+                {"tools/landed.py": "from shapes import size\n\nLANDED = size(2, 3)\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/landed.py:3",
+            ),
+            # Main calls it under a name that two imports give it.
+            "caller-by-two-aliases": (
+                {"tools/landed.py": "from facade import measure\n\nLANDED = measure(2, 3)\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/landed.py:3",
+            ),
+            # Main edits a class at its own level and in a method: the class reaches its call on an unchanged line.
+            "class": (
+                {"tools/box.py": BOX.replace("1, 2", "1, 3").replace("return 1", "return 2")},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/box.py:5",
+            ),
+            # Main points an import at the module whose definition the change changes, off the alias's own line.
+            "binds-changed": (
+                {"tools/twin.py": "from sample import (\n    area as twin,\n)\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/twin.py:2",
+            ),
+            # Main points an import at a module that gives the name the change changes another name.
+            "binds-through-alias": (
+                {"tools/far.py": "from shapes import (\n    size as far,\n)\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at tools/far.py:2",
+            ),
+            # Main points a module's other name at the module the change changes, and its caller keeps its line.
+            "module-alias": (
+                {"tools/calc.py": "import sample as calc\n\nRESULT = calc.area(-2, 3)\n"},
+                AFTER,
+                "tools/calc.py binds the module name `calc` otherwise, through which any name may be used",
+            ),
+            # Main changes an argument of a call of many lines, on a line that does not name what it calls.
+            "argument": (
+                {"tools/check.py": "from sample import area\n\nassert area(\n    -3, 2\n) <= 2\n"},
+                AFTER,
+                f"what {review.MAIN} changed since uses or defines `area`, which the change changes, at "
+                "tools/check.py:3",
+            ),
+            # Main defines a name the change calls.
+            "callee": (
+                {"tools/landed.py": "def abs(value):\n    return value\n"},
+                AFTER,
+                f"the change uses or defines `abs`, which {review.MAIN} changed since, at tools/sample.py:",
+            ),
+            # The rebase changed the change: a file of it edited, as a conflict resolved would.
+            "edited": (
+                {"tools/landed.py": "LANDED = True\n"},
+                {"tools/sample.py": after.replace("abs(w * h)", "w * h")},
+                "the change from the new base is not the one its review read",
+            ),
+            "unparsed": (
+                {"tools/landed.py": "def (:\n"},
+                AFTER,
+                "tools/landed.py is changed Python whose names cannot be read",
+            ),
+        }
+        for name, (landed, branch, why) in cases.items():
+            with self.subTest(case=name):
+                code, out = self.rebuilt(first, name, landed, branch)
+                self.assertEqual(code, 1, out)
+                self.assertIn("the stamp is stale: the stamp's review read tree", out)
+                self.assertIn(f"the stamp does not carry across, as {why}", out)
+        # The nearby case that carries: main lands a file, and edits another, neither naming what the change changes.
+        landed = {
+            "tools/landed.py": "def side():\n    return 2\n",
+            "tools/plain.py": "PLAIN = 2\n",
+        }
+        code, out = self.rebuilt(first, "apart", landed, AFTER)
+        self.assertEqual(code, 0, out)
+        self.assertIn("the stamp carries to this tree", out)
+        self.assertEqual(self.stamp(), held)
+
+    def test_a_stamp_does_not_carry_where_main_points_a_name_the_change_calls_elsewhere(self) -> None:
+        # The change calls shapes.size(), which is sample's area(), and math's sqrt().
+        user = "from math import sqrt\n\nfrom shapes import size\n\n\ndef total():\n    return 1\n"
+        change = {"tools/user.py": user.replace("return 1", "return size(1, 2) + sqrt(4)")}
+        first, held = self.stamped_then_moved(
+            {
+                "tools/shapes.py": "from sample import (\n    area as size,\n)\n",
+                "tools/other.py": "def area(w, h):\n    return w * h * 2\n",
+                "tools/roots.py": "from math import sqrt\n\nROOT = sqrt(4)\n",
+                "tools/stars.py": "from sample import *\n",
+                "tools/local.py": "from other import area as size\n\n\ndef size(w, h):\n    return 0\n",
+                "tools/bridge.py": "import other as calc\n",
+            },
+            change,
+        )
+        cases = {
+            # Main points the import at another module on a line that is not the alias's own.
+            "rebound": (
+                {"tools/shapes.py": "from other import (\n    area as size,\n)\n"},
+                f"the change uses `size`, which an import {review.MAIN} changed since binds anew, at tools/user.py:7",
+            ),
+            "star": ({"tools/stars.py": "from other import *\n"}, STARRED),
+            # A `*` import added where there was none.
+            "star-added": (
+                {"tools/roots.py": "from math import sqrt\nfrom other import *\n\nROOT = sqrt(4)\n"},
+                STARRED.replace("stars", "roots"),
+            ),
+            # An import beside a `*` import, which may decide which of two bindings of a name wins.
+            "star-order": ({"tools/stars.py": "from other import area\nfrom sample import *\n"}, STARRED),
+            # An import moved past the file's own definition of the name, which now binds it in its place.
+            "moved": (
+                {"tools/local.py": "def size(w, h):\n    return 0\n\n\nfrom other import area as size\n"},
+                "",
+            ),
+            # A module's other name pointed at another module, which a file neither change touches may call through.
+            "module": (
+                {"tools/bridge.py": "import sample as calc\n"},
+                "tools/bridge.py binds the module name `calc` otherwise, through which any name may be used",
+            ),
+            # A second import of the name, which now binds it in place of the first.
+            "shadowed": (
+                {"tools/shapes.py": "from sample import (\n    area as size,\n)\nfrom other import area as size\n"},
+                f"the change uses `size`, which an import {review.MAIN} changed since binds anew, at tools/user.py:7",
+            ),
+        }
+        for name, (landed, why) in cases.items():
+            with self.subTest(case=name):
+                code, out = self.rebuilt(first, name, landed, change)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"the stamp does not carry across, as {why}", out)
+        # The nearby case that carries: main imports one more name on a line that imports sqrt, which still binds it.
+        roots = "from math import floor, sqrt\n\nROOT = sqrt(4)\nLOW = floor(1.5)\n"
+        code, out = self.rebuilt(first, "extended", {"tools/roots.py": roots}, change)
+        self.assertEqual(code, 0, out)
+        self.assertIn("the stamp carries to this tree", out)
+
+    def test_a_stamp_whose_tree_or_base_is_no_tree_does_not_carry(self) -> None:
+        first, held = self.stamped_then_moved()
+        self.main_lands()
+        self.git("rebase", "-q", "origin/main")
+        self.change({})
+        path = review.kept(review.STAMP)
+        cases = {
+            "not text": {"key": 1, "base": 2},
+            "no tree": {"base": "f" * 40},
+            "revisions": {"key": "HEAD^{tree}", "base": "origin/main^{tree}"},
+            "a tag of a full id's length": {"key": "a" * 64},
+        }
+        self.git("tag", "a" * 64, held["key"])
+        for case, given in cases.items():
+            with self.subTest(case=case):
+                path.write_text(json.dumps({**held, **given}), encoding="utf-8")
+                code, out = self.main("--status")
+                self.assertEqual(code, 1, out)
+                self.assertIn("the stamp is stale", out)
+                self.assertEqual([hit.rule for hit in self.pushed()], ["review-stamp"])
+        path.write_text(json.dumps(held), encoding="utf-8")
+        self.assertEqual(self.main("--status")[0], 0)
+        # Nor to the empty tree the push check measures from when origin has no main, though the two changes are apart.
+        blob = {name: review.git("hash-object", "-w", "--stdin", stdin=f"# {name}\n").strip() for name in ("A", "N")}
+
+        def tree(*rows: str) -> str:
+            return review.git("mktree", stdin="".join(f"100644 blob {blob[row]}\t{row}.md\n" for row in rows)).strip()
+
+        empty, alone = tree(), tree("N")
+        verify.record_path().write_text(f"{alone} {self.git('rev-parse', 'HEAD')} 0\n", encoding="utf-8")
+        apart = {**held, "key": tree("A", "N"), "base": tree("A")}
+        self.assertEqual(review.unmoved(apart, alone, empty), f"there is no {review.MAIN} to carry it to")
+        # Nor where verify's record names its tree by a revision.
+        verify.record_path().write_text(f"HEAD {self.git('rev-parse', 'HEAD')} 0\n", encoding="utf-8")
+        code, out = self.main("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify has not passed this tree", out)
 
     def test_no_stamp_is_written_when_the_base_moved_while_the_change_was_read(self) -> None:
         # The branch already holds origin's newer main, and this checkout's origin/main is behind it until a fetch

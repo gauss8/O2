@@ -1536,18 +1536,20 @@ the gate was not tried.
   they call for (Tyler, 2026-12-15, issue #192). Its fixes are named on the stamp as not read back, and no
   reviewer reads in its place; Gemini's `house-reviewer` reads again as "The house review" above says. The
   call is `calls_for()` in `tools/review.py`, which holds this rule and is stated in step 4 of its
-  docstring. The fixes call for a second reading when any of these holds: (1) they change more than 20 lines,
-  added and removed counted; (2) they change a line more than 5 lines from every line named by a finding marked
-  fixed, whichever reviewer raised it, where a finding that names a range, `path:10-20`, names each line of it;
-  a file no such finding names counts as far, and so does a binary file and a file whose mode changed; (3) one
-  of the reviewer's own findings marked fixed has no changed line within 5 lines of it, which is a fix made
-  elsewhere or not at all. Two kinds of file are left out of the line count in (1) and of the far test in (2),
-  so they never call for a reading by size or reach (Tyler, 2026-12-15, issue #190): any change under
+  docstring. The fixes call for a second reading when any of these holds: (1) they change 50 lines or more,
+  added and removed counted (`FIX_LINES` is 49); (2) they change a line more than 30 lines (`FIX_REACH`) from
+  every line named by a finding marked fixed, whichever reviewer raised it, where a finding that names a range,
+  `path:10-20`, names each line of it; a file no such finding names counts as far, and so does a binary file
+  and a file whose mode changed; (3) one of the reviewer's own findings marked fixed has no changed line within
+  30 lines of it, which is a fix made elsewhere or not at all. The 49 and 30 are the lead's pick by Tyler's rule
+  (2026-12-15, issue #191): the measured option that skips the most second readings and leaves unread no fixed
+  finding of a second reading of 50 lines of fixes or more. Two kinds of file are left out of the line count in
+  (1) and of the far test in (2), so they never call for a reading by size or reach (Tyler, 2026-12-15, issue #190): any change under
   `tools/tests/`, deleted lines and deleted files included; and a copy under `.claude/skills/` whose source
   under `.agents/skills/` the same fixes also change, when the copy's new blob equals its source's. A file that
   any finding marked fixed names, on any tree, is never left out, including a finding raised in another
   reviewer's second reading. A left-out file is still held to the mode and binary checks, and (3) is unchanged:
-  a finding that names a test file still needs a changed line within 5 lines of it. When any file is left out,
+  a finding that names a test file still needs a changed line within 30 lines of it. When any file is left out,
   the not-due reason ends "; N lines of tests and skill copies left out". When none of (1) to (3) holds, it does
   not read again: its report says so and why, and the stamp names its fixes under "fixed, and not read back by
   the reviewer that raised it". There is never a third reading
@@ -1571,28 +1573,51 @@ the gate was not tried.
   and each reading. Its key is the hash of the tree with `docs/` left out, so an edit under `docs/` leaves
   it standing and any other edit makes it stale. The base is the key of the tree where the branch left
   `origin/main`, with `docs/` left out the same way. A stamp for this tree measured from another base is
-  stale too (Tyler, 2026-12-09): one tree can be reached from two bases, and a branch that merges a newer
-  `main` keeping its own side of every file has the stamped tree while the push undoes what `main` landed.
+  stale too (Tyler, 2026-12-09), unless it carries to the tree as below: one tree can be reached from two
+  bases, and a branch that merges a newer `main` keeping its own side of every file has the stamped tree
+  while the push undoes what `main` landed.
   A record with no base is no stamp, so a change stamped before this rule is reviewed again. With no base to
   measure from, no stamp stands. A review whose base moved while its readers read writes no stamp, since a
   fetch can move the base with the tree unchanged; `--restart` then reads the change from the new base.
   The cost, which Tyler asked the design to state: a branch built on another branch's commits. When the
   first lands and the second takes in `main`, its tree is unchanged and its base has moved, so its stamp
-  goes stale though both changes were read.
+  goes stale though both changes were read. A carry, below, does not reach that case.
+  A stamp carries to another base (Tyler, 2026-12-15, issue #193). A stamp for a tree, measured from a base
+  that `origin/main` has since moved away from, stands for that tree when the four conditions below hold. They
+  are checked in this order, and the first that fails is named by `stale_why()`:
+  (2) no path that `origin/main` changed from the stamp's base to the new base, with `docs/` left out, is a
+  path the change changes;
+  (1) the change from the new base has the same raw diff rows as the one that was read (paths, modes and full
+  blob ids), so its patch is byte for byte the one read;
+  (3) the two changes meet at no Python name, by `tools/names.py`'s reading of the Python files each changes, read
+  whole on both sides: no name whose definition both change; no use or definition, anywhere in a file one changes,
+  of a name the other changes; and no name that a file one changes bound before and binds otherwise now, by its
+  imports and definitions of the name in order (`names.bindings()`: an import removed, pointed at another module, or
+  moved past another binding of the name), where the other changes that name or the name an import of it stands for,
+  or uses it in a file it changes. A use is matched by the name, or by another name that imports give it, anywhere
+  in that side's tree, through however many. Two changes that both rebind one name meet. A file that binds a module
+  name otherwise, or one with a `*` import on either side whose bindings change at all, or changed Python that does
+  not parse, meets everything. The match is by name alone and by whole file, so it errs towards a review: a file one
+  side changes that only mentions a name the other changes keeps the stamp stale;
+  (4) `verify`'s record names a tree, by its full id, whose key is the new tree's.
+  A stamp never carries without its base, to the empty tree the push check measures from when origin has no
+  `main`, from its own base, or for its own tree (the 2026-12-09 case). The stamp
+  is not rewritten when it carries: `stamp()` stays its one writer, and a later move of `origin/main` is measured
+  from the stamp's own base again. A stamp that does not carry is stale, and the change is reviewed again.
 - **What holds a push to it.** The `review-stamp` check in `tools/check/reviewed.py`, which `pre-push`
   runs through `python tools/check --push`: a push whose tree has no stamp, or a stamp for another tree, or
-  for this tree measured from another base, is refused, so the push agent merges only what was reviewed. It
-  runs at a push alone, as the two git
-  checks there do, though it needs no network: the review comes after `verify`, so `verify` always runs
-  on a tree with no stamp yet. It reads the commit git gave the hook, which the hook names in
+  for this tree measured from another base that does not carry to it, is refused, so the push agent merges only
+  what was reviewed. It runs at a push alone, as the two git checks there do, though it needs no network: the
+  review comes after `verify`, so `verify` always runs on a tree with no stamp yet. It reads the commit git gave the hook, which the hook names in
   `O2_PUSHED`, and not whatever is checked out when it runs. It measures the change from the commit
   origin's `main` is at, which on a branch that holds it is where `tools/review.py` measures from. A
   branch that does not hold it gets no hit from this check: `main-held` refuses that push in the same
   run. With no `main` at origin the whole tree is the change. Whether a stamp stands for a tree and its base
   is decided in one place, `review.standing()`, which the check, `tools/doctor.py` and `review.py --status`
-  all ask. `stale_why()` says which of the two a stale stamp is for (another tree, or this tree from another
-  base), and the three print it. Where this checkout's `origin/main` is not where origin's `main` is, the
-  refusal says to run `git fetch origin` first and then `python tools/review.py`: the review measured from an
+  all ask. It is also where a stamp that carries to a new base is found to stand: `--status` and the review
+  step say so when it happens. `stale_why()` says why a stale stamp stands for no review of the change (another
+  tree, this tree from another base, or the first condition of a carry that fails), and the three print it. Where
+  this checkout's `origin/main` is not where origin's `main` is, the refusal says to run `git fetch origin` first and then `python tools/review.py`: the review measured from an
   older base. A record without its review, its time, its base and a reviewer or a waiver is no stamp.
 - **What needs none.** A push that changes only files under `docs/`: the diff leaves that folder out, as
   the key does, so the tree's key is the key of `main`'s.
@@ -1887,6 +1912,11 @@ From the stack study, and accepted by Tyler:
   in `tools/tests/test_review.py`; not tried in a live review.
 - A review in which a reviewer's fixes called for no second reading: built, and not tried in a live review. In the one
   live review run with this code (issue #163's own), the fixes changed 140 lines, so both reviewers read a second time.
+- A stamp that carries to a new base (issue #193). Built and tested in scratch repositories: the tests in
+  `tools/tests/test_review.py` cover a clean rebase onto a `main` that changed other files, and the cases that
+  stay stale. No stamp has yet carried across a real rebase in this repository. A non-Python file that `main`
+  changes and that the change's Python reads (a brief, a template) is held only by the path rule and by `verify`,
+  as the four conditions say.
 - `verify` itself on a Python older than 3.12, where the `tooltest` step refuses to run. None on this PC can run it:
   3.10 lacks `tomllib`, which `tools/pins.py` imports, and 3.11 is not installed. The refusal was tried only by the
   test in `tools/tests/test_verify.py` that raises the floor above the running Python, with a stand-in for
