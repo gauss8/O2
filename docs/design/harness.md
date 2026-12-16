@@ -1511,8 +1511,16 @@ the gate was not tried.
   fixed, whichever reviewer raised it, where a finding that names a range, `path:10-20`, names each line of it;
   a file no such finding names counts as far, and so does a binary file and a file whose mode changed; (3) one
   of the reviewer's own findings marked fixed has no changed line within 5 lines of it, which is a fix made
-  elsewhere or not at all. Otherwise it does not read again: its report says so and why, and the stamp names its
-  fixes under "fixed, and not read back by the reviewer that raised it". There is never a third reading
+  elsewhere or not at all. Two kinds of file are left out of the line count in (1) and of the far test in (2),
+  so they never call for a reading by size or reach (Tyler, 2026-12-15, issue #190): any change under
+  `tools/tests/`, deleted lines and deleted files included; and a copy under `.claude/skills/` whose source
+  under `.agents/skills/` the same fixes also change, when the copy's new blob equals its source's. A file that
+  any finding marked fixed names, on any tree, is never left out, including a finding raised in another
+  reviewer's second reading. A left-out file is still held to the mode and binary checks, and (3) is unchanged:
+  a finding that names a test file still needs a changed line within 5 lines of it. When any file is left out,
+  the not-due reason ends "; N lines of tests and skill copies left out". When none of (1) to (3) holds, it does
+  not read again: its report says so and why, and the stamp names its fixes under "fixed, and not read back by
+  the reviewer that raised it". There is never a third reading
   (`READINGS = 2`). What is still open after a reading goes to Tyler. A fix that no reading has read back is named
   when the stamp is written.
 - **A prose change.** When every path the change touches outside `docs/` is a `.md` file outside `crates/` and
@@ -1837,6 +1845,8 @@ From the stack study, and accepted by Tyler:
 - The evidence record (issue #130). No live run of the `pr-writer` with the lead's lines has been made. The push
   leg was tried with the model stood in for, in `tools/tests/test_land.py` and in a scratch clone. Whether the
   reuse saves anything is measured under issue #135; what is kept out of a reused line is issue #133.
+- The files that `calls_for()` leaves out under "After fixes" (issue #190): built, and tested with stand-in reviewers
+  in `tools/tests/test_review.py`; not tried in a live review.
 - A review in which a reviewer's fixes called for no second reading: built, and not tried in a live review. In the one
   live review run with this code (issue #163's own), the fixes changed 140 lines, so both reviewers read a second time.
 - `verify` itself on a Python older than 3.12, where the `tooltest` step refuses to run. None on this PC can run it:

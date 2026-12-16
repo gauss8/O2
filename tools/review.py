@@ -46,12 +46,17 @@ The next step is the first of these that applies:
        the place a finding named is checked by that finding, the lead's reproduction of it and verify, and a
        second reading costs minutes; a fix that grows or reaches elsewhere is code no reviewer has read, and
        that is where second readings found things: 325 of the 758 findings in the review log by 2026-12-14
-       were raised in one. calls_for() holds the rule. One whose findings were all dismissed does not read
-       again. There is no third reading. This holds for either brief, but a vendor of ONCE, Gemini, reads a
-       change once as a `bug-reviewer` whatever its fixes call for (Tyler, 2026-12-15): its second readings
-       raised little for their cost. It still reads every change first, and the stamp names its fixes as not
-       read back. No reviewer reads in its place: one that reads its own fixes again is given the whole diff
-       since it read, Gemini's fixes in it, and one with no fix of its own does not read again.
+       were raised in one. Left out of the count and of the files held to a named line, unless a finding
+       marked fixed names the file (Tyler, 2026-12-15, #190): any change under tools/tests/, which verify
+       runs, and a `.claude/skills/` copy left the same as its `.agents/skills/` source that the same fixes
+       change, which the `skill-copy` check holds. Tests added beside a fix helped call for 11 of the 16
+       second readings to 2026-12-15, and 2 of those readings' 79 findings were in tests. calls_for() holds
+       the rule. One whose findings were all dismissed does not read again. There is no third reading. This
+       holds for either brief, but a vendor of ONCE, Gemini, reads a change once as a `bug-reviewer` whatever
+       its fixes call for (Tyler, 2026-12-15): its second readings raised little for their cost. It still
+       reads every change first, and the stamp names its fixes as not read back. No reviewer reads in its
+       place: one that reads its own fixes again is given the whole diff since it read, Gemini's fixes in it,
+       and one with no fix of its own does not read again.
     5. The stamp is written, and the dismissals print for the lead's report to Tyler.
 
 While reviewers read side by side, each report is previewed as it comes in: once its run has ended, its
@@ -268,6 +273,7 @@ import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
 import names  # noqa: E402
+import skills  # noqa: E402
 import verify  # noqa: E402
 from briefs import SLOT as FAULT  # noqa: E402
 
@@ -312,6 +318,8 @@ READINGS = 2
 # may lie from a line a fixed finding named, before the reviewer reads them: step 4 of the docstring has why.
 FIX_LINES = 20
 FIX_REACH = 5
+# The tools' tests: calls_for() leaves a change to them out unless a fixed finding names the file.
+TESTS = "tools/tests/"
 # What git reads from the environment that would change which lines calls_for() is shown: the lines of context,
 # above `--unified`, and how a path given to it is matched.
 DIFF_ENV = (
@@ -1080,6 +1088,12 @@ def calls_for(state: dict, vendor: str, key: str) -> tuple[bool, str]:
     this reviewer last read, the diff's old side, names its lines here, read back by its own reviewer or not: its
     fix is in this diff either way. A hunk is held to the lines it changes there, and one that only adds to the
     line it adds after. A file no such finding names, a binary file and a file whose mode changes are far.
+
+    Two kinds of file are left out of the line count and of the files held to a named line (Tyler, 2026-12-15,
+    issue #190), unless a finding marked fixed names it, raised on any tree: a file under TESTS, whatever the
+    change to it, since verify runs the tests; and a copy under skills.COPY whose source under skills.SOURCE
+    the fixes change too, to the same bytes, since the `skill-copy` check holds the copy to its source and the
+    source is held here. A file left out is still held to the mode and binary checks.
     """
     start = last_key(state, vendor)
     scope = ("--", f"{HOUSED}/") if role(state["reviewers"][vendor]) == HOUSE else ()
@@ -1088,22 +1102,29 @@ def calls_for(state: dict, vendor: str, key: str) -> tuple[bool, str]:
     named: dict[str, list[tuple[int, int]]] = {}
     for found in fixed:
         named.setdefault(place(found["path"]), []).append((found["line"], found.get("through", found["line"])))
+    # A file a fixed finding of any tree names is never left out: a second reading's finding names its own tree.
+    kept = {place(found["path"]) for found in state["findings"] if found["outcome"] == "fixed"}
     plain = ("--no-ext-diff", "--no-color", "--no-renames")
+    # `--raw -z` gives each file as `:MODE MODE OBJECT OBJECT STATUS`, then its path; whole objects, unabbreviated.
+    raw_rows = git("diff", "--raw", "-z", "--no-abbrev", *plain, start, key, *scope).split("\0")
+    heads = {path: head.lstrip(":").split(" ") for head, path in zip(raw_rows[0::2], raw_rows[1::2], strict=False)}
+    objects = {path: head[3] for path, head in heads.items()}
+    left = {path for path in heads if path not in kept and left_out(path, objects)}
     rows = [row for row in git("diff", "--numstat", "-z", *plain, start, key, *scope).split("\0") if row]
     files = [row.split("\t", 2) for row in rows]
-    changed = sum(int(added) + int(removed) for added, removed, _ in files if added != "-")
+    lines = {path: int(added) + int(removed) for added, removed, path in files if added != "-"}
+    changed = sum(count for path, count in lines.items() if path not in left)
     if changed > FIX_LINES:
         return True, f"they change {changed} lines, more than {FIX_LINES}"
-    # `--raw -z` gives each file as `:MODE MODE OBJECT OBJECT STATUS`, then its path.
-    raw_rows = git("diff", "--raw", "-z", *plain, start, key, *scope).split("\0")
-    for head, path in zip(raw_rows[0::2], raw_rows[1::2], strict=False):
-        old, new = head.lstrip(":").split(" ")[:2]
+    for path, (old, new, *_) in heads.items():
         if old != new and "000000" not in (old, new):
             return True, f"they change the mode of {path}"
     touched: dict[str, list[int]] = {}
     for added, _, path in files:
         if added == "-":
             return True, f"they change {path}, a binary file, with no line to show"
+        if path in left:
+            continue
         if path not in named:
             return True, f"they change {path}, which no finding marked fixed names"
         # The path is a literal, never a pattern; and no hunk holds a line of context or is joined to another,
@@ -1126,7 +1147,18 @@ def calls_for(state: dict, vendor: str, key: str) -> tuple[bool, str]:
         if not any(low - FIX_REACH <= line <= high + FIX_REACH for line in touched.get(place(found["path"]), [])):
             where = f"{place(found['path'])}:{found['line']}"
             return True, f"finding {found['n']} names {where}, and they change no line within {FIX_REACH} of it"
-    return False, f"they change {changed} lines, each within {FIX_REACH} of a line a fixed finding names"
+    why = f"they change {changed} lines, each within {FIX_REACH} of a line a fixed finding names"
+    spared = sum(lines.get(path, 0) for path in left)
+    return False, why + (f"; {spared} lines of tests and skill copies left out" if left else "")
+
+
+def left_out(path: str, objects: dict[str, str]) -> bool:
+    """Whether calls_for() leaves `path` out, from what the fixes make of each file they change (`objects`, the
+    new object of each): a file under TESTS, or a copy under skills.COPY whose source is among them, the same."""
+    if path.startswith(TESTS):
+        return True
+    source = skills.SOURCE + path.removeprefix(skills.COPY)
+    return path.startswith(skills.COPY) and objects.get(source) == objects[path]
 
 
 def read_before(state: dict, vendor: str) -> list[str]:
