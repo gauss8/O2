@@ -180,10 +180,14 @@ in-process.
 `start()` and `stop()`. On Windows a started program gets no console window of its own (`CREATE_NO_WINDOW`); a start that
 asks for `DETACHED_PROCESS` or `CREATE_NEW_CONSOLE`, or that leaves its stdout or stderr to the caller, is refused,
 since a program with no window writes what it leaves to a console no one sees. `stop()` ends the program's whole
-tree on Windows. `verify` stops an interrupted step with each program it started, and `dispatch.py` stops a model
-run or a try the same way: a Ctrl+C in the caller's terminal no longer reaches the program. The rule `one-launch`
-holds this, and `python tools/check --list` prints its sentence; `tools/check/launches.py` refuses a direct
-`subprocess` or `os` launcher under `tools/` outside `launch.py`.
+tree on Windows, and kills it even when `taskkill` fails. `launch.on_ctrl_c(event)` sets `event` on a Ctrl+C in the
+process's console while its block runs. `verify` prints each step's output on a thread of its own and waits for the
+step in 0.2-second turns, so a Ctrl+C stops an interrupted step with each program it started. `dispatch.pool(workers)`
+runs the reviewers and the council's seats side by side; when its block ends by an exception, each run still waiting
+ends as `stopped`, and the pool waits for its threads. `dispatch.py` stops a model run or a try the same way: a
+Ctrl+C in the caller's terminal no longer reaches the program. The rule `one-launch` holds this, and
+`python tools/check --list` prints its sentence; `tools/check/launches.py` refuses a direct `subprocess` or `os`
+launcher under `tools/` outside `launch.py`, a name bound to either module included.
 
 The slow tier, run on request and never by `pre-push`: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
@@ -1897,6 +1901,9 @@ From the stack study, and accepted by Tyler:
   with stand-ins for `subprocess` in `tools/tests/`; no one has watched a landing or a review on the dev's screen with
   it. One measurement of 40 `git --version` runs on the dev's PC put the flag at about 15 ms more a start. The tools'
   tests timed 186 s and 138 s with it, 102 s and 135 s without, on a loaded machine: no clear difference was measured.
+  The Ctrl+C handler of `launch.on_ctrl_c` was tried by the lead on 2026-12-15 on the dev's PC, in a process with a
+  console of its own that sent itself a Ctrl+C: with the handler a pool's run ended in about 1.1 s on Python 3.12, 3.13
+  and 3.14; without it, the run ran its full 60 s on 3.12 and 3.13, and ended in about 2 s on 3.14.
 - The `lead` agent's live launch (issue #195, its fourth box). Nothing has shown yet that Claude Code accepts
   `.claude/agents/lead.md`. Once the change lands, the main agent starts one `lead` and checks the session log for its
   `agent_type`, its model and its loaded skill.

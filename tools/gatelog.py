@@ -203,10 +203,11 @@ def _stamp(kind: str, source: str, run: str) -> dict:
 
 def _launch() -> ModuleType:
     """tools/check/launch.py, the one way a tool starts a program, with tools/check on sys.path, so that a gate's
-    module beside it can be imported too. Loaded where a program is started, never by a hook event."""
+    module beside it can be imported too. Loaded where a program is started, never by a hook event. The folder goes
+    first on the path, so that no module of the same name installed elsewhere is taken for it."""
     folder = str(Path(__file__).resolve().parent / "check")
-    if folder not in sys.path:
-        sys.path.append(folder)
+    if sys.path[:1] != [folder]:
+        sys.path.insert(0, folder)
     import launch
 
     return launch

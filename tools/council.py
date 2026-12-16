@@ -39,7 +39,6 @@ import re
 import sys
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -206,7 +205,7 @@ def ask(
             done = dispatch.run(vendor, name, prompts[seat], kind=KIND, effort=effort, tags=labels, timeout=timeout)
         return done
 
-    with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
+    with dispatch.pool(len(prompts)) as pool:
         runs = dict(zip(prompts, pool.map(one, prompts), strict=True))
     for seat, done in runs.items():
         note = "" if done.status == "ok" else f": {done.error}"

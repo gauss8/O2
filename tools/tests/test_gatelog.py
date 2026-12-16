@@ -196,5 +196,17 @@ class Light(unittest.TestCase):
         self.assertEqual(done.stdout.strip(), "[]")
 
 
+
+class Shared(unittest.TestCase):
+    def test_the_shared_way_is_this_checkouts_whatever_else_is_on_the_path(self) -> None:
+        # A module of the same name earlier on the path, as one installed elsewhere would be.
+        other = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (other / "launch.py").write_text("WHOSE = 'another'\n", encoding="utf-8")
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [str(other), *sys.path]):
+            sys.modules.pop("launch", None)
+            found = gatelog._launch()
+        self.assertEqual(Path(found.__file__).resolve(), TOOLS / "check" / "launch.py")
+
+
 if __name__ == "__main__":
     unittest.main()

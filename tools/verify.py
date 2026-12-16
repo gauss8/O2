@@ -111,9 +111,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import IO
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "check")]
 
@@ -123,6 +125,8 @@ import pins  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
+# How long, in seconds, a step is waited for at a time: a Ctrl+C is taken between two waits.
+STEP = 0.2
 RECORD = "o2-verified-tree"
 EVIDENCE = "o2-evidence.json"
 SHOW = "--evidence"
@@ -612,14 +616,44 @@ def _run(command: list[str], env: dict[str, str]) -> int:
     # A Python command writes UTF-8 to the pipe as it is read, whatever the console's code page.
     env = {**env, "PYTHONIOENCODING": "utf-8"}
     with launch.start(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        # The output is printed on a thread of its own, and the command waited for here in short steps: a read of
+        # the pipe would hold a Ctrl+C until the command printed or ended, and the command no longer sees one.
+        failed: list[BaseException] = []
+        printer = threading.Thread(target=_printed, args=(child.stdout, failed), daemon=True)
         try:
-            for line in child.stdout:
-                sys.stdout.write(line.decode("utf-8", errors="replace").replace("\r\n", "\n"))
-            sys.stdout.flush()
+            printer.start()
+            while True:
+                try:
+                    child.wait(timeout=STEP)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            printer.join()
+            if failed:
+                raise failed[0]
         except BaseException:
             launch.stop(child)
+            if printer.is_alive():
+                printer.join(timeout=STEP)
             raise
     return child.returncode
+
+
+def _printed(stream: IO[bytes], failed: list[BaseException]) -> None:
+    """Print a command's output line by line as it comes, until its pipe closes. What stops the printing is put in
+    `failed` for the caller to raise, and the rest of the output is read and dropped, so the command never waits on
+    a full pipe."""
+    for line in stream:
+        if failed:
+            continue
+        try:
+            sys.stdout.write(line.decode("utf-8", errors="replace").replace("\r\n", "\n"))
+        except BaseException as error:  # noqa: BLE001 - raised by the caller, on its own thread
+            failed.append(error)
+    try:
+        sys.stdout.flush()
+    except BaseException as error:  # noqa: BLE001 - as above
+        failed.append(error)
 
 
 def _record(before: str, keep: bool = True) -> int:

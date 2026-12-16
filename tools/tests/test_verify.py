@@ -13,12 +13,14 @@ Output is captured, so the suite's stays clean.
 
 from __future__ import annotations
 
+import _thread
 import contextlib
 import io
 import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -635,6 +637,51 @@ class Passed(Scratch):
         self.assertEqual(code, 0, said)
         self.assertIn("were not kept for a reviewer", said)
         self.assertFalse((self.root / verify.OUT / verify.PASSED).exists())
+
+
+
+class Interrupted(unittest.TestCase):
+    def test_a_ctrl_c_ends_a_silent_step_at_once_and_its_program_with_it(self) -> None:
+        # The step prints nothing and runs for a minute; the Ctrl+C comes half a second in. On Windows the step's
+        # console is its own, so only verify sees the Ctrl+C, and it must not wait for the step to print or end.
+        marker = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ended"
+        step = [sys.executable, "-c", f"import time; time.sleep(60); open({str(marker)!r}, 'w').close()"]
+        timer = threading.Timer(0.5, _thread.interrupt_main)
+        started = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt), contextlib.redirect_stdout(io.StringIO()):
+            timer.start()
+            verify._run(step, dict(os.environ))
+        timer.join()
+        self.assertLess(time.monotonic() - started, 20)
+        time.sleep(1)
+        self.assertFalse(marker.exists())
+
+    def test_output_that_cannot_be_printed_fails_the_step_and_the_rest_is_drained(self) -> None:
+        class Broken(io.StringIO):
+            def write(self, text: str) -> int:
+                raise OSError("the console is gone")
+
+        # Far more than a pipe holds: the step must not wait on a pipe no one reads.
+        step = [sys.executable, "-c", "import sys\nfor i in range(20000): print('x' * 100)"]
+        with self.assertRaisesRegex(OSError, "the console is gone"), contextlib.redirect_stdout(Broken()):
+            verify._run(step, dict(os.environ))
+
+    def test_a_printer_that_cannot_start_stops_the_step(self) -> None:
+        marker = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ended"
+        step = [sys.executable, "-c", f"import time; time.sleep(3); open({str(marker)!r}, 'w').close()"]
+
+        class Unstarted(threading.Thread):
+            # The printer alone: the threads subprocess reads a stopped command's output with still start.
+            def start(self) -> None:
+                if getattr(self, "_target", None) is verify._printed:
+                    raise RuntimeError("no thread")
+                super().start()
+
+        unstarted = mock.patch.object(verify.threading, "Thread", Unstarted)
+        with unstarted, self.assertRaisesRegex(RuntimeError, "no thread"):
+            verify._run(step, dict(os.environ))
+        time.sleep(4)
+        self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

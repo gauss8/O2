@@ -178,6 +178,14 @@ class OneLaunch(unittest.TestCase):
         self.assertEqual(found("from launch import subprocess\nsubprocess.run(['git'])\n"), ["2 `subprocess.run`"])
         self.assertEqual(found("from launch import os as o\no.system('git')\n"), ["2 `o.system`"])
 
+    def test_the_module_under_an_assigned_name_hits(self) -> None:
+        self.assertEqual(found("import subprocess\nsp = subprocess\nsp.run(['git'])\n"), ["3 `sp.run`"])
+        chained = "import launch\na = launch.subprocess\nb = a\nb.Popen(['git'])\n"
+        self.assertEqual(found(chained), ["4 `b.Popen`"])
+        self.assertEqual(found("import subprocess\nsp = subprocess\nsp.DEVNULL\n"), [])
+        annotated = "import subprocess\nfrom types import ModuleType\nsp: ModuleType = subprocess\nsp.run(['git'])\n"
+        self.assertEqual(found(annotated), ["4 `sp.run`"])
+
     def test_a_stand_ins_attribute_named_subprocess_is_no_hit(self) -> None:
         fake = "from unittest.mock import Mock\nfake = Mock()\nfake.subprocess.run.assert_not_called()\n"
         self.assertEqual(found(fake), [])

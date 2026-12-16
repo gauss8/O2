@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -979,6 +980,84 @@ class Sandbox(unittest.TestCase):
         self.assertIn("its clone could not be made", done.refused)
         self.assertEqual(self.started, [])
         self.assertEqual(list((self.temporary / dispatch.COPIES).iterdir()), [])
+
+
+
+# The Ctrl+C test's process: it turns Ctrl+C on for itself, which a parent may have turned off, sends one to its
+# own console a second in, and says how its run ended and whether a handler of its own saw the Ctrl+C.
+TRIED = """
+import ctypes, json, subprocess, sys, threading, time
+from concurrent.futures import as_completed
+sys.path[:0] = [{tools!r}, {tools!r} + "/check"]
+import dispatch, launch
+kernel32 = ctypes.WinDLL("kernel32")
+kernel32.SetConsoleCtrlHandler(None, False)
+asleep = launch.start([sys.executable, "-c", "import time; time.sleep(60)"], stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL)
+started = time.monotonic()
+threading.Timer(1, kernel32.GenerateConsoleCtrlEvent, (0, 0)).start()
+seen = threading.Event()
+try:
+    with launch.on_ctrl_c(seen), dispatch.pool(1) as threads:
+        run = threads.submit(dispatch._wait, asleep, 120, None)
+        list(as_completed([run]))
+except KeyboardInterrupt:
+    pass
+ended = {{"result": run.result(), "seconds": time.monotonic() - started, "alive": asleep.poll() is None}}
+print(json.dumps({{**ended, "seen": seen.is_set()}}))
+"""
+
+
+class Pool(unittest.TestCase):
+    """A pool's runs end, as `stopped`, when its block is left by a Ctrl+C, which no CLI in a console of its own
+    sees; a run after it is not ended. The CLI is a Python that sleeps."""
+
+    def sleeper(self) -> subprocess.Popen:
+        asleep = [sys.executable, "-c", "import time; time.sleep(60)"]
+        process = launch.start(asleep, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: process.poll() is None and launch.stop(process))
+        return process
+
+    def test_a_ctrl_c_ends_each_waiting_run(self) -> None:
+        processes = [self.sleeper(), self.sleeper()]
+        waiting = threading.Barrier(len(processes) + 1)
+
+        def wait(process: subprocess.Popen) -> object:
+            waiting.wait()
+            return dispatch._wait(process, 120, None)
+
+        started = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            with dispatch.pool(len(processes)) as threads:
+                running = [threads.submit(wait, process) for process in processes]
+                waiting.wait()
+                raise KeyboardInterrupt
+        self.assertEqual([one.result() for one in running], [dispatch.STOPPED] * 2)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertTrue(all(process.poll() is not None for process in processes))
+        # After the pool, a run waits as ever.
+        later = self.sleeper()
+        self.assertIsNone(dispatch._wait(later, 1, None))
+
+    @unittest.skipUnless(sys.platform == "win32", "a console's Ctrl+C is Windows' own")
+    def test_a_real_ctrl_c_ends_a_run_while_the_main_thread_waits_on_the_pool(self) -> None:
+        # A Python with a console of its own, which no window shows, waits in as_completed, which a Ctrl+C does not
+        # break, on a run of a sleeper whose console is its own too; a Ctrl+C is then sent to its console alone.
+        script = TRIED.format(tools=str(TOOLS))
+        done = launch.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+        said = json.loads(done.stdout.strip().splitlines()[-1]) if done.stdout.strip() else {}
+        self.assertEqual(said.get("result"), dispatch.STOPPED, done.stdout + done.stderr)
+        self.assertLess(said["seconds"], 30)
+        self.assertFalse(said["alive"])
+        # The handler saw it: on Python 3.12 and 3.13, whose wait above a Ctrl+C does not break, it is what ends
+        # the run (tried by hand on both, 2026-12-15: 1.1 s with it, 60 s without).
+        self.assertIs(said["seen"], True)
+
+    def test_a_pool_left_as_it_should_be_waits_for_its_runs(self) -> None:
+        with dispatch.pool(2) as threads:
+            done = threads.submit(lambda: dispatch._wait(launch.start([sys.executable, "-c", "pass"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), 60, None))  # fmt: skip
+        self.assertEqual(done.result(), 0)
 
 
 if __name__ == "__main__":

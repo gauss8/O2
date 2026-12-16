@@ -8,7 +8,8 @@ track under tools/, its tests among them, is read as Python, and a hit is:
 - `subprocess.run`, `Popen`, `call`, `check_call`, `check_output`, `getoutput` or `getstatusoutput`, named through
   any name an import of `subprocess` bound in any scope (`from launch import subprocess` among them), or through
   the `subprocess` attribute of a name an import bound, as `launch.subprocess.run`, called or not: a launcher kept
-  under another name is still that launcher. A stand-in's attribute, as a test's `fake.subprocess.run`, is not;
+  under another name, or the module under a name assigned it (`sp = subprocess`), is still that launcher. A
+  stand-in's attribute, as a test's `fake.subprocess.run`, is not;
 - the same names, or `*`, taken by `from subprocess import`;
 - `os.system`, `os.popen`, `os.startfile`, or an `os.spawn…`, `os.exec…` or `os.posix_spawn…` function, through
   a name or an imported name's attribute as above, or taken by `from os import`.
@@ -78,25 +79,51 @@ def hits(path: str, text: str) -> list[Hit]:
                 )
                 if taken:
                     found.append(Hit("one-launch", path, node.lineno, f"`from {node.module} import {alias.name}`"))
+    # A name assigned one of those modules, as `sp = subprocess`, `sp = launch.subprocess` or `sp: ModuleType =
+    # subprocess` assigns it, is that module too, through any chain of such assignments.
+    while True:
+        added = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets = [node.target]
+            else:
+                continue
+            held = _module(node.value, modules, imported)
+            for target in targets:
+                if held and isinstance(target, ast.Name) and not held <= modules.get(target.id, set()):
+                    modules.setdefault(target.id, set()).update(held)
+                    added = True
+        if not added:
+            break
     typed = _typed(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute) or id(node) in typed:
             continue
-        # The module, by a name an import bound, or as another module's attribute, as `launch.subprocess` is.
-        if isinstance(node.value, ast.Name):
-            held, named = modules.get(node.value.id, set()), node.value.id
-        elif (
-            isinstance(node.value, ast.Attribute)
-            and node.value.attr in ("subprocess", "os")
-            and isinstance(node.value.value, ast.Name)
-            and node.value.value.id in imported
-        ):
-            held, named = {node.value.attr}, f"{node.value.value.id}.{node.value.attr}"
-        else:
+        held = _module(node.value, modules, imported)
+        if not held:
             continue
+        named = ast.unparse(node.value)
         if ("subprocess" in held and node.attr in LAUNCHERS) or ("os" in held and _os_launcher(node.attr)):
             found.append(Hit("one-launch", path, node.lineno, f"`{named}.{node.attr}`"))
     return sorted(found, key=lambda hit: hit.line)
+
+
+def _module(node: ast.expr, modules: dict[str, set[str]], imported: set[str]) -> set[str]:
+    """Which of `subprocess` and `os` the expression `node` is: a name bound to one, or the `subprocess` or `os`
+    attribute of a name an import bound, as `launch.subprocess` is. A stand-in's attribute, as a test's
+    `fake.subprocess`, is neither."""
+    if isinstance(node, ast.Name):
+        return modules.get(node.id, set())
+    if (
+        isinstance(node, ast.Attribute)
+        and node.attr in ("subprocess", "os")
+        and isinstance(node.value, ast.Name)
+        and node.value.id in imported
+    ):
+        return {node.attr}
+    return set()
 
 
 def _typed(tree: ast.AST) -> set[int]:
