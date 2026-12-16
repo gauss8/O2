@@ -272,6 +272,7 @@ import commits  # noqa: E402
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
+import launch  # noqa: E402
 import names  # noqa: E402
 import skills  # noqa: E402
 import verify  # noqa: E402
@@ -412,7 +413,7 @@ TALLY_KEY = (
 
 def git(*args: str, stdin: str | None = None) -> str:
     """Run git in the repo and return what it printed; raise if git fails."""
-    done = subprocess.run(
+    done = launch.run(
         ["git", *args], cwd=ROOT, input=stdin, capture_output=True, text=True, encoding="utf-8", check=True
     )
     return done.stdout
@@ -420,7 +421,7 @@ def git(*args: str, stdin: str | None = None) -> str:
 
 def raw(*args: str) -> bytes:
     """What a git command printed, as bytes: a file's content is not always UTF-8, and git() reads only that."""
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=True).stdout
+    return launch.run(["git", *args], cwd=ROOT, capture_output=True, check=True).stdout
 
 
 def now() -> str:
@@ -1131,7 +1132,7 @@ def calls_for(state: dict, vendor: str, key: str) -> tuple[bool, str]:
         # whatever git is set to or given in the environment.
         asked = ["git", "diff", *plain, "--unified=0", "--inter-hunk-context=0", start, key, "--", f":(literal){path}"]
         env = {name: value for name, value in os.environ.items() if name not in DIFF_ENV}
-        hunks = HUNK.finditer(subprocess.run(asked, cwd=ROOT, env=env, capture_output=True, check=True).stdout)
+        hunks = HUNK.finditer(launch.run(asked, cwd=ROOT, env=env, capture_output=True, check=True).stdout)
         spans = [(int(hunk[1]), int(hunk[2] if hunk[2] is not None else 1)) for hunk in hunks]
         if not spans:
             return True, f"they change {path} with no line to show"

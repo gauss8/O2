@@ -61,7 +61,7 @@ harness/                   # neutral sources the per-CLI files are generated fro
 
 tools/                     # Python, standard library only; AGENTS.md says when to run each
   verify.py                # the one check
-  check/                   # the checks: one module per concern, one registry
+  check/                   # the checks: one module per concern, one registry; launch.py starts every program
   rules/                   # ast-grep rules for Rust and Slang
   hooks/                   # git commit-msg, pre-push and reference-transaction
   doctor.py  generate.py  dispatch.py  hook.py  gatelog.py
@@ -175,6 +175,15 @@ each test in a process of its own, one process per CPU core, so each test's resu
 failing one is reported with its whole output. A test file that does the same needs a reason; here, git's process
 start-up was nearly all of that file's time. One of its tests run alone with `python -m unittest <id>` runs
 in-process.
+
+**Starting a program** (issue #216). A tool starts every program through `tools/check/launch.py`: `run()`,
+`start()` and `stop()`. On Windows a started program gets no console window of its own (`CREATE_NO_WINDOW`); a start that
+asks for `DETACHED_PROCESS` or `CREATE_NEW_CONSOLE`, or that leaves its stdout or stderr to the caller, is refused,
+since a program with no window writes what it leaves to a console no one sees. `stop()` ends the program's whole
+tree on Windows. `verify` stops an interrupted step with each program it started, and `dispatch.py` stops a model
+run or a try the same way: a Ctrl+C in the caller's terminal no longer reaches the program. The rule `one-launch`
+holds this, and `python tools/check --list` prints its sentence; `tools/check/launches.py` refuses a direct
+`subprocess` or `os` launcher under `tools/` outside `launch.py`.
 
 The slow tier, run on request and never by `pre-push`: synchronisation and GPU-assisted validation,
 Miri over the crates with no FFI, mutation testing, benchmark scenes against their frame-time budgets.
@@ -1653,8 +1662,9 @@ the gate was not tried.
   branch is deleted only when its tip is that head or is held by it. A landed branch's linked worktree is
   removed first, then the branch; a worktree with a change not committed or a file not tracked is kept,
   with a line that says why. Local `main` moves only by a fast-forward, made in whichever worktree has it
-  checked out. When the run's own worktree has landed, a detached process in the main worktree does its
-  removal after the push returns, for up to about two minutes; `python tools/land.py --last` shows how it
+  checked out. When the run's own worktree has landed, the after-push run (`land.py --after`), started in the
+  main worktree through `tools/check/launch.py` in a process group of its own with its three streams at nothing,
+  does its removal after the push returns, for up to about two minutes; `python tools/land.py --last` shows how it
   ended. The steps and their checks are in the docstring of `tools/land.py`, its manual.
 - **A script drives and a model writes.** `tools/land.py` does every step, each call of `gh` among
   them. The `pr-writer` brief, read-only on the small tier, writes the title and the description from the
@@ -1858,6 +1868,10 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
+- The console-window change (issue #216), which `tools/check/launch.py` makes for every program a tool starts. Built,
+  with stand-ins for `subprocess` in `tools/tests/`; no one has watched a landing or a review on the dev's screen with
+  it. One measurement of 40 `git --version` runs on the dev's PC put the flag at about 15 ms more a start. The tools'
+  tests timed 186 s and 138 s with it, 102 s and 135 s without, on a loaded machine: no clear difference was measured.
 - The `lead` agent's live launch (issue #195, its fourth box). Nothing has shown yet that Claude Code accepts
   `.claude/agents/lead.md`. Once the change lands, the main agent starts one `lead` and checks the session log for its
   `agent_type`, its model and its loaded skill.

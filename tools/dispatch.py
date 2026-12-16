@@ -69,6 +69,13 @@ for another of EFFORTS. It also says which model a brief's tier means for a vend
 A reviewer's try (#102) is code a model wrote and no model run: `sandboxed()` runs it in a clone of its own under
 Codex's sandbox, which may write that clone alone, and is not logged here. Its docstring has how.
 
+How a run and a try are started: each CLI, and each program this module starts, goes through
+tools/check/launch.py, which on Windows gives it a console of its own with no window, so a run started by a tool
+that has no console, as the after-push run of tools/land.py has none, opens no window on the dev's screen. A CLI's
+three streams are files and a try's output a temporary file, so nothing it prints is lost to that console. What
+the CLI starts in its turn is its own: a window one of those opens is the CLI's. A run or a try that ends early is
+killed with each program it started (`launch.stop()`), since a Ctrl+C in the caller's terminal does not reach it.
+
 The log is JSON lines beside the gate log, in the git common directory (shared by every worktree, never
 committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one. It holds one object per run
 with the time, kind, vendor, model, effort, CLI version, the worktree whose tools/ started it, status, seconds,
@@ -182,8 +189,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import gatelog
-import pins
+sys.path[:0] = [str(Path(__file__).resolve().parent / "check")]
+
+import gatelog  # noqa: E402
+import launch  # noqa: E402
+import pins  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / "harness" / "models.toml"
@@ -548,7 +558,7 @@ def _attempt(
             (folder / "err.txt").open("wb") as err,
         ):
             try:
-                process = subprocess.Popen(
+                process = launch.start(
                     [program, *arguments], cwd=copy, env=env, stdin=source, stdout=out, stderr=err
                 )
             except OSError as error:
@@ -603,13 +613,13 @@ def clone_tree(source: Path, tree: str, folder: Path) -> None:
         (("clone", "-q", "--shared", "--no-checkout", str(source), str(folder)), source),
         (("read-tree", "-u", "--reset", tree), folder),
     ):
-        subprocess.run(["git", *args], cwd=where, env=env, capture_output=True, check=True)
+        launch.run(["git", *args], cwd=where, env=env, capture_output=True, check=True)
 
 
 @functools.cache
 def _git_locals() -> frozenset[str]:
     """The environment variables git reads as naming a repository's parts: GIT_DIR, GIT_INDEX_FILE and the rest."""
-    done = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
+    done = launch.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
     return frozenset(done.stdout.split())
 
 
@@ -797,7 +807,7 @@ def _forget(conversation: str) -> str:
     if program is None:
         return f"no: {CLI['gemini']} is not on PATH"
     try:
-        done = subprocess.run(
+        done = launch.run(
             [program, "conversations", "clean", "--yes", conversation],
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -1024,7 +1034,7 @@ def sandboxed(tree: str, files: dict[str, str], argv: list[str], timeout: int) -
     try:
         with tempfile.TemporaryFile() as printed:
             # Off Windows, a session of its own, so that its whole group is killed with it (`_ended()`).
-            process = subprocess.Popen(
+            process = launch.start(
                 [program, "sandbox", *flags, "--", *argv],
                 cwd=copy,
                 env=env,
@@ -1097,10 +1107,7 @@ READERS = {"claude": _read_claude, "chatgpt": _read_codex, "gemini": _read_agy}
 
 def _stop(process: subprocess.Popen) -> None:
     """Kill a CLI that ran out of time or was told to end, and on Windows the children it started."""
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
-    process.kill()
-    process.wait()
+    launch.stop(process)
 
 
 @functools.cache
@@ -1110,7 +1117,7 @@ def _version(vendor: str) -> str:
     if program is None:
         return ""
     try:
-        done = subprocess.run(
+        done = launch.run(
             [program, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -1176,7 +1183,7 @@ def tally() -> int:
 @functools.cache
 def _tracked() -> frozenset[str]:
     """Every path git tracks here."""
-    done = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False)
+    done = launch.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False)
     return frozenset(done.stdout.splitlines())
 
 
@@ -1711,7 +1718,7 @@ def _said(known: int, unknown: int, runs: int) -> str:
 
 def _landing(number: int) -> tuple[str, float | None]:
     """The first commit on origin's main whose subject starts `Issue #NN:`: its short hash and time."""
-    done = subprocess.run(
+    done = launch.run(
         ["git", "log", "origin/main", "--reverse", "--fixed-strings", f"--grep=Issue #{number}:", "--format=%h %cI %s"],
         cwd=ROOT,
         capture_output=True,

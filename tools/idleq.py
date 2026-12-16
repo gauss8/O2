@@ -191,6 +191,7 @@ import commits  # noqa: E402
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
+import launch  # noqa: E402
 import report as reports  # noqa: E402
 import review  # noqa: E402
 import verify  # noqa: E402
@@ -1401,7 +1402,7 @@ def unworthy(held: dict, period: dict | None) -> str:
 def in_tree(folder: Path, *args: str, timeout: float = 600) -> subprocess.CompletedProcess[str]:
     """A command run in another worktree, its output kept."""
     try:
-        return subprocess.run(
+        return launch.run(
             list(args), cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
         )
     except (OSError, subprocess.TimeoutExpired) as error:

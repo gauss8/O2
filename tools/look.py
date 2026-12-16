@@ -37,9 +37,12 @@ from __future__ import annotations
 
 import os
 import posixpath
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parent / "check")]
+
+import launch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # The most lines one search prints: a worker's context is spent on every one.
@@ -53,7 +56,7 @@ VERBS = {"list": (1, 2), "find": (2, 3), "name": (2, 3)}
 
 def files(folder: str) -> list[str]:
     """Each file under `folder` that git tracks or would track, and that the working tree holds now."""
-    done = subprocess.run(
+    done = launch.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True,
     )  # fmt: skip

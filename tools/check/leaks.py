@@ -17,9 +17,9 @@ and a hit never prints the text it matched.
 from __future__ import annotations
 
 import re
-import subprocess
 from collections.abc import Iterable
 
+import launch
 from core import ROOT, Hit, check, files
 
 # What a hit calls the match, and the shape that gives it away.
@@ -45,7 +45,7 @@ def kind(line: str) -> str | None:
 
 def unpushed_log() -> str:
     """The patch of every commit reachable from HEAD that no remote holds, one NUL-led short hash each."""
-    done = subprocess.run(
+    done = launch.run(
         [
             "git", "log", "-p", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
             "--diff-merges=remerge", "--format=%x00%h", "HEAD", "--not", "--remotes",

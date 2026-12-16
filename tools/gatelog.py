@@ -63,6 +63,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from types import ModuleType
 
 # tools/hook.py loads this module on every hook event, and a tool call waits for it. So what only a gate
 # or a tally needs is loaded where it is used: `subprocess` costs a hook 14 ms it would never spend.
@@ -129,9 +130,7 @@ def log_dir() -> Path:
     if found is not None:
         return found
     # Not a layout `common_dir` reads: ask git.
-    import subprocess
-
-    done = subprocess.run(
+    done = _launch().run(
         ["git", "rev-parse", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True, check=True
     )
     return (ROOT / done.stdout.strip()).resolve()
@@ -202,17 +201,24 @@ def _stamp(kind: str, source: str, run: str) -> dict:
     return {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "kind": kind, "run": run, "source": source, **who()}
 
 
-def _checkout() -> dict:
-    """The branch checked out and the issue it is for. tools/check/commits.py owns how a branch names one."""
+def _launch() -> ModuleType:
+    """tools/check/launch.py, the one way a tool starts a program, with tools/check on sys.path, so that a gate's
+    module beside it can be imported too. Loaded where a program is started, never by a hook event."""
     folder = str(Path(__file__).resolve().parent / "check")
     if folder not in sys.path:
         sys.path.append(folder)
-    import subprocess
+    import launch
 
+    return launch
+
+
+def _checkout() -> dict:
+    """The branch checked out and the issue it is for. tools/check/commits.py owns how a branch names one."""
+    launch = _launch()
     import commits
 
     asked = ["git", "symbolic-ref", "-q", "--short", "HEAD"]
-    branch = subprocess.run(asked, cwd=ROOT, capture_output=True, text=True, check=False).stdout.strip()
+    branch = launch.run(asked, cwd=ROOT, capture_output=True, text=True, check=False).stdout.strip()
     return {"branch": branch, "issue": commits.issue_of(branch)}
 
 
@@ -257,9 +263,7 @@ def _sweep(roots: list[Path] | None = None) -> None:
     `roots` are the worktrees whose spools are moved: every worktree's, unless the caller names them.
     """
     if roots is None:
-        import subprocess
-
-        listed = subprocess.run(
+        listed = _launch().run(
             ["git", "worktree", "list", "--porcelain"], cwd=ROOT, capture_output=True, text=True, check=True
         )
         roots = [Path(line.split(" ", 1)[1]) for line in listed.stdout.splitlines() if line.startswith("worktree ")]

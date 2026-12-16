@@ -25,6 +25,7 @@ sys.path[:0] = [str(TOOLS), str(TOOLS / "check"), str(Path(__file__).resolve().p
 import dispatch  # noqa: E402
 import issue  # noqa: E402
 import land  # noqa: E402
+import launch  # noqa: E402
 import review  # noqa: E402
 import verify  # noqa: E402
 from test_verify import Scratch  # noqa: E402
@@ -47,7 +48,7 @@ class Evidence(Scratch):
 
     def land_git(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         """land's git, run in the scratch repository."""
-        return subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+        return launch.run(["git", *args], cwd=self.root, capture_output=True, text=True, encoding="utf-8")
 
     def give(self, text: str) -> None:
         file = self.root / "local" / "lines.md"
@@ -143,6 +144,48 @@ class Evidence(Scratch):
         self.assertEqual(args[args.index("--title") + 1], land.plain_title(BRANCH, NUMBER, self.sha))
         self.assertEqual(body, f"Closes #{NUMBER}\n")
         self.assertTrue(any(line.startswith("-- #9 has the plain title") for line in lines), lines)
+
+
+class HandOn(unittest.TestCase):
+    """The process that removes a landed worktree starts in a process group of its own, with no window on Windows
+    and no DETACHED_PROCESS, its streams at nothing; and hand_on() returns without waiting for it. Popen is a
+    stand-in, so nothing is started."""
+
+    JOB = {"branch": BRANCH, "tip": "0" * 40, "pr": {"number": 9}, "path": "/a/wt", "main": "/a", "at": "now"}
+
+    def started(self, windows: bool) -> tuple[dict, mock.Mock, list[str]]:
+        report = land.Report()
+        report.later.append(dict(self.JOB))
+        process = mock.Mock()
+        with (
+            # The environment it is given is git's question, and not this test's.
+            mock.patch.object(land, "apart", return_value={}),
+            mock.patch.object(launch, "WINDOWS", windows),
+            mock.patch.object(launch.subprocess, "Popen", return_value=process) as popen,
+        ):
+            land.hand_on(report)
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][-2], "--after")
+        self.assertEqual(report.later, [])
+        return popen.call_args.kwargs, process, report.lines
+
+    def test_on_windows_its_own_group_and_no_window(self) -> None:
+        given, process, lines = self.started(windows=True)
+        self.assertEqual(given["creationflags"], launch.CREATE_NEW_PROCESS_GROUP | launch.CREATE_NO_WINDOW)
+        self.assertFalse(given["creationflags"] & launch.DETACHED_PROCESS)
+        self.assertNotIn("start_new_session", given)
+        self.assertEqual([given[name] for name in ("stdin", "stdout", "stderr")], [subprocess.DEVNULL] * 3)
+        # Nothing waits on it: the push that started this run returns as this run ends.
+        self.assertEqual(process.method_calls, [])
+        self.assertEqual(lines, [])
+
+    def test_off_windows_a_session_of_its_own_and_no_flag(self) -> None:
+        given, process, lines = self.started(windows=False)
+        self.assertNotIn("creationflags", given)
+        self.assertIs(given["start_new_session"], True)
+        self.assertEqual([given[name] for name in ("stdin", "stdout", "stderr")], [subprocess.DEVNULL] * 3)
+        self.assertEqual(process.method_calls, [])
+        self.assertEqual(lines, [])
 
 
 if __name__ == "__main__":
