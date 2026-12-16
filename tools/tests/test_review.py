@@ -1436,5 +1436,354 @@ def load_tests(_loader: unittest.TestLoader, tests: unittest.TestSuite, _pattern
     return SideBySide(tests)
 
 
+# A first report that asks for tries before its block; `{word}` is the diff's. Its finding names try 1.
+ASKS = """\
+I cannot settle the sign by reading alone.
+
+Try 1: area(-2, 3) keeps its sign
+```python
+import sys
+import sample
+sys.exit(3 if sample.area(-2, 3) != -6 else 0)
+```
+
+Try 2: a square of side 2
+```python
+import sample
+assert sample.area(2, 2) == 4
+```
+
+```text
+Diff end: {word}
+
+Finding: tools/sample.py:3
+Claim: area() takes the absolute value, so a signed area is lost.
+Fails: tools/sample.py:3 area(-2, 3) returns 6, and a caller that wants the sign gets no -6.
+Seen: try 1
+
+Unread: none
+
+Fault: none
+```"""
+# A follow-up's report: its finding names the try given.
+FOLLOWED = """\
+```text
+Diff end: {{word}}
+
+Finding: tools/sample.py:3
+Claim: area() takes the absolute value, so a signed area is lost.
+Fails: area(-2, 3) returns 6.
+Seen: {seen}
+
+Unread: none
+
+Fault: none
+```"""
+
+
+class Tries(Review):
+    """A bug-reviewer's tries (#102): asked for in its answer, run after every first run in a sandboxed clone of
+    the tree it read, one at a time, and read back by that reviewer alone in a follow-up. The sandbox is a stand-in
+    that answers each try by its number, as `exits` scripts it: an exit, or None for one that ran out of time."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.exits: dict[str, int | None] = {}
+        self.sandboxed: list[dict] = []
+
+        def sandboxed(tree: str, files: dict[str, str], argv: list[str], timeout: int) -> dispatch.Sandboxed:
+            script = files[review.TRY_FILE]
+            # Every first run has ended before a try runs, and the tree it runs on is the one the reviewers read.
+            self.sandboxed.append({"tree": tree, "script": script, "calls": len(self.runs.calls), "timeout": timeout})
+            self.assertEqual(tree, verify.working_tree())
+            name = "square" if "area(2, 2)" in script else "sign"
+            code = self.exits.get(name, 0)
+            said = "Traceback: AssertionError" if code not in (0, 3, None) else f"{name} ran"
+            return dispatch.Sandboxed(code, said, 1.5 if code is not None else float(timeout))
+
+        self.enterContext(mock.patch.object(dispatch, "sandboxed", side_effect=sandboxed))
+
+    def follow_ups(self) -> list[dict]:
+        # The brief names the heading too: the line under it is the follow-up's alone.
+        heading = "\n## Your investigation\n\nThis is your follow-up"
+        return [call for call in self.runs.calls if heading in call["prompt"]]
+
+    def test_a_try_that_fails_makes_its_finding_observed_and_only_its_reviewer_reads_it(self) -> None:
+        self.change(AFTER)
+        self.exits = {"sign": review.SHOWN, "square": 0}
+        asker, other = OTHERS
+        self.runs.script(asker, scripted(ASKS), scripted(FOLLOWED.format(seen="try 1")))
+        self.runs.script(other, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        # Both tries ran, once both first runs had ended, each on the tree the reviewers read.
+        self.assertEqual([made["calls"] for made in self.sandboxed], [2, 2])
+        self.assertEqual({made["timeout"] for made in self.sandboxed}, {review.TRY_SECONDS})
+        self.assertIn(f"{asker}'s try 1: failed, exit 3", out)
+        self.assertIn(f"{asker}'s try 2: passed", out)
+        # One follow-up, the asker's: its own report and both tries, inline; the other reviewer's prompt holds none.
+        (follow,) = self.follow_ups()
+        self.assertEqual(follow["vendor"], asker)
+        self.assertIn("It ended: failed, exit 3", follow["prompt"])
+        self.assertIn("It ended: passed", follow["prompt"])
+        self.assertIn("sample.area(-2, 3)", follow["prompt"])
+        self.assertIn("Seen: try 1", follow["prompt"])
+        self.assertLessEqual(len(follow["prompt"]), dispatch.MAX_PROMPT)
+        for call in self.runs.calls:
+            if call["vendor"] == other:
+                self.assertNotIn("sample.area(-2, 3)", call["prompt"])
+        # The follow-up's report is the reading's, its finding observed by the try's outcome.
+        self.assertIn("[observed: try 1 failed]", out)
+        state = review.load()
+        (found,) = state["findings"]
+        self.assertEqual(found["evidence"], "observed: try 1 failed")
+        (reading,) = state["reviewers"][asker]["readings"]
+        self.assertEqual(reading["follow"], self.runs.calls[2]["id"])
+        self.assertEqual([one["outcome"] for one in reading["tries"]], [review.FAILED, review.PASSED])
+        records = self.logged()
+        tries = [record for record in records if record["kind"] == "try"]
+        self.assertEqual([(record["n"], record["outcome"]) for record in tries], [(1, "failed"), (2, "passed")])
+        (logged,) = [record for record in records if record["kind"] == "reading" and record["vendor"] == asker]
+        self.assertEqual(logged["runs"], [self.runs.calls[0]["id"]] if self.runs.calls[0]["vendor"] == asker
+                         else [self.runs.calls[1]["id"]])  # fmt: skip
+        self.assertEqual(logged["follow"], self.runs.calls[2]["id"])
+        # The time of the reading is its runs' and its tries'.
+        self.assertEqual(logged["seconds"], 1.0 + 1.5 + 1.5 + 1.0)
+        (finding,) = [record for record in records if record["kind"] == "finding"]
+        self.assertEqual(finding["evidence"], "observed: try 1 failed")
+
+    def test_a_pass_a_failure_that_broke_and_a_timeout_are_distinct_and_only_a_failure_or_a_timeout_is_seen(
+        self,
+    ) -> None:
+        for exits, seen, shown in (
+            ({"sign": 0, "square": 0}, "try 1", "[inferred]"),
+            ({"sign": 1, "square": 0}, "try 1", "[inferred]"),
+            ({"sign": None, "square": 0}, "try 1", "[observed: try 1 timed out]"),
+            ({"sign": review.SHOWN, "square": 0}, "inferred", "[inferred]"),
+            ({"sign": review.SHOWN, "square": 0}, "try 2", "[inferred]"),
+        ):
+            with self.subTest(exits=exits, seen=seen):
+                # Each case is a review of its own.
+                review.kept(review.STATE).unlink(missing_ok=True)
+                self.sandboxed.clear()
+                self.runs.calls.clear()
+                self.change(AFTER)
+                self.exits = exits
+                asker, other = OTHERS
+                self.runs.script(asker, scripted(ASKS), scripted(FOLLOWED.format(seen=seen)))
+                self.runs.script(other, scripted(GOOD))
+                code, out = self.step()
+                (follow,) = self.follow_ups()
+                ended = {0: "passed", 1: "broke, exit 1", None: "timed out", 3: "failed, exit 3"}[exits["sign"]]
+                self.assertIn(f"Try 1: area(-2, 3) keeps its sign\nIt ended: {ended}", follow["prompt"])
+                self.assertIn(shown, out)
+                if seen.startswith("try") and shown == "[inferred]":
+                    self.assertIn(f"names {seen}, which", out)
+
+    def test_a_follow_up_that_does_not_count_leaves_the_first_report_every_finding_inferred(self) -> None:
+        self.change(AFTER)
+        self.exits = {"sign": review.SHOWN}
+        asker, other = OTHERS
+        self.runs.script(asker, scripted(ASKS), scripted("no report at all"))
+        self.runs.script(other, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"-- {asker}'s follow-up does not count", out)
+        (found,) = review.load()["findings"]
+        self.assertEqual(found["evidence"], review.INFERRED)
+        # It is not tried again: one follow-up.
+        self.assertEqual(len(self.follow_ups()), 1)
+
+    def test_tries_that_cannot_run_give_no_follow_up_and_say_why(self) -> None:
+        self.change(AFTER)
+        self.enterContext(
+            mock.patch.object(
+                dispatch, "sandboxed", return_value=dispatch.Sandboxed(None, "", 0.0, "codex is not installed")
+            )
+        )
+        asker, other = OTHERS
+        self.runs.script(asker, scripted(ASKS))
+        self.runs.script(other, scripted(GOOD))
+        code, out = self.step()
+        self.assertIn(f"{asker}'s try 1: not run", out)
+        self.assertEqual(self.follow_ups(), [])
+        (found,) = review.load()["findings"]
+        self.assertEqual(found["evidence"], review.INFERRED)
+
+    def test_a_house_reviewer_runs_no_try(self) -> None:
+        self.change({**AFTER, **HOUSED})
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        self.runs.script(AUTHOR, scripted(ASKS))
+        self.step()
+        self.assertEqual(self.sandboxed, [])
+
+    def test_the_tries_an_answer_asks_for(self) -> None:
+        asked = review.tries_in(ASKS.format(word="abcd"))
+        said = [(one["n"], one["says"]) for one in asked]
+        self.assertEqual(said, [(1, "area(-2, 3) keeps its sign"), (2, "a square of side 2")])
+        self.assertTrue(asked[0]["script"].startswith("import sys\n"))
+        # A Try line with no block under it, or a block left open, asks for nothing; the report block is no try.
+        self.assertEqual(review.tries_in("Try 1: nothing here\n\n```text\nDiff end: x\n```"), [])
+        self.assertEqual(review.tries_in("Try 1: open\n```python\nprint(1)\n\n```text\nDiff end: x\n```"), [])
+        # Past the most a reading runs, a number given twice, or a script too long: not run, and said.
+        taken: set[int] = set()
+        with mock.patch.object(dispatch, "sandboxed", return_value=dispatch.Sandboxed(0, "", 1.0)) as ran:
+            made = [review.tried("tree", {"n": n, "says": "", "script": "x\n"}, taken) for n in (1, 1, 2, 3, 4)]
+            long = review.tried("tree", {"n": 9, "says": "", "script": "#" * (review.TRY_CHARS + 1)}, set())
+        self.assertEqual(ran.call_count, 3)
+        self.assertEqual([one["outcome"] for one in made], ["passed", "not run", "passed", "passed", "not run"])
+        self.assertIn("numbered 1", made[1]["output"])
+        self.assertIn(f"{review.MAX_TRIES} tries at most", made[4]["output"])
+        self.assertEqual(long["outcome"], review.NOT_RUN)
+
+    def test_a_follow_up_is_fitted_to_the_prompt_s_cap(self) -> None:
+        made = [
+            {
+                "n": n,
+                "says": "s",
+                "script": "x" * 1900 + "\n",
+                "outcome": "failed",
+                "exit": 3,
+                "seconds": 1.0,
+                "output": "y" * review.TRY_KEPT,
+            }  # fmt: skip
+            for n in (1, 2, 3)
+        ]
+        told = review.investigation("```text\n" + "z" * 9000 + "\n```", made, 8000)
+        self.assertLessEqual(len(told), 8000)
+        self.assertIn("is not repeated here", told)
+        self.assertIn("characters are cut here", told)
+
+    # What the landing review of #102 found in the tries, each held below.
+
+    def test_no_try_record_reaches_the_review_log_while_a_follow_up_reads(self) -> None:
+        self.change(AFTER)
+        self.exits = {"sign": review.SHOWN, "square": 0}
+        asker, other = OTHERS
+        seen_then: list[int] = []
+        path = self.logs / review.LOG.format(month=time.strftime("%Y-%m", INSTANT))
+
+        def tries_logged() -> None:
+            lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+            seen_then.append(sum('"kind": "try"' in line for line in lines))
+
+        self.runs.during = tries_logged
+        self.runs.script(asker, scripted(ASKS), scripted(FOLLOWED.format(seen="try 1")))
+        self.runs.script(other, scripted(GOOD))
+        self.step()
+        self.assertEqual(len(seen_then), 3)
+        self.assertEqual(seen_then[-1], 0)
+        self.assertEqual(sum(record["kind"] == "try" for record in self.logged()), 2)
+
+    def test_a_reviewer_none_of_whose_tries_ran_is_numbered_after_a_previewed_one(self) -> None:
+        self.change(AFTER)
+        asker, other = OTHERS
+        # The asker ends first and gives no preview; the other ends last with its finding.
+        self.runs.held[other] = lambda: time.sleep(0.3)
+        self.enterContext(
+            mock.patch.object(dispatch, "sandboxed", return_value=dispatch.Sandboxed(None, "", 0.0, "no codex"))
+        )
+        self.runs.script(asker, scripted(ASKS))
+        self.runs.script(other, scripted(FOUND))
+        self.step()
+        findings = review.load()["findings"]
+        self.assertEqual([found["vendor"] for found in findings], [other, asker])
+
+    def test_a_seen_line_names_a_try_only_where_it_opens(self) -> None:
+        made = {1: {"outcome": review.FAILED}}
+        self.assertEqual(review.seen({"seen_as": "try 1"}, made)[0], "observed: try 1 failed")
+        self.assertEqual(review.seen({"seen_as": "`Try #1`, it failed"}, made)[0], "observed: try 1 failed")
+        self.assertEqual(review.seen({"seen_as": "inferred (try 1 failed for another reason)"}, made)[0], "inferred")
+        # A number past three digits is no try, and never an error.
+        self.assertEqual(review.seen({"seen_as": "try " + "9" * 5000}, made)[0], "inferred")
+        self.assertEqual(review.tries_in("Try " + "9" * 5000 + ": x\n```python\npass\n```\n\n```text\nend\n```"), [])
+
+    def test_a_number_given_twice_is_its_first_try_s_even_when_that_one_did_not_run(self) -> None:
+        taken: set[int] = set()
+        with mock.patch.object(dispatch, "sandboxed", return_value=dispatch.Sandboxed(3, "", 1.0)) as ran:
+            first = review.tried("tree", {"n": 1, "says": "", "script": "#" * (review.TRY_CHARS + 1)}, taken)
+            second = review.tried("tree", {"n": 1, "says": "", "script": "x\n"}, taken)
+        ran.assert_not_called()
+        self.assertEqual((first["outcome"], second["outcome"]), (review.NOT_RUN, review.NOT_RUN))
+        self.assertIn("first of them is it", second["output"])
+        self.assertIn("not run: the script is", review.outcome_line(first))
+
+    def test_a_follow_up_holds_no_refused_script_and_no_nul(self) -> None:
+        made = [
+            {"n": 1, "says": "s", "script": "print(chr(0))\n", "outcome": "failed", "exit": 3, "seconds": 1.0,
+             "output": "a\0b"},
+            {"n": 2, "says": "t" * 5000, "script": "x" * 31000, "outcome": "not run", "exit": None, "seconds": 0.0,
+             "output": "the script is 31,000 characters"},
+        ]  # fmt: skip
+        told = review.investigation("```text\nr\n```", made, 3000)
+        self.assertLessEqual(len(told), 3000)
+        self.assertNotIn("\0", told)
+        self.assertIn("a\\0b", told)
+        self.assertNotIn("x" * 100, told)
+
+    def test_a_follow_up_never_passes_its_room_whatever_its_tries_hold(self) -> None:
+        nul = {"says": "s", "script": "print(chr(0) * 2000)\n", "outcome": "failed", "exit": 3, "seconds": 1.0,
+               "output": "\0" * review.TRY_KEPT}  # fmt: skip
+        refused = {"says": "t" * 200, "script": "", "outcome": "not run", "exit": None, "seconds": 0.0,
+                   "output": "a reading runs 3 tries at most"}  # fmt: skip
+        made = [{"n": n, **nul} for n in (1, 2, 3)] + [{"n": n, **refused} for n in range(4, 154)]
+        for room in (8000, 2000, 300):
+            told = review.investigation("```text\nr\n```", made, room)
+            self.assertLessEqual(len(told), room)
+            self.assertNotIn("\0", told)
+        self.assertIn("150 more tries were asked for and did not run", review.investigation("r", made, 20000))
+
+    def test_a_clone_left_behind_stops_every_later_try(self) -> None:
+        self.change(AFTER)
+        asker, other = OTHERS
+        left = dispatch.Sandboxed(review.SHOWN, "shown", 1.0, left=True)
+        ran = self.enterContext(mock.patch.object(dispatch, "sandboxed", return_value=left))
+        self.runs.script(asker, scripted(ASKS), scripted(FOLLOWED.format(seen="try 1")))
+        self.runs.script(other, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(ran.call_count, 1)
+        self.assertIn("an earlier try's clone could not be deleted", out)
+        # Its follow-up's worker could read the clone left behind: none runs, and the first report stands.
+        self.assertEqual(self.follow_ups(), [])
+        self.assertIn("no follow-up runs", out)
+
+
+class Results(Review):
+    """The check's results (#102): verify's output for the very tree a reading reads, the same file for both
+    reviewers, and never another tree's."""
+
+    def kept(self, tree: str) -> None:
+        path = self.root / verify.OUT / verify.PASSED
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"tree {tree}\n== tooltest\nRan 3 tests\n\nOK\n", encoding="utf-8")
+
+    def test_both_reviewers_are_given_the_results_of_the_tree_they_read(self) -> None:
+        self.change(AFTER)
+        self.kept(verify.working_tree())
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        self.step()
+        line = re.compile(r"^The check's results: `([^`]+)`", re.MULTILINE)
+        named = {line.search(call["prompt"])[1] for call in self.runs.calls}
+        (path,) = named
+        self.assertIn("Ran 3 tests", (self.root / path).read_text(encoding="utf-8"))
+        text = (self.root / path).read_text(encoding="utf-8")
+        # It names the tree both ways: whole, as verify hashes it, and by the key the lists name it by.
+        self.assertIn(verify.working_tree(), text)
+        self.assertIn(review.key_of(verify.working_tree()), text)
+
+    def test_results_kept_for_another_tree_are_stale_and_not_given(self) -> None:
+        self.change(AFTER)
+        self.kept(self.git("rev-parse", "HEAD^{tree}"))
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertIn("-- verify kept no results for tree", out)
+        for call in self.runs.calls:
+            self.assertIn("The check's results: none for this tree", call["prompt"])
+        self.assertEqual(list((self.root / review.DIFFS).glob("*-check.txt")), [])
+
+
 if __name__ == "__main__":
     unittest.main()

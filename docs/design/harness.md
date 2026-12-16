@@ -693,7 +693,8 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   attempts; failed, meaning a status other than `ok`; retries, meaning a run with the kind, vendor, model, tags and
   prompt of a run of the issue that had ended before it began, failed or not, and each attempt after a review
   reading's first. An attempt that a review's reading names and the run log lacks is counted with its tokens
-  unknown, and failed unless it was the reading's last, since review.py tries again only after a failure.
+  unknown, and failed unless it was the reading's last, since review.py tries again only after a failure. A reading's
+  follow-up (#102) is an attempt of its own: neither a retry nor a failure, and unknown only when the run log lacks it.
 - The token total is the one total all three CLIs give, as "The token counts each CLI gives" defines it, and beside
   it each field kept apart per vendor and model, with the total with cache reads for Claude and Gemini, never added
   to the first.
@@ -1193,6 +1194,11 @@ the gate was not tried.
   before a name that may not be defined in the tree. The names list is built from the reading `tools/names.py`
   does. A list or a file of the folder is an aid: where it disagrees with the source, the reviewer goes by the
   source and says under `Unread` that the aid was wrong.
+  It is also given the check's results (#102): `verify`'s full output for the pass of the very tree it reads, `docs/`
+  in it, written beside the diff as one file per tree. `verify.passed_output()` gives that output for that tree alone,
+  from `local/out/verify-passed.txt`, which a pass that ran its steps keeps; the `--if-changed` pass keeps none, and a
+  run that fails leaves the copy as it was. A copy kept for another tree is stale and is never given: the prompt's line
+  reads `none for this tree`, and a `--` line says so. So a reviewer knows what passed without running the check again.
 - **What a worker reads with** (issue #159, 2026-12-14). Every worker, whatever its CLI, may do one set of
   things: read a file, list a folder, search what files hold, and run the lookup's three verbs, `python <whole path>/tools/look.py
   list|find|name`. `tools/dispatch.py`'s `READS` table gives each CLI's line of that set under the flags `_command()`
@@ -1410,6 +1416,26 @@ the gate was not tried.
   cannot parse is not a review, and neither is one without the word its diff file ends on, which is what
   shows that the reviewer read the diff. The parser's cases and the stamp's rules are kept as tests,
   `tools/tests/test_review.py` (#122), under "Not checked".
+  - **Tries** (#102, Tyler, 2026-12-15). Before its block a bug-reviewer may ask for up to `MAX_TRIES` tries: a `Try N:`
+    line, with a fenced Python script under it that exits `SHOWN` where it shows the defect. The tries run after every
+    first run of the reading, one at a time, each in a clone of the whole tree the reading reads, under Codex's sandbox
+    (`dispatch.sandboxed()`, profile `o2-try`), for `TRY_SECONDS` at most. A try ends `passed`, `failed` (exit `SHOWN`),
+    `broke` (any other exit), `timed out` or `not run`, and is kept on the reading. A tree seen to have moved before or
+    after the tries voids the run. A reviewer that asks for a try gets no preview, and a house-reviewer's answer runs no try.
+    Tried by hand on codex-cli 0.177.4: a write into the clone worked, a write into the user's home was refused, the network
+    was refused, and an endless loop was killed with its whole tree and left no process. Tried through `review.tried()` on
+    a clone of the study's plant 2 with the real sandbox and no model: four scripts each ended as they should, the
+    endless loop `timed out` after 61 s, and the clone's tree hashed the same before and after
+    (`docs/research/2026-12-15-reviewer-tries.md`).
+  - **Follow-up** (#102). Then each reviewer any of whose tries ran reads again, once, in a follow-up: its first prompt,
+    then its own first report and each of its tries, with its script, how it ended and the end of what it printed, cut
+    to the prompt's cap. Nothing of another reviewer's investigation is in it. Its report is the reading's; one that does
+    not count leaves the first report standing, with every finding `inferred`.
+  - **Observed or inferred** (#102). A finding's `Seen:` line names the try that shows it, or says `inferred`. The finding
+    is `observed: try N failed` or `observed: try N timed out` only when its line opens with `try N` and that try of its
+    own reviewer's reading ended so; the try's own outcome decides it, never the reviewer's word. Anything else, the
+    line left out included, is `inferred`, and a line that names a try which shows nothing is printed on a `--` line.
+    A timed-out try counts as observed (Tyler, 2026-12-15).
 - **What a reviewer's fault is.** Each reading ends on a `Fault:` line, which the script keeps on the reading, in
   the open review, in the stamp and in the review log, and prints beside `unread:`. A filled one is printed again on
   a `--` line of its own, under `--status` and when the stamp is written, with the words "It is a lead and stops no
@@ -1437,6 +1463,12 @@ the gate was not tried.
   the changed tools it found it in neither the run log nor any dispatch run folder. The tally's output, `--tally` and
   `--tally ID` for 43 reviews and `dispatch.py --reads ID` for 99 review runs, was the same on both sets of tools, except
   for one path that only the main checkout's `local/` holds, since `--reads` resolves a path in the checkout it runs from.
+- **Tries and the follow-up are held too** (#102). A try is no model run, and `dispatch.py` writes no run record for it. The
+  review log gets a `try` record for each, with its reviewer, round, number, outcome, exit and seconds, once every run of
+  its reading has ended; its clone is deleted as it ends. A try's script and output are in its follow-up's prompt alone.
+  The follow-up is a run held as every run is, tagged `step: follow-up`, and named on the reading as `follow`, apart from
+  its attempts. `dispatch.py --issue` counts it as an attempt of its own, never a retry and never a failure, and reads
+  it as unknown when the run log lacks it.
 - **What becomes of a finding.** The lead fixes it, or writes why it is dismissed. Tyler sees every
   dismissal in the build report, and his word to commit and push accepts them.
 - **Previews.** While the reviewers read side by side, the lead may read a reviewer's findings before the last
@@ -1541,7 +1573,9 @@ the gate was not tried.
   keep apart are an ambiguous pair, listed and counted as two defects. `--confirmed N HOW` records that the lead
   reproduced a finding. Each of the three takes `--review ID` for a review no longer held in this worktree. None
   of them decides or holds back a stamp. A count whose evidence is missing prints with `?` after it. The tally
-  reads this repository's logs alone; runs of kinds other than `review` are counted on one line of their own.
+  reads this repository's logs alone; runs of kinds other than `review` are counted on one line of their own. A reading's follow-up is one attempt of its own (#102), neither a retry nor a
+  failure. Worker seconds add each attempt's seconds; elapsed seconds count the time at least one run or try was running,
+  so a try's time is in them, as no model runs while a try does.
 - **What a comment may hold.** A report is a model's text on a public page, so it is held to the three
   faults the `pr-writer`'s text is: a word that closes an issue, the shape of a secret, a path into a
   user's folder. A report with one is not posted; the comment in its place gives the reviewer and the
@@ -1879,6 +1913,14 @@ From the stack study, and accepted by Tyler:
   or by the final check of the tree. It was not caught before the previews either.
 - Claude as a `bug-reviewer` on a change that landed, and `--author` there. Claude wrote each of the first
   four changes the gate read, issues #16 to #19, so ChatGPT and Gemini were the reviewers every time.
+- A try in Rust. None is built: a try is Python, and a cold `cargo` build in a fresh clone takes longer than its 60 s
+  limit (#102).
+- The kill of a timed-out try off Windows. It kills the process group, so a child that starts a session of its own
+  escapes. Only Windows was tried, where `taskkill /T` ends the whole tree (#102).
+- Claude as a bug-reviewer that asks for tries. Only ChatGPT and Gemini have asked for any, both in the landing review
+  of #102 itself.
+- A live reviewer asking for a try in the comparison trial. None did there, so the follow-up's token cost and the time a
+  try adds to a review are untried in a live review. See `docs/research/2026-12-15-reviewer-tries.md` (#102).
 - A waiver, a restart, a tree that moves while it is read, a run that fails and a reviewer that does not
   answer, against the vendors themselves. Each was tried against a stand-in for the model runs. In the first
   four reviews none came up: every run answered, and both vendors read a second time in all but one, where

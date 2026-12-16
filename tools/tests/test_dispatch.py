@@ -811,6 +811,30 @@ class IssueUsage(unittest.TestCase):
         self.assertIn("2 attempt(s) a review's reading names are not in the run log", said)
         self.assertRegex(said, r"(?m)^chatgpt +codex-model( +not given){6}$")
 
+    def test_a_follow_up_is_an_attempt_of_its_own_and_never_a_retry_or_a_failure(self) -> None:
+        tags = {"review": "r1", "round": "1", "brief": "bug-reviewer"}
+        reading = {"kind": "reading", "review": "r1", "issue": 7, "vendor": "chatgpt", "model": "codex-model",
+                   "brief": "bug-reviewer", "status": "ok"}  # fmt: skip
+        self.write(
+            "o2-review-{month}.jsonl",
+            # The first reading's follow-up is in the run log; the second's is not, and its first run is.
+            reading | {"at": at(9), "runs": ["a" * 32], "follow": "f" * 32},
+            reading | {"at": at(12), "round": 2, "runs": ["b" * 32], "follow": "e" * 32},
+        )
+        self.write(
+            dispatch.NAME,
+            logged_run("a" * 32, 8, kind="review", tags=tags, vendor="chatgpt", model="codex-model",
+                       usage={"total_tokens": 5}),
+            logged_run("f" * 32, 9, kind="review", tags=tags | {"step": "follow-up"}, vendor="chatgpt",
+                       model="codex-model", usage={"total_tokens": 5}),
+            logged_run("b" * 32, 11, kind="review", tags=tags | {"round": "2"}, vendor="chatgpt",
+                       model="codex-model", usage={"total_tokens": 5}),
+        )  # fmt: skip
+        said = self.report()
+        # Four attempts: three in the log and the follow-up it lacks; no retry, and no failure.
+        self.assertRegex(said, r"(?m)^review +bug-reviewer +chatgpt +codex-model +4 +0 +0 ")
+        self.assertIn("1 attempt(s) a review's reading names are not in the run log", said)
+
     def test_a_call_with_no_id_is_paired_and_a_model_given_later_is_not_charged_to_earlier_calls(self) -> None:
         self.write("o2-review-{month}.jsonl", {"at": at(10), "kind": "stamp", "review": "r1", "issue": 7})
         start = hooked(9, "", HERE, HERE, phase="start", call="", target="local/wt/7/a.txt")
@@ -835,6 +859,101 @@ class IssueUsage(unittest.TestCase):
     def test_no_record_of_the_issue_says_so(self) -> None:
         self.write(dispatch.NAME, logged_run("a" * 32, 1, tags={"branch": "8-other"}, worktree=THERE))
         self.assertIn("no record is this issue's", self.report())
+
+
+class Sandbox(unittest.TestCase):
+    """A reviewer's try (#102): run in a clone of its own of a tree, under Codex's sandbox with a profile that
+    writes the clone alone and has no network, for a time at most; the clone is gone after. Codex is a stand-in that
+    records its arguments and runs the command after `--`."""
+
+    def setUp(self) -> None:
+        # Copy's scratch checkout and home, without Copy's own tests.
+        Copy.setUp(self)
+        self.started: list[list[str]] = []
+        real = subprocess.Popen
+
+        def popen(args: list[str], **given: object) -> subprocess.Popen:
+            # git's own commands, which subprocess.run starts through Popen too, run as they are.
+            if list(args[1:2]) != ["sandbox"]:
+                return real(args, **given)
+            self.started.append(list(args))
+            return real(args[args.index("--") + 1 :], **given)
+
+        self.enterContext(mock.patch.object(dispatch.subprocess, "Popen", side_effect=popen))
+        import verify
+
+        self.tree = verify.working_tree()
+
+    def run_try(self, script: str, timeout: int = 60) -> dispatch.Sandboxed:
+        return dispatch.sandboxed(self.tree, {"local/try.py": script}, [sys.executable, "local/try.py"], timeout)
+
+    def test_a_try_runs_in_a_clone_of_the_tree_under_the_profile_and_its_exit_comes_back(self) -> None:
+        script = (
+            "import os, pathlib, sys\n"
+            "print(pathlib.Path('b.txt').read_text().strip())\n"
+            "print('temp', os.environ['TEMP'].startswith(os.getcwd()), os.environ['PYTHONPATH'])\n"
+            "pathlib.Path('made.txt').write_text('x')\n"
+            "sys.exit(3)\n"
+        )
+        done = self.run_try(script)
+        self.assertEqual((done.code, done.refused), (3, ""), done.output)
+        # The clone holds the working tree, the file not yet committed among it, and the try's own temporary folder.
+        self.assertIn("not committed, and part of the working tree", done.output)
+        self.assertIn("temp True", done.output)
+        self.assertTrue(done.output.strip().endswith("tools"))
+        # The checkout holds what it held, and the clone is gone.
+        after = sorted(
+            path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if ".git" not in path.parts
+        )
+        self.assertEqual(after, self.before)
+        self.assertEqual(list((self.temporary / dispatch.COPIES).iterdir()), [])
+        # Codex's sandbox, with the profile that reads as a worker reads, writes the clone alone and has no network.
+        (args,) = self.started
+        self.assertEqual(args[1], "sandbox")
+        self.assertEqual(args[args.index("-P") + 1], dispatch.TRY_PROFILE)
+        rules = next(arg for arg in args if arg.startswith(f"permissions.{dispatch.TRY_PROFILE}.filesystem="))
+        self.assertIn('":root" = "read"', rules)
+        self.assertEqual(rules.count('"write"'), 1)
+        self.assertRegex(rules, re.escape((self.temporary / dispatch.COPIES).as_posix()) + r'/try-\w+" = "write"')
+        for refused in dispatch._unread():
+            self.assertIn(f'{json.dumps(refused.as_posix())} = "none"', rules)
+        self.assertIn(f"permissions.{dispatch.TRY_PROFILE}.network.enabled=false", args)
+
+    def test_a_passing_case_and_one_that_breaks_give_their_own_exits(self) -> None:
+        self.assertEqual(self.run_try("print('fine')\n").code, 0)
+        broke = self.run_try("import no_such_module\n")
+        self.assertEqual(broke.code, 1)
+        self.assertIn("ModuleNotFoundError", broke.output)
+
+    def test_a_try_past_its_time_is_killed_and_gives_no_exit(self) -> None:
+        done = self.run_try("import time\nprint('started', flush=True)\nwhile True:\n    time.sleep(0.1)\n", timeout=3)
+        self.assertIsNone(done.code)
+        self.assertEqual(done.refused, "")
+        self.assertIn("started", done.output)
+        self.assertGreaterEqual(done.seconds, 3)
+        self.assertEqual(list((self.temporary / dispatch.COPIES).iterdir()), [])
+
+    def test_a_long_output_is_kept_from_its_end(self) -> None:
+        done = self.run_try(f"print('x' * {dispatch.TRY_TAIL * 2})\nprint('the end')\n")
+        self.assertLessEqual(len(done.output), dispatch.TRY_TAIL)
+        self.assertTrue(done.output.strip().endswith("the end"))
+
+    def test_a_clone_that_cannot_be_deleted_is_said_to_be_left(self) -> None:
+        with mock.patch.object(dispatch, "_gone", return_value=False):
+            done = self.run_try("print('ran')\n")
+        self.assertEqual((done.code, done.left), (0, True))
+        self.assertFalse(self.run_try("print('ran')\n").left)
+
+    def test_with_no_codex_or_no_clone_nothing_runs_and_it_says_why(self) -> None:
+        with mock.patch.object(dispatch.shutil, "which", return_value=None):
+            done = self.run_try("print('never')\n")
+        self.assertEqual((done.code, done.output), (None, ""))
+        self.assertIn("codex is not installed", done.refused)
+        with mock.patch.object(dispatch, "clone_tree", side_effect=subprocess.CalledProcessError(128, "git")):
+            done = self.run_try("print('never')\n")
+        self.assertIn("its clone could not be made", done.refused)
+        self.assertEqual(self.started, [])
+        self.assertEqual(list((self.temporary / dispatch.COPIES).iterdir()), [])
 
 
 if __name__ == "__main__":

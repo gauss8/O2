@@ -436,5 +436,60 @@ class Time(Tally):
         self.assertIn("the time is unknown, not nothing", self.main("--tally", "N")[1])
 
 
+class Tries(Tally):
+    """A reading with tries (#102): its follow-up is an attempt of its own, never a retry, and the time its tries
+    ran is in the review's elapsed time though no model ran then."""
+
+    def test_a_follow_up_is_its_own_input_and_the_tries_count_in_elapsed_time(self) -> None:
+        tried = {"at": DAY.format(16), "kind": "try", "review": "Y", "author": "claude", "vendor": "gemini",
+                 "brief": review.BUG, "round": 1, "n": 1, "outcome": "failed", "exit": 3, "seconds": 6.0}  # fmt: skip
+        followed = run("Y", "gemini", 16, 20, prompt="pf", dispatch_id="f")
+        followed["tags"]["step"] = review.FOLLOW_UP
+        self.write(
+            [reading("Y", "chatgpt", runs=["a"]), reading("Y", "gemini", runs=["b"]) | {"follow": "f"}, tried],
+            [
+                run("Y", "chatgpt", 0, 10, prompt="pa", dispatch_id="a"),
+                run("Y", "gemini", 0, 8, prompt="pb", dispatch_id="b"),
+                # From 10 s to 16 s the one try ran; then the follow-up, on a new prompt.
+                followed,
+            ],
+        )
+        held = self.tallied("Y")
+        self.assertEqual([made["input"] for made in held["attempts"]], ["first", "first", review.FOLLOW_UP])
+        self.assertTrue(all(made["reading"] is not None for made in held["attempts"]))
+        self.assertEqual(held["missing"], [])
+        # Worker time is the models' alone; elapsed runs from 0 s to 20 s, the try's 6 s among it.
+        self.assertEqual(sum(made["seconds"] for made in held["attempts"]), 22.0)
+        self.assertEqual(review.elapsed(held["spans"]), 20.0)
+        self.assertEqual(review.elapsed([made["span"] for made in held["attempts"]]), 14.0)
+        out = self.main("--tally", "Y")[1]
+        self.assertIn("try 1: failed, exit 3, 6.0 s", out)
+        self.assertIn("worker time 22 s, elapsed 20 s", out)
+
+    def test_a_try_the_reading_names_and_the_log_lacks_makes_the_time_unknown(self) -> None:
+        tries = [{"n": 1, "outcome": "timed out"}]
+        reviews = [reading("X", "gemini", runs=["b"]) | {"tries": tries}]
+        self.write(reviews, [run("X", "gemini", 0, 8, dispatch_id="b")])
+        held = self.tallied("X")
+        # The models' time is known; the elapsed time, which holds the tries', is not.
+        self.assertEqual((held["timed"], held["tries_lost"], held["missing"]), (True, True, []))
+        self.assertIn("worker time 8 s, elapsed 8? s", self.main("--tally", "X")[1])
+
+    def test_two_readings_of_one_round_cannot_share_one_logged_try(self) -> None:
+        tried = {"at": DAY.format(9), "kind": "try", "review": "W", "author": "claude", "vendor": "gemini",
+                 "brief": review.BUG, "round": 1, "n": 1, "outcome": "failed", "exit": 3, "seconds": 1.0}  # fmt: skip
+        tries = [{"n": 1, "outcome": "failed"}]
+        moved = reading("W", "gemini", status="moved", runs=["a"]) | {"tries": tries}
+        again = reading("W", "gemini", runs=["b"]) | {"tries": tries}
+        self.write([moved, again, tried], [run("W", "gemini", 0, 8, dispatch_id="a"), run("W", "gemini", 10, 18,
+                   dispatch_id="b")])  # fmt: skip
+        self.assertTrue(self.tallied("W")["tries_lost"])
+
+    def test_a_follow_up_the_run_log_lacks_makes_the_time_unknown(self) -> None:
+        reviews = [reading("Z", "gemini", runs=["b"]) | {"follow": "gone"}]
+        self.write(reviews, [run("Z", "gemini", 0, 8, dispatch_id="b")])
+        self.assertEqual(len(self.tallied("Z")["missing"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

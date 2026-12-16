@@ -66,6 +66,13 @@ hash git gives the working tree as it stands: every tracked file plus every file
 taken before the steps and again after them; if the two differ, something edited the tree while verify ran,
 the run checked neither tree whole, and it fails. tools/doctor.py reads the record.
 
+The results of a pass (#102) are what a reviewer reads in place of running the check again. A pass that ran its
+steps, not the --if-changed one that runs the harness step alone, keeps a copy of its full output as it stands
+at the record step, `local/out/verify-passed.txt`, whose first line is `tree` and the tree's whole hash. A run
+that fails leaves the copy as it was, and a copy that cannot be written costs the pass nothing: passed_output()
+gives the text only for the tree its first line names, so a copy of another tree is never taken for this one.
+tools/review.py hands it to each bug-reviewer of that tree.
+
 The evidence record (#130) is what the docs hand-over, the build report and the pull request each read of one
 change, so that none of them works the change out again. It runs no step and writes nothing to the full output
 file or the gate log. It is `o2-evidence.json`, beside the record: the issue, from the branch's name; the base,
@@ -169,6 +176,8 @@ RUST_FILES = (
 RUST_FOLDERS = (".cargo/", ".config/", "crates/")
 # Where verify's and review's full output files are kept, from the checkout's root.
 OUT = "local/out"
+# The copy of a pass's full output, under OUT; its first line names the tree that passed.
+PASSED = "verify-passed.txt"
 # How many paths each list of the state line names before it counts the rest.
 LISTED = 10
 # The line the tooltest step's unittest ends its count on.
@@ -200,7 +209,10 @@ class Held(io.TextIOBase):
 
     def write(self, text: str) -> int:
         (self.console if self.live else self.kept).write(text)
-        (self.file or self.whole).write(text)
+        # The whole is kept in memory as well as in the file: another run may replace the file by its path.
+        self.whole.write(text)
+        if self.file:
+            self.file.write(text)
         return len(text)
 
     def flush(self) -> None:
@@ -608,7 +620,8 @@ def _run(command: list[str], env: dict[str, str]) -> int:
     return child.returncode
 
 
-def _record(before: str) -> int:
+def _record(before: str, keep: bool = True) -> int:
+    """Note the tree that passed; with `keep`, keep the run's output so far as that tree's results."""
     try:
         if working_tree() != before:
             print("FAILED: record: the tree changed while verify ran, so neither tree was checked whole. Run it again.")
@@ -618,7 +631,39 @@ def _record(before: str) -> int:
         print(f"FAILED: record: the verified tree could not be recorded ({error})")
         return 1
     print(f"  tree {before[:12]}")
+    if keep:
+        _keep(before)
     return 0
+
+
+def _keep(tree: str) -> None:
+    """Keep what this run has printed as the results of a pass of `tree`, for passed_output(). Never fails the run:
+    a copy that cannot be written is removed, so it is never another tree's results either."""
+    writer = sys.stdout
+    if not isinstance(writer, Held):
+        return
+    writer.flush()
+    path = ROOT / OUT / PASSED
+    scratch = path.with_name(f"{path.name}.new")
+    try:
+        # This run's own output, never the file by its path, which another run may have replaced.
+        text = writer.whole.getvalue()
+        scratch.write_text(f"tree {tree}\n{text}", encoding="utf-8", newline="\n")
+        scratch.replace(path)
+    except OSError as error:
+        print(f"-- the results of this pass were not kept for a reviewer ({error})")
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def passed_output(tree: str) -> str | None:
+    """The full output of the pass that ran verify's steps on `tree` in this checkout, or None when the copy kept is
+    another tree's, or none is kept or it cannot be read."""
+    try:
+        head, _, text = (ROOT / OUT / PASSED).read_text(encoding="utf-8").partition("\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if head == f"tree {tree}" and OBJECT_ID.fullmatch(tree) else None
 
 
 def _head() -> str:
@@ -708,7 +753,7 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks:
         code = _step(steps, name, lambda name=name, commands=commands: _commands(name, commands, env), marks)
         if code:
             return code
-    return _step(steps, "record", lambda: _record(before), marks)
+    return _step(steps, "record", lambda: _record(before, keep=not passed), marks)
 
 
 def main(argv: list[str] | None = None) -> int:
