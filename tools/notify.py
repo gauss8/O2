@@ -55,6 +55,9 @@ import sys
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
+sys.path[:0] = [str(TOOLS / "check")]
+
+import launch  # noqa: E402
 
 # Each moment's two lines: what has happened to the issue, then what is wanted of Tyler.
 MOMENTS = {
@@ -135,7 +138,7 @@ def popup(moment: str, number: int, words: str = "") -> str:
             return unnamed
         env = {**os.environ, "O2_NOTIFY_APP": APP, "O2_NOTIFY_HEAD": head, "O2_NOTIFY_WANTED": wanted}
         env["O2_NOTIFY_WORDS"] = said
-        done = subprocess.run(
+        done = launch.run(
             [str(program), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPT],
             env=env,
             stdin=subprocess.DEVNULL,
@@ -144,7 +147,6 @@ def popup(moment: str, number: int, words: str = "") -> str:
             encoding="utf-8",
             errors="replace",
             timeout=TIMEOUT,
-            creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
         return f"Windows PowerShell did not answer in {TIMEOUT} seconds"
@@ -163,7 +165,6 @@ def issue_of(named_as: str) -> int | None:
     """The issue a command line names, by its number or by its branch; None for a branch that is no issue's."""
     if named_as.isascii() and named_as.isdigit():
         return int(named_as)
-    sys.path.insert(0, str(TOOLS / "check"))
     import commits  # the one home of a branch's shape
 
     return commits.issue_of(named_as)

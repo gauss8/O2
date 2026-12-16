@@ -23,9 +23,10 @@ from pathlib import Path
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(TOOLS))
+sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
 import gatelog  # noqa: E402
+import launch  # noqa: E402
 
 MONTH = "2026-06"
 # The processes that append at once, and the records each appends.
@@ -140,12 +141,17 @@ class Reading(Logs):
 class Appending(Logs):
     def test_records_appended_at_once_by_several_processes_each_land_whole(self) -> None:
         writers = []
+        # Each writer's errors go to a file of its own, read once it ends: on Windows a stream left to the writer
+        # goes to a console no one sees, and a pipe read only after the end could fill and hold the writer.
+        said = [self.enterContext(tempfile.TemporaryFile()) for _ in range(WRITERS)]
         try:
             for me in range(WRITERS):
                 command = [sys.executable, "-c", WRITER, str(TOOLS), str(self.logs), str(me), str(EACH)]
-                writers.append(subprocess.Popen(command))
-            for writer in writers:
-                self.assertEqual(writer.wait(timeout=120), 0)
+                writers.append(launch.start(command, stdout=subprocess.DEVNULL, stderr=said[me]))
+            for writer, errors in zip(writers, said, strict=False):
+                code = writer.wait(timeout=120)
+                errors.seek(0)
+                self.assertEqual(code, 0, errors.read().decode("utf-8", errors="replace"))
         finally:
             # A writer that failed or hung must not go on writing into a folder the test is removing.
             for writer in writers:
@@ -178,6 +184,28 @@ class Elsewhere(unittest.TestCase):
             self.assertEqual(unwrapped(), Path(folder))
         with mock.patch.dict("os.environ", {gatelog.LOGS: ""}):
             self.assertEqual(unwrapped(), gatelog.common_dir(gatelog.ROOT))
+
+
+
+class Light(unittest.TestCase):
+    def test_a_hook_event_loads_neither_subprocess_nor_the_shared_way(self) -> None:
+        # tools/hook.py's import of this module, in a process of its own, as a hook event makes it.
+        asked = f"import sys; sys.path.insert(0, {str(TOOLS)!r}); import gatelog; "
+        asked += "print(sorted(name for name in ('subprocess', 'launch') if name in sys.modules))"
+        done = launch.run([sys.executable, "-c", asked], capture_output=True, text=True, check=True)
+        self.assertEqual(done.stdout.strip(), "[]")
+
+
+
+class Shared(unittest.TestCase):
+    def test_the_shared_way_is_this_checkouts_whatever_else_is_on_the_path(self) -> None:
+        # A module of the same name earlier on the path, as one installed elsewhere would be.
+        other = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (other / "launch.py").write_text("WHOSE = 'another'\n", encoding="utf-8")
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [str(other), *sys.path]):
+            sys.modules.pop("launch", None)
+            found = gatelog._launch()
+        self.assertEqual(Path(found.__file__).resolve(), TOOLS / "check" / "launch.py")
 
 
 if __name__ == "__main__":

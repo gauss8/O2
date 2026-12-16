@@ -38,6 +38,7 @@ import gatelog  # noqa: E402
 import glossary  # noqa: E402, F401
 import handover  # noqa: E402
 import instructions  # noqa: E402, F401
+import launches  # noqa: E402, F401
 import layout  # noqa: E402, F401
 import leaks  # noqa: E402, F401
 import prose  # noqa: E402, F401

@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import issue  # noqa: E402
+import launch  # noqa: E402 - on the path issue.py sets
 
 # The number of issues `gh issue list` gives when it is given no `--limit`.
 PAGE = 30
@@ -111,6 +112,35 @@ class Ready(unittest.TestCase):
         code, _, err = ready(failed)
         self.assertEqual(code, 2)
         self.assertIn("gh failed", err)
+
+
+class Shown(unittest.TestCase):
+    """gh(show=True) leaves gh's streams to the terminal off Windows, as it did, and on Windows prints them once gh
+    ends, since a stream left to gh there would go to a console no one sees. gh is a stand-in."""
+
+    def shown(self, windows: bool) -> tuple[dict, str, str]:
+        done = subprocess.CompletedProcess([], 0, "said\n", "warned\n")
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(launch, "WINDOWS", windows),
+            mock.patch.object(issue.shutil, "which", return_value="gh"),
+            mock.patch.object(launch.subprocess, "run", return_value=done) as run,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertIs(issue.gh("issue", "list", show=True), done)
+        return run.call_args.kwargs, out.getvalue(), err.getvalue()
+
+    def test_off_windows_the_streams_are_the_terminals(self) -> None:
+        given, out, err = self.shown(windows=False)
+        self.assertIs(given["capture_output"], False)
+        self.assertNotIn("creationflags", given)
+        self.assertEqual((out, err), ("", ""))
+
+    def test_on_windows_they_are_printed_once_gh_ends(self) -> None:
+        given, out, err = self.shown(windows=True)
+        self.assertIs(given["capture_output"], True)
+        self.assertEqual((out, err), ("said\n", "warned\n"))
 
 
 if __name__ == "__main__":

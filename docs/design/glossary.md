@@ -90,6 +90,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **verify** — `python tools/verify.py`, the one check: every gate that needs no network, in order,
   stopping at the first failure. A change is not done until it passes.
 - **guard** — a gate that refuses a command before it runs. No other gate is called one.
+- **launch module** — `tools/check/launch.py`, the one way a tool starts a program: its `run()`, `start()` and
+  `stop()`.
 - **lint row** — one line of a lint table in `Cargo.toml`, `clippy.toml`, `deny.toml` or `ruff.toml`, with
   its reason beside it.
 - **tool** — a script under `tools/`, run from the repository root. A CLI is never called a tool.

@@ -39,6 +39,7 @@ import core  # noqa: E402
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import issue  # noqa: E402
+import launch  # noqa: E402
 import look  # noqa: E402
 import names  # noqa: E402
 import review  # noqa: E402
@@ -272,7 +273,7 @@ class Review(unittest.TestCase):
 
     def git(self, *args: str) -> str:
         who = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
-        done = subprocess.run(["git", *who, *args], cwd=self.root, capture_output=True, text=True, check=True)
+        done = launch.run(["git", *who, *args], cwd=self.root, capture_output=True, text=True, check=True)
         return done.stdout.strip()
 
     def put(self, files: dict[str, str]) -> None:
@@ -695,11 +696,11 @@ class Preview(Review):
             seen["scratch"] = self.main("--scratch")
             clone = self.clone()
             case = "import sample; print(sample.area(-2, 3))"
-            seen["before"] = subprocess.run(
+            seen["before"] = launch.run(
                 [sys.executable, "-c", case], cwd=clone / "tools", capture_output=True, text=True, check=True
             ).stdout.strip()
             (clone / "tools/sample.py").write_text(self.FIX["tools/sample.py"], encoding="utf-8")
-            seen["after"] = subprocess.run(
+            seen["after"] = launch.run(
                 [sys.executable, "-c", case], cwd=clone / "tools", capture_output=True, text=True, check=True
             ).stdout.strip()
             seen["key"] = review.key_of(verify.working_tree())
@@ -824,7 +825,7 @@ class Preview(Review):
         self.assertFalse(clone.is_relative_to(self.root))
         self.assertIn(str(clone), out)
         self.assertEqual((clone / "tools/sample.py").read_text(encoding="utf-8"), AFTER["tools/sample.py"])
-        staged = subprocess.run(
+        staged = launch.run(
             ["git", "diff", "--cached", "--name-only"], cwd=clone, capture_output=True, text=True, check=True
         )
         self.assertEqual(staged.stdout.split(), ["tools/sample.py"])
@@ -1404,7 +1405,7 @@ class Stamp(Review):
     def with_origin(self, change: dict[str, str] = AFTER) -> None:
         """Give the scratch repository an origin to push to and ask, and commit `change` on the branch."""
         origin = self.folder / "origin.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
+        launch.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
         self.git("remote", "add", "origin", origin.as_posix())
         self.git("push", "-q", "origin", "HEAD:refs/heads/main")
         self.enterContext(mock.patch.object(core, "ROOT", self.root))
@@ -1839,7 +1840,7 @@ class SideBySide(unittest.TestSuite):
         def alone(case: unittest.TestCase) -> subprocess.CompletedProcess[str] | str:
             command = [sys.executable, "-m", "unittest", case.id()]
             try:
-                done = subprocess.run(
+                done = launch.run(
                     command,
                     cwd=home,
                     env=env,

@@ -44,10 +44,11 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "check")]
 
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
+import launch  # noqa: E402
 import pins  # noqa: E402
 import review  # noqa: E402
 import verify  # noqa: E402
@@ -68,7 +69,7 @@ Line = tuple[str, str]
 
 def git(*args: str, cwd: Path = ROOT) -> str | None:
     """What a git command printed, less the newline that ends it, or None if git refused it."""
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    done = launch.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return done.stdout.rstrip("\r\n") if done.returncode == 0 else None
 
 
@@ -355,7 +356,7 @@ def tools(network: bool) -> Iterable[Line]:
         yield ACT, "gh is not installed: the to-dos are GitHub issues"
     elif network:
         try:
-            signed_in = subprocess.run([gh, "auth", "status"], capture_output=True, timeout=60).returncode == 0
+            signed_in = launch.run([gh, "auth", "status"], capture_output=True, timeout=60).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             signed_in = False
         if not signed_in:

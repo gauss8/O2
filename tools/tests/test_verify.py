@@ -17,7 +17,6 @@ import contextlib
 import io
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -25,9 +24,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
 import gatelog  # noqa: E402
+import launch  # noqa: E402
 import review  # noqa: E402
 import verify  # noqa: E402
 
@@ -162,7 +163,7 @@ class Scratch(unittest.TestCase):
 
     def git(self, *args: str) -> str:
         who = ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.autocrlf=false"]
-        return subprocess.run(["git", *who, *args], cwd=self.root, capture_output=True, text=True, check=True).stdout
+        return launch.run(["git", *who, *args], cwd=self.root, capture_output=True, text=True, check=True).stdout
 
     def put(self, files: dict[str, str]) -> None:
         for path, text in files.items():
