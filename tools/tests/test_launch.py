@@ -9,8 +9,10 @@ as a tool would; `launch.WINDOWS` is set by each test, so both systems are tried
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +25,37 @@ import launches  # noqa: E402
 
 ARGS = ["git", "status"]
 CAUGHT = {"capture_output": True, "text": True}
+
+
+# The Ctrl+C test's process. It turns Ctrl+C on for itself, which a parent may have turned off, and starts three
+# sleepers through the shared way: one waited for on a pool's thread as tools/review.py waits for a reviewer, one
+# verify's step, which prints nothing, and one in a process group of its own. A second in, it sends its own console
+# a Ctrl+C, and says what ended.
+TRIED = """
+import ctypes, json, os, subprocess, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+sys.path[:0] = [{tools!r}, {tools!r} + "/check"]
+import dispatch, launch, verify
+kernel32 = ctypes.WinDLL("kernel32")
+kernel32.SetConsoleCtrlHandler(None, False)
+asleep = [sys.executable, "-c", "import time; time.sleep(60)"]
+quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+waited = launch.start(asleep, **quiet)
+apart = launch.start(asleep, creationflags=launch.CREATE_NEW_PROCESS_GROUP, **quiet)
+started = time.monotonic()
+threading.Timer(1, kernel32.GenerateConsoleCtrlEvent, (0, 0)).start()
+interrupted = False
+with ThreadPoolExecutor(1) as threads:
+    run = threads.submit(dispatch._wait, waited, 120, None)
+    try:
+        verify._run(asleep, dict(os.environ))
+    except KeyboardInterrupt:
+        interrupted = True
+seconds = time.monotonic() - started
+alive = {{"waited": waited.poll() is None, "apart": apart.poll() is None}}
+launch.stop(apart)
+print(json.dumps({{"interrupted": interrupted, "seconds": seconds, "waited": run.result(), "alive": alive}}))
+"""
 
 
 class Windowless(unittest.TestCase):
@@ -120,6 +153,89 @@ class Windowless(unittest.TestCase):
                 launch.start(ARGS, capture_output=True)
             popen.assert_not_called()
 
+    def test_a_started_program_is_held_for_a_ctrl_c_unless_its_group_is_its_own(self) -> None:
+        piped = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+        cases = ((True, 0, True), (True, launch.CREATE_NEW_PROCESS_GROUP, False), (False, 0, False))
+        for windows, flags, held in cases:
+            with (
+                self.subTest(windows=windows, flags=flags),
+                mock.patch.object(launch, "WINDOWS", windows),
+                mock.patch.object(launch, "_LIVE", set()),
+                mock.patch.object(launch, "_HANDLER", ["set up"]),
+                mock.patch.object(launch.subprocess, "Popen") as popen,
+            ):
+                launch.start(ARGS, creationflags=flags, **piped)
+                self.assertEqual(launch._LIVE, {popen.return_value} if held else set())
+
+    def test_the_handler_is_set_up_and_the_program_held_before_a_key_can_look_for_it(self) -> None:
+        piped = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+        seen: list[tuple[bool, list[object]]] = []
+
+        def popen(*_: object, **__: object) -> mock.Mock:
+            seen.append((launch._HELD.locked(), list(launch._HANDLER)))
+            return mock.Mock()
+
+        with (
+            mock.patch.object(launch, "WINDOWS", True),
+            mock.patch.object(launch, "_LIVE", set()),
+            mock.patch.object(launch, "_HANDLER", []),
+            mock.patch.object(launch, "_handled", return_value="handler"),
+            mock.patch.object(launch.subprocess, "Popen", side_effect=popen),
+        ):
+            launch.start(ARGS, **piped)
+        self.assertEqual(seen, [(True, ["handler"])])
+
+    def test_a_handler_windows_refuses_or_another_system_is_tried_again(self) -> None:
+        piped = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+        with (
+            mock.patch.object(launch, "WINDOWS", True),
+            mock.patch.object(launch, "_LIVE", set()),
+            mock.patch.object(launch, "_HANDLER", []),
+            mock.patch.object(launch, "_handled", return_value=None) as handled,
+            mock.patch.object(launch.subprocess, "Popen"),
+        ):
+            launch.start(ARGS, **piped)
+            launch.start(ARGS, **piped)
+            self.assertEqual((handled.call_count, launch._HANDLER), (2, []))
+        with mock.patch.object(launch.sys, "platform", "linux"):
+            self.assertIsNone(launch._handled())
+
+    @unittest.skipUnless(sys.platform == "win32", "the console handler is Windows' own")
+    def test_a_handler_windows_refuses_is_none(self) -> None:
+        refusing = mock.Mock()
+        refusing.return_value.SetConsoleCtrlHandler.return_value = 0
+        with mock.patch("ctypes.WinDLL", refusing):
+            self.assertIsNone(launch._handled())
+
+    def test_a_ctrl_c_or_a_break_ends_each_running_program_and_passes_the_key_on(self) -> None:
+        running, ended = mock.Mock(pid=1), mock.Mock(pid=2)
+        running.poll.return_value, ended.poll.return_value = None, 0
+        for kind in (launch.CTRL_C_EVENT, launch.CTRL_BREAK_EVENT, 2):
+            stopped = threading.Event()
+            with (
+                self.subTest(kind=kind),
+                mock.patch.object(launch, "_LIVE", {running, ended}),
+                mock.patch.object(launch, "stop", side_effect=lambda _, done=stopped: done.set()) as stop,
+            ):
+                self.assertIs(launch.ended(kind), False)
+                # A Ctrl+C's kill is made on a thread of its own; a Ctrl+Break's before ended() returns.
+                if kind == launch.CTRL_BREAK_EVENT:
+                    self.assertTrue(stopped.is_set())
+                stopped.wait(5 if kind == launch.CTRL_C_EVENT else 0.5)
+                self.assertEqual(stop.call_args_list, [mock.call(running)] if kind != 2 else [])
+
+    @unittest.skipUnless(sys.platform == "win32", "a console's Ctrl+C is Windows' own")
+    def test_a_real_ctrl_c_ends_what_was_started_and_leaves_a_group_of_its_own(self) -> None:
+        # A Python with a console of its own, which no window shows, sends that console a Ctrl+C a second in.
+        done = launch.run([sys.executable, "-c", TRIED.format(tools=str(TOOLS))], capture_output=True, text=True,
+            timeout=120)  # fmt: skip
+        said = json.loads(done.stdout.strip().splitlines()[-1]) if done.stdout.strip() else {}
+        self.assertIs(said.get("interrupted"), True, done.stdout + done.stderr)
+        self.assertLess(said["seconds"], 30)
+        # A run waiting on another thread, as a reviewer's is, ended with its CLI; so did verify's silent step.
+        self.assertNotIn(said["waited"], (None, 0))
+        self.assertEqual(said["alive"], {"waited": False, "apart": True})
+
     def test_a_program_started_on_this_system_still_answers(self) -> None:
         done = launch.run([sys.executable, "-c", "print('here')"], capture_output=True, text=True, check=True)
         self.assertEqual(done.stdout.strip(), "here")
@@ -176,6 +292,8 @@ class OneLaunch(unittest.TestCase):
         self.assertEqual(found("import launch\nlaunch.subprocess.run(['git'])\n"), ["2 `launch.subprocess.run`"])
         self.assertEqual(found("import launch\nlaunch.os.system('git')\n"), ["2 `launch.os.system`"])
         self.assertEqual(found("from launch import subprocess\nsubprocess.run(['git'])\n"), ["2 `subprocess.run`"])
+        qualified = "import tools.check.launch\ntools.check.launch.subprocess.run(['git'])\n"
+        self.assertEqual(found(qualified), ["2 `tools.check.launch.subprocess.run`"])
         self.assertEqual(found("from launch import os as o\no.system('git')\n"), ["2 `o.system`"])
 
     def test_the_module_under_an_assigned_name_hits(self) -> None:
@@ -189,6 +307,7 @@ class OneLaunch(unittest.TestCase):
     def test_a_stand_ins_attribute_named_subprocess_is_no_hit(self) -> None:
         fake = "from unittest.mock import Mock\nfake = Mock()\nfake.subprocess.run.assert_not_called()\n"
         self.assertEqual(found(fake), [])
+        self.assertEqual(found("import fixtures\nfixtures.fake.subprocess.run.assert_not_called()\n"), [])
 
     def test_a_call_inside_an_annotation_hits_and_a_type_does_not(self) -> None:
         called = "import subprocess\nx: type(subprocess.run(['git'])) = 1\ny: subprocess.Popen | None = None\n"
@@ -198,11 +317,13 @@ class OneLaunch(unittest.TestCase):
         # The files are stand-ins: the tree as it stands is the check's own run, through verify's harness step.
         direct = "import subprocess\nsubprocess.run(['git'])\n"
         tree = {launches.SHARED: direct, "tools/a.py": direct, "tools/b.py": "import launch\n", "docs/c.py": direct}
+        tree["tools/d.pyw"] = tree["tools/e.PYW"] = direct
         with (
             mock.patch.object(launches, "files", return_value=sorted(tree)),
             mock.patch.object(launches, "read", side_effect=tree.__getitem__),
         ):
-            self.assertEqual([(hit.path, hit.line) for hit in launches.launches()], [("tools/a.py", 2)])
+            hit = [(hit.path, hit.line) for hit in launches.launches()]
+        self.assertEqual(hit, [("tools/a.py", 2), ("tools/d.pyw", 2), ("tools/e.PYW", 2)])
 
 
 if __name__ == "__main__":

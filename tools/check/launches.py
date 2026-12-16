@@ -3,11 +3,13 @@ console window on Windows.
 
 A start written straight to `subprocess` gets none of what launch.py gives, and on the dev's Windows PC a console
 window flashes up for it whenever its tool runs with no console of its own. So each `.py` file git tracks or would
-track under tools/, its tests among them, is read as Python, and a hit is:
+track under tools/, its tests among them, and each `.pyw` file there, whatever the case of its suffix, is read
+as Python, and a hit is:
 
 - `subprocess.run`, `Popen`, `call`, `check_call`, `check_output`, `getoutput` or `getstatusoutput`, named through
   any name an import of `subprocess` bound in any scope (`from launch import subprocess` among them), or through
-  the `subprocess` attribute of a name an import bound, as `launch.subprocess.run`, called or not: a launcher kept
+  the `subprocess` attribute of a module an import names, as `launch.subprocess.run` or
+  `tools.check.launch.subprocess.run`, called or not: a launcher kept
   under another name, or the module under a name assigned it (`sp = subprocess`), is still that launcher. A
   stand-in's attribute, as a test's `fake.subprocess.run`, is not;
 - the same names, or `*`, taken by `from subprocess import`;
@@ -45,7 +47,7 @@ def _os_launcher(name: str) -> bool:
 )
 def launches() -> Iterable[Hit]:
     for path in files():
-        if path.startswith("tools/") and path.endswith(".py") and path != SHARED:
+        if path.startswith("tools/") and path.lower().endswith((".py", ".pyw")) and path != SHARED:
             yield from hits(path, read(path))
 
 
@@ -59,14 +61,20 @@ def hits(path: str, text: str) -> list[Hit]:
     # Every module each name is bound to anywhere in the file: a name one scope binds to `subprocess` and another
     # to something else is read as both.
     modules: dict[str, set[str]] = {}
-    # Each name an import bound: a module, whose `subprocess` or `os` attribute is the standard library's.
+    # Each module an import names, by the dotted name the file uses for it: `launch`, and for `import
+    # tools.check.launch` each of `tools`, `tools.check` and `tools.check.launch`. Its `subprocess` or `os`
+    # attribute is the standard library's.
     imported: set[str] = set()
     found: list[Hit] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 bound = alias.asname or alias.name.split(".")[0]
-                imported.add(bound)
+                if isinstance(node, ast.Import) and not alias.asname:
+                    parts = alias.name.split(".")
+                    imported.update(".".join(parts[:end]) for end in range(1, len(parts) + 1))
+                else:
+                    imported.add(bound)
                 # `import subprocess`, `import os.path`, which binds `os`, and `from launch import subprocess`,
                 # which is the same module.
                 module = alias.name.split(".")[0] if isinstance(node, ast.Import) and not alias.asname else alias.name
@@ -112,16 +120,11 @@ def hits(path: str, text: str) -> list[Hit]:
 
 def _module(node: ast.expr, modules: dict[str, set[str]], imported: set[str]) -> set[str]:
     """Which of `subprocess` and `os` the expression `node` is: a name bound to one, or the `subprocess` or `os`
-    attribute of a name an import bound, as `launch.subprocess` is. A stand-in's attribute, as a test's
-    `fake.subprocess`, is neither."""
+    attribute of a module an import names, as `launch.subprocess` and `tools.check.launch.subprocess` are. A
+    stand-in's attribute, as a test's `fake.subprocess` or `fixtures.fake.subprocess`, is neither."""
     if isinstance(node, ast.Name):
         return modules.get(node.id, set())
-    if (
-        isinstance(node, ast.Attribute)
-        and node.attr in ("subprocess", "os")
-        and isinstance(node.value, ast.Name)
-        and node.value.id in imported
-    ):
+    if isinstance(node, ast.Attribute) and node.attr in ("subprocess", "os") and ast.unparse(node.value) in imported:
         return {node.attr}
     return set()
 

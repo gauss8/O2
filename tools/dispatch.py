@@ -74,8 +74,9 @@ tools/check/launch.py, which on Windows gives it a console of its own with no wi
 that has no console, as the after-push run of tools/land.py has none, opens no window on the dev's screen. A CLI's
 three streams are files and a try's output a temporary file, so nothing it prints is lost to that console. What
 the CLI starts in its turn is its own: a window one of those opens is the CLI's. A run or a try that ends early is
-killed with each program it started (`launch.stop()`), since a Ctrl+C in the caller's terminal does not reach it;
-a caller that runs several at once on other threads does so in `pool()`, which ends them all on a Ctrl+C.
+killed with each program it started (`launch.stop()`). A Ctrl+C in the caller's console does not reach a CLI in
+a console of its own: tools/check/launch.py ends it, and each program it started, as the key once did, so a run
+waiting on any thread ends then.
 
 The log is JSON lines beside the gate log, in the git common directory (shared by every worktree, never
 committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one. It holds one object per run
@@ -186,8 +187,7 @@ import threading
 import time
 import tomllib
 from collections import Counter
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -325,9 +325,6 @@ EFFORTS = ("low", "medium", "high")
 INSIDE = "O2_DISPATCHED"
 # What `_wait()` answers for a run its caller ended, where an exit code would stand.
 STOPPED = "stopped"
-# Set by `pool()` while it ends the runs of a block left by an exception, a Ctrl+C among them: each run still
-# waiting then ends its CLI, which the Ctrl+C no longer reaches (tools/check/launch.py).
-_ENDING = threading.Event()
 # What a Claude Code session (2.1.337) exports into its shell. A worker started from one must not inherit
 # the lead's session, effort or messaging channel. Tyler's own CLAUDE_* settings are not listed and stay.
 LEAD_SESSION = (
@@ -855,40 +852,19 @@ def worker_env(vendor: str, folder: Path, dispatch_id: str) -> dict[str, str]:
     return env
 
 
-@contextlib.contextmanager
-def pool(workers: int) -> Iterator[ThreadPoolExecutor]:
-    """A pool of `workers` threads for runs side by side, as reviewers and council seats run. Left by an exception,
-    a Ctrl+C among them, it ends each run still waiting, as `stopped`, and waits for its threads before the
-    exception goes on: a run on another thread never sees the Ctrl+C, and its CLI, in a console of its own, does not
-    either. A run started after that is not ended."""
-    _ENDING.clear()
-    # A Ctrl+C sets it as it comes, too: the caller's main thread may be held in a wait that only a run's end breaks.
-    with ThreadPoolExecutor(max_workers=workers) as threads, launch.on_ctrl_c(_ENDING):
-        try:
-            yield threads
-        except BaseException:
-            _ENDING.set()
-            try:
-                threads.shutdown(wait=True)
-            finally:
-                _ENDING.clear()
-            raise
-
-
 def _wait(process: subprocess.Popen, timeout: int, stop: Callable[[], bool] | None) -> int | str | None:
-    """The CLI's exit code. None once it ran out of time and STOPPED once `stop` or `pool()` ended it, the CLI
-    killed in each."""
+    """The CLI's exit code. None once it ran out of time and STOPPED once `stop` ended it, the CLI killed in both."""
     ends = time.monotonic() + timeout
     while True:
         left = ends - time.monotonic()
         if left <= 0:
             _stop(process)
             return None
-        if _ENDING.is_set() or (stop is not None and stop()):
+        if stop is not None and stop():
             _stop(process)
             return STOPPED
         try:
-            return process.wait(timeout=min(left, POLL))
+            return process.wait(timeout=left if stop is None else min(left, POLL))
         except subprocess.TimeoutExpired:
             continue
 

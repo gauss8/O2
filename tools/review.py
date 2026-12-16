@@ -275,7 +275,7 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
-from concurrent.futures import as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
@@ -1569,7 +1569,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
     # How many findings the previews numbered, and how many previews printed: one may have no finding.
     shown, previews, void = 0, 0, False
     try:
-        with dispatch.pool(len(prompts)) as pool:
+        with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
             running = {pool.submit(one, vendor): vendor for vendor in prompts}
             for ended in as_completed(running):
                 vendor = running[ended]
@@ -1644,7 +1644,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
                 # A reviewer none of whose tries ran has nothing to read again: its first report stands.
                 wanted = [vendor for vendor in made if any(one["outcome"] != NOT_RUN for one in made[vendor])]
                 if wanted:
-                    with dispatch.pool(len(wanted)) as pool:
+                    with ThreadPoolExecutor(max_workers=len(wanted)) as pool:
                         for vendor, done in zip(wanted, pool.map(followed, wanted), strict=True):
                             follow[vendor] = done
     finally:
