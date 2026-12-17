@@ -641,9 +641,10 @@ class NamesList(Scratch):
 class AllowRule(unittest.TestCase):
     """The one command Antigravity's worker may run: tools/dispatch.py's LOOKUP."""
 
-    def test_it_takes_the_three_verbs_with_plain_words_and_nothing_else(self) -> None:
+    def test_it_takes_the_four_verbs_with_plain_words_and_nothing_else(self) -> None:
         line = f"python {dispatch.LOOK} "
-        for allowed in ("list", "list tools", "find WORD", "find WORD tools/check", "name asked", "name Run.end tools"):
+        allowed_lines = ("list", "list tools", "find WORD", "find WORD tools/check", "name asked", "name Run.end tools")
+        for allowed in (*allowed_lines, "about preview", "about Fault:"):
             self.assertIsNotNone(re.fullmatch(dispatch.LOOKUP, line + allowed), allowed)
         refused = (
             "name",
@@ -656,6 +657,9 @@ class AllowRule(unittest.TestCase):
             "name asked && echo x",
             "names asked",
             "write asked",
+            "about",
+            "about preview tools",
+            "about preview; echo x",
         )
         for declined in refused:
             self.assertIsNone(re.fullmatch(dispatch.LOOKUP, line + declined), declined)

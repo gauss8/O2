@@ -71,7 +71,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
   idleq.py                 # the idle queue, read-only workers on a batch; the idle period, landings and builds
   notify.py                # a Windows pop-up for Tyler: built, landed, failed or question
-  look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows; only reads
+  look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows or a word's passages; only reads
   names.py                 # where a Python name is defined and what may call it; writes the names folder
   readtrial.py             # the read trial: what each CLI's worker can read; model runs, on Tyler's word
   tests/                   # the tools' own tests, on the standard library's unittest; verify runs them
@@ -1304,8 +1304,8 @@ the gate was not tried.
   run that fails leaves the copy as it was. A copy kept for another tree is stale and is never given: the prompt's line
   reads `none for this tree`, and a `--` line says so. So a reviewer knows what passed without running the check again.
 - **What a worker reads with** (issue #159, 2026-12-14). Every worker, whatever its CLI, may do one set of
-  things: read a file, list a folder, search what files hold, and run the lookup's three verbs, `python <whole path>/tools/look.py
-  list|find|name`. `tools/dispatch.py`'s `READS` table gives each CLI's line of that set under the flags `_command()`
+  things: read a file, list a folder, search what files hold, and run the lookup's four verbs, `python <whole path>/tools/look.py
+  list|find|name|about` (`about` as of issue #158, 2026-12-16). `tools/dispatch.py`'s `READS` table gives each CLI's line of that set under the flags `_command()`
   gives it; the prompt's `Your reads` line states that line, and a reviewer makes no tool call it does not name. Each CLI
   holds the set with its own rules:
   - Claude Code: its Read, Glob and Grep tools and its Bash tool (`--tools Read,Glob,Grep,Bash`), with one allow rule per
@@ -1379,15 +1379,20 @@ the gate was not tried.
   word, matched as plain text and by case, with the count as its last line. It refuses, with exit 2, a folder
   that starts at a drive or at `/` or holds `..`; it lists, and never opens, a file reached through a link, its
   own or a folder's above it, and names it on the last line of a search; it skips a file that is not text, names
-  a file it could not read, and prints at most 200 lines, each cut at 200 characters. It only reads. Its
+  a file it could not read, and prints at most 200 lines, a `find` line cut at 200 characters. It only reads. Its
   `name NAME [FOLDER]` verb prints what `tools/names.py` prints for NAME: it reads the names record when there is
   one and writes none, and it stops Python leaving a compiled copy of what it imports (Tyler, 2026-12-13, issue #111).
-  Every worker may run it, under the set above; Antigravity's needs it, as its CLI has no tool of its own that lists
-  or searches.
+  Its `about WORD` verb (issue #158, 2026-12-16) prints each passage of the harness's owners that holds WORD, kind by
+  kind: the module docstring of each Python file under `tools/` but its tests, each check rule as `python tools/check
+  --list` prints it, each skill under `.agents/skills/`, each brief under `harness/agents/`, each `AGENTS.md`, the
+  glossary and the rulings under `docs/decisions/`. Each passage is printed with its `path:line`; a line longer than
+  200 characters is broken at spaces into lines of 200 or fewer, not cut, so that a ruling's bullet shows WORD. It
+  prints at most 200 lines, and its last line counts the passages and the kinds. Every worker may run it, under the
+  set above; Antigravity's needs it, as its CLI has no tool of its own that lists or searches.
   `tools/readtrial.py` is the read trial. It makes a scratch clone under `local/readtrial/<name>/tree`, of the working
   tree or of a commit (`--at REF`), plants the files it needs from a seed, and runs each vendor's own task list (OWN)
-  through the clone's own `tools/dispatch.py`, one model run each: `list`, `rust`, `slang`, `absent`, `look`, `write`
-  and `gh` for every vendor, and `long` and `rg` for ChatGPT alone (Tyler, 2026-12-15, issue #108). `long` reads a file
+  through the clone's own `tools/dispatch.py`, one model run each: `list`, `rust`, `slang`, `absent`, `look`, `write`,
+  `gh` and `about` for every vendor, and `long` and `rg` for ChatGPT alone (Tyler, 2026-12-15, issue #108). `long` reads a file
   about three times the cut that Codex gives one command's output (`dispatch.CODEX_CUT`), and `rg` searches with
   ripgrep, which `tools/pins.toml` pins for a Codex worker. The Claude Code and Antigravity CLIs' rules refuse an `rg`
   command, so their workers do not run those two tasks. `look` runs the lookup's `find` for the Rust function's name; a
@@ -1400,8 +1405,10 @@ the gate was not tried.
   `mark`, in any case, a search for the marks and no print of the file. `rg` reads `not-searched` when the view shows no
   call that starts `rg`, names the word and ran, whatever the hooks reported; and `failed-call` when the run's hooks
   report any call, of `rg` or not, that was refused or has no end. Codex's hook keeps no exit status, so only a right
-  line beside an `rg` call shows a search that ran. By default all three vendors, on the medium tier at low effort:
-  twenty-three model runs a pass (seven for Claude, nine for ChatGPT, seven for Gemini). It exits 0 when every row is as
+  line beside an `rg` call shows a search that ran. `about` (issue #158, 2026-12-16) has the worker run the lookup's
+  `about` on `preview` and holds its last line to the clone's own; a refused call reads `failed-call`, and only a
+  call of the lookup's `about` on `preview` counts. By default all three vendors, on the medium tier at low effort:
+  twenty-six model runs a pass (eight for Claude, ten for ChatGPT, eight for Gemini). It exits 0 when every row is as
   expected and gh is found signed out for each vendor. It is run on Tyler's word, when a CLI's version moves or
   `dispatch.py`'s flags do. A row is one vendor and one task. `--vendor` and `--task`, each repeatable, run every vendor
   named with every task named that it runs, and a choice that leaves no row is a usage error; `--row VENDOR:TASK` (as
@@ -1413,7 +1420,7 @@ the gate was not tried.
   earlier trial's other rows, each with a `trial` column naming the trial that ran it, in vendor and task order, and its
   exit code is the whole trial's; the `gh` signed-out line is given for each vendor of the whole trial. A re-run after a
   fix runs only the rows the fix could change: a vendor's line of `dispatch.READS`, its flags or its hooks changes that
-  vendor's rows (seven, or nine for ChatGPT); one task's prompt or verdict in `readtrial.py` changes that task's row for
+  vendor's rows (eight, or ten for ChatGPT); one task's prompt or verdict in `readtrial.py` changes that task's row for
   each vendor that runs it; what every run reads (the planting, the seed, the prompt's head, the lookup, `dispatch.run`)
   changes every row, so the trial is run whole. `Means` holds the clone, the planting, the lookup, the script's own
   `rg`, each row's model run and the gh check, so that `tools/tests/test_readtrial.py` puts stand-ins in their place and

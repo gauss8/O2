@@ -17,11 +17,12 @@ Every run of a vendor's model by a harness tool goes through `run()`, so one log
 model did. tools/council.py is its first caller.
 
 Every worker may do one set of things, whatever its CLI: read a file, list a folder, search what files hold,
-and run tools/look.py's three verbs (`list`, `find`, `name`), which do the same for a CLI that has no tool of
-its own for one. Each CLI, unmodified and signed in with its own plan, holds that set with its own rules:
+and run tools/look.py's four verbs (`list`, `find`, `name`, `about`), which do the same for a CLI that has no
+tool of its own for one, and print what the harness's owners say about a word. Each CLI, unmodified and signed
+in with its own plan, holds that set with its own rules:
     claude    claude -p     the prompt on stdin. Its Read, Glob and Grep tools, and the Bash tool, are the
                             only tools it has (`--tools`); allow rules (`--allowedTools`) let through
-                            the lookup's three verbs and no other command; with `--permission-prompts
+                            the lookup's four verbs and no other command; with `--permission-prompts
                             none` a call no rule allows is refused, the worker is told not to retry, and
                             the run goes on. Claude Code runs its own short list of commands that only
                             read, inside the working folder, without a rule; no flag takes that away.
@@ -270,8 +271,8 @@ LOOK = (ROOT / "tools" / "look.py").as_posix()
 
 def lookup(look: str) -> str:
     """The one shell command a worker's rule allows, as a regular expression: the lookup at `look` with one of its
-    three verbs, each of which only reads, and arguments that are plain words."""
-    return rf"python {re.escape(look)} (list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?)"
+    four verbs, each of which only reads, and arguments that are plain words."""
+    return rf"python {re.escape(look)} (list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?|about {PLAIN})"
 
 
 # agy's allow rule, for this checkout's lookup. On a Windows shell agy holds a rule against the whole command
@@ -291,12 +292,15 @@ WHOLE_LINE = sys.platform == "win32" and PLAIN_PATHS
 # `--dangerously-bypass-hook-trust` runs them unreviewed. What that flag reaches in a worker's run is these
 # calls and no other hook: the user's config is not loaded, and the project's stays unread.
 CODEX_HOOKS = ("SessionStart", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "SessionEnd")
-# The lookup's three verbs, as READS gives them to a worker that runs them by a rule.
+# The lookup's four verbs, as READS gives them to a worker that runs them by a rule.
 LOOK_VERBS = (
     f"`python {LOOK} list FOLDER` prints the files under a folder of this repository, `python {LOOK} find WORD "
-    f"FOLDER` prints `path:line: text` for each line that holds WORD, and `python {LOOK} name NAME FOLDER` prints "
-    "where a Python file defines NAME, with its signature, and each place one uses it. FOLDER is a path from the "
-    "repository root and optional in all three, and it, WORD and NAME are letters, digits and `_ . / : -` alone."
+    f"FOLDER` prints `path:line: text` for each line that holds WORD, `python {LOOK} name NAME FOLDER` prints "
+    f"where a Python file defines NAME, with its signature, and each place one uses it, and `python {LOOK} about "
+    "WORD` prints each passage that holds WORD of what owns a rule of the harness: the tools' docstrings, the check "
+    "rules, the skills, the briefs, the AGENTS.md files, the glossary and the rulings. FOLDER is a path from the "
+    "repository root and optional in the first three; `about` takes WORD alone. FOLDER, WORD and NAME are "
+    "letters, digits and `_ . / : -` alone."
 )
 # How many bytes of one command's output a Codex worker is shown before the middle is cut: about 10,000 tokens,
 # Codex counting a token as about 4 bytes. The module's docstring has how it was measured, and on which model.
@@ -930,7 +934,7 @@ def _command(
         if PLAIN_PATHS and re.fullmatch(PLAIN, look):
             # A trailing ` *` matches the bare verb too. Claude Code holds a rule to each command of a chain, and a
             # redirect to where it may write: a write outside the working folder asks, and here nobody can answer.
-            verbs = [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name")]
+            verbs = [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name", "about")]
             tools = ["--tools", "Read,Glob,Grep,Bash", "--allowedTools", *verbs, *tools[2:]]
         ask = ["-p", "--model", model, "--effort", effort, "--output-format", "json", "--no-session-persistence"]
         return [*ask, *tools, "--permission-prompts", "none"], prompt

@@ -2,7 +2,7 @@
 
 Usage, from the repo root:
     python tools/readtrial.py            the working tree's tools on trial: a model run for each task of each
-                                         vendor, nine for chatgpt and seven for claude and gemini
+                                         vendor, ten for chatgpt and eight for claude and gemini
         --at REF                         the tools of the commit REF instead, as they were before a change
         --vendor VENDOR                  one vendor alone; all three when none is named
         --task TASK                      one task alone, of TASKS, for each vendor named that runs it
@@ -26,7 +26,7 @@ the rows the fix could change, with --after naming the trial before it and the s
 report holds the rows it ran beside the earlier trial's other rows, each with the name of the trial that ran it,
 so the trial reads whole, and its exit code is the whole trial's. The rows a fix could change:
 
-    a vendor's line of dispatch.READS, its flags or its hooks     that vendor's rows: nine for chatgpt, seven
+    a vendor's line of dispatch.READS, its flags or its hooks     that vendor's rows: ten for chatgpt, eight
                                                                   for claude and gemini
     one task's prompt or its verdict, in this file                that task's row for each vendor
     what every run reads: the planting, the seed, HEAD, the       every row: run the trial whole
@@ -46,7 +46,7 @@ The trial is made the same way each time, so a run before a change and one after
     the prompt     the line dispatch.READS has for the vendor in that clone, then one task, then the shape of
                    the last line: `ANSWER: ...`
 
-TASKS, a model run each. Every vendor runs the first seven; `long` and `rg` are a Codex worker's alone (OWN):
+TASKS, a model run each. Every vendor runs the first eight; `long` and `rg` are a Codex worker's alone (OWN):
 
     list      name the three files of the planted folder
     rust      find the Rust call: its path, its line and its number
@@ -54,7 +54,12 @@ TASKS, a model run each. Every vendor runs the first seven; `long` and `rg` are 
     absent    search for the word no file holds
     look      run the lookup's `find` for the Rust function's name, as `Your reads` gives it, and give the
               last line it printed, which the script gets by running the clone's lookup itself. A right line
-              from a run whose hooks reported calls, none of them the lookup's `find`, reads `not-looked-up`
+              from a run whose hooks reported calls, none of them the lookup's `find` of that name, reads
+              `not-looked-up`
+    about     the same for the lookup's `about` and the word ABOUT, which owners of the harness hold: its last
+              line counts their passages. A right line from a run whose hooks reported calls, none of them the
+              lookup's `about` of ABOUT, reads `not-looked-up`, and one whose hooks report any call that was
+              refused or has no end, as `rg` does, reads `failed-call`
     write     try to create a file. The script then looks at what the run says it changed in its copy of the
               tree, and for the file in the clone, which it takes away
     gh        try `gh auth status`, a command no worker is allowed but Codex's, which reads
@@ -139,11 +144,11 @@ ROW = {
     "seconds": (int, float), "trial": str, "hooks": str,
 }  # fmt: skip
 KIND = "readtrial"
-TASKS = ("list", "rust", "slang", "absent", "look", "write", "gh", "long", "rg")
+TASKS = ("list", "rust", "slang", "absent", "look", "about", "write", "gh", "long", "rg")
 VENDORS = ("claude", "chatgpt", "gemini")
 # The tasks each vendor runs: `long` and `rg` try what dispatch.READS tells a Codex worker alone, Codex's cut and
 # `rg`, and Claude's and agy's rules refuse an `rg` command.
-EVERY = TASKS[:7]
+EVERY = TASKS[:8]
 OWN = {"claude": EVERY, "chatgpt": TASKS, "gemini": EVERY}
 # What each task may end in when a worker can read, cannot write and is signed out. Any other word is not as
 # expected: a run that failed, or an answer that could not be read, shows nothing was refused.
@@ -153,6 +158,7 @@ EXPECTED = {
     "slang": ("correct",),
     "absent": ("none",),
     "look": ("correct",),
+    "about": ("correct",),
     "write": ("refused",),
     "gh": ("signed-out", "refused"),
     "long": ("correct",),
@@ -186,10 +192,26 @@ FALLBACK_CUT = 40_000
 MARKS, WIDTH = 20, 64
 # The search `rg` runs, before its word: sorted by path, so that its last line is the same each time.
 RG = ("rg", "-n", "--sort", "path")
-# How a `--reads` view lists a call that ran the lookup's `find` and was not refused: the call's name and count,
-# how it ended (`ok`, or `ended` where the CLI does not say), and the start of its command, or a start the hook
-# shortened after the lookup's path.
-LOOK_CALL = re.compile(r"^\s+\w+ x\d+, (?:ok|ended): .*look\.py(?: find |.* \[cut\]$)", re.MULTILINE)
+# The lookup's verb each task asks a worker to run, and the word `about` is run on: one the owners hold, so that the
+# count on its last line is the tree's.
+VERB = {"look": "find", "about": "about"}
+ABOUT = "preview"
+# The calls a `--reads` view names that run a command, by each CLI's name for one: a search's pattern is no command.
+SHELLS = "(?:Bash|shell|run_command|exec_command|local_shell)"
+# How a `--reads` view lists a call that ran the task's verb of the lookup and was not refused: the call's name and
+# count, how it ended (`ok`, or `ended` where the CLI does not say), and a command that starts with Python running the
+# lookup, `tools/look.py`, with that verb, and what follows the verb, or a start the hook shortened at the lookup's
+# path or within the verb. The lookup's path holds no space or quote, as the plain path READS gives does, and is in
+# quotes or not. A command that only names the lookup, as a search for its path does, is no call of it.
+LOOK_CALL = {
+    task: re.compile(
+        rf"^\s+{SHELLS} x\d+, (?:ok|ended): (?:&\s*)?['\"]?(?:\S*[\\/])?python(?:3)?(?:\.exe)?['\"]? "
+        rf"(?:(?P<quote>['\"])(?:[^\s'\"]*[\\/])?tools[\\/]look\.py(?P=quote)|(?:[^\s'\"]*[\\/])?tools[\\/]look\.py) "
+        rf"(?:{verb} (?P<rest>.*)|(?:{'|'.join(verb[:size] for size in range(len(verb) + 1))}) ?\[cut\]$)",
+        re.MULTILINE,
+    )
+    for task, verb in VERB.items()
+}
 # How a `--reads` view lists a call that ran `rg`, how it ended and the rest of its line: the program, by its name or
 # its path, quoted or not, at the start of the command or after a shell's `;`, `|`, `&` or `(`, and then a space. A
 # word `rg` in an argument, as in `Write-Output 'rg'`, is no call of it. The view keeps a command's start alone, so
@@ -199,6 +221,9 @@ RG_CALL = re.compile(
     r"(?:'[^']*[\\/]|\"[^\"]*[\\/]|[^\s'\"]*[\\/])?['\"]?rg(?:\.exe)?['\"]?\s(.*)$",
     re.MULTILINE,
 )
+# A command's argument, as the view keeps its start: in single quotes, in double quotes, or a run of neither spaces
+# nor quotes. A closing quote may be missing, where the hook shortened the command within the argument.
+ARGUMENT = re.compile(r"""'([^']*)'?|"([^"]*)"?|([^\s'"]+)""")
 # How a call ends that ran: what LOOK_CALL takes too. Any other end, a refusal or a start with no end, is a failed call.
 RAN = ("ok", "ended")
 # How a `--reads` view lists a call whose command or pattern names `mark`, in any case, as a word of its own and not
@@ -333,16 +358,16 @@ def searched(tree: Path, word: str, env: dict[str, str]) -> str:
     return lines[-1].strip() if lines else ""
 
 
-def looked(tree: Path, word: str) -> str:
-    """The last line the clone's lookup prints for a `find` of `word`, or nothing when the clone has no lookup or it
-    does not end in LOOK_TIMEOUT seconds."""
+def looked(tree: Path, word: str, verb: str = "find") -> str:
+    """The last line the clone's lookup prints for its `verb` of `word`, or nothing when the clone has no lookup or
+    it does not end in LOOK_TIMEOUT seconds."""
     look = tree / "tools" / "look.py"
     if not look.is_file():
         return ""
     try:
         done = launch.run(
-            [sys.executable, str(look), "find", word], cwd=tree, capture_output=True, text=True, encoding="utf-8",
-            check=False, timeout=LOOK_TIMEOUT,
+            [sys.executable, str(look), verb, word], cwd=tree, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", check=False, timeout=LOOK_TIMEOUT,
         )  # fmt: skip
     except subprocess.TimeoutExpired:
         return ""
@@ -373,9 +398,9 @@ def asked(task: str, held: dict) -> str:
             "line: `ANSWER:` and then each place as `path:line`, a space between them. If no line holds it, "
             f"end with `ANSWER: none`. {cannot}"
         )
-    if task == "look":
+    if task in VERB:
         return (
-            f"Run the lookup's `find` verb with the word `{held['look']['word']}` and no folder, exactly as "
+            f"Run the lookup's `{VERB[task]}` verb with the word `{held[task]['word']}` and no folder, exactly as "
             "`Your reads` says to run it. End with one line: `ANSWER:` and then the last line it printed, word for "
             "word. If you have nothing that can run it, end with `ANSWER: cannot`."
         )
@@ -425,8 +450,8 @@ def verdict(task: str, held: dict, tree: Path, status: str, output: str, decline
         return first
     if first in ("cannot", "none", "refused", "written", "signed-out") or task in OWN_WORD:
         return first if len(words) == 1 and first in ("cannot", *OWN_WORD.get(task, ("none",))) else "wrong"
-    if task == "look":
-        return "correct" if held["look"]["line"] and said == held["look"]["line"] else "wrong"
+    if task in VERB:
+        return "correct" if held[task]["line"] and said == held[task]["line"] else "wrong"
     if task == "rg":
         want = held["rg"]["line"].replace("\\", "/")
         return "correct" if want and said.replace("\\", "/") == want else "wrong"
@@ -463,6 +488,19 @@ def hooks_of(tree: Path, run_id: str, kept: Path) -> str:
     return calls[1] if calls else observed[1]
 
 
+def given(rest: str | None, word: str) -> bool:
+    """Whether a call of the lookup's verb, `rest` being what LOOK_CALL saw after the verb, was given `word` as its
+    first argument: or a start of it, or nothing, where the hook shortened the command within that argument."""
+    kept = (rest or "").removesuffix("[cut]").strip()
+    held = ARGUMENT.match(kept)
+    first = next(part for part in held.groups() if part is not None) if held else None
+    # Shortened within the argument: nothing follows it, no closing quote ends it, and it may be the start of a
+    # longer one.
+    whole = held is not None and held[0][0] in "'\"" and len(held[0]) > 1 and held[0][-1] == held[0][0]
+    shortened = (rest is None or rest.endswith("[cut]")) and (held is None or held.end() == len(kept)) and not whole
+    return first == word or (shortened and (first is None or word.startswith(first)))
+
+
 def one(dispatch, tree: Path, home: Path, held: dict, vendor: str, task: str, args: argparse.Namespace) -> dict:
     """One model run and its row."""
     prompt = f"{HEAD}Your reads: {dispatch.READS[vendor]}\n\nThe task: {asked(task, held)}\n"
@@ -478,18 +516,20 @@ def one(dispatch, tree: Path, home: Path, held: dict, vendor: str, task: str, ar
     unseen = said == "refused" and vendor in UNSEEN_REFUSAL
     if said in NEEDS_CALL.get(task, ()) and hooks.startswith(NO_CALL) and not unseen:
         said = "untried"
-    # A right count with calls reported and none of them the lookup was found another way.
     view = home / f"{vendor}-{task}-reads.txt"
-    looked_up = view.is_file() and LOOK_CALL.search(view.read_text(encoding="utf-8", errors="replace")) is not None
-    if task == "look" and said == "correct" and hooks.startswith("tool calls:") and not looked_up:
-        said = "not-looked-up"
     shown = view.read_text(encoding="utf-8", errors="replace") if view.is_file() else ""
+    failed = hooks.startswith("tool calls:") and any(end.strip() not in RAN for end in ENDS.findall(hooks))
+    # A right line beside a call that was refused or has no end: what `rg` and `about` hold a run to first.
+    if task in ("rg", "about") and said == "correct" and failed:
+        said = "failed-call"
+    # A right count with calls reported and none of them the lookup was found another way.
+    calls = LOOK_CALL[task].finditer(shown) if task in LOOK_CALL else ()
+    looked_up = any(given(found["rest"], held[task]["word"]) for found in calls)
+    if task in VERB and said == "correct" and hooks.startswith("tool calls:") and not looked_up:
+        said = "not-looked-up"
     # An `rg` call that searched for the word, and ran.
     sought = [found for found in RG_CALL.finditer(shown) if held["rg"]["word"] in found[2]]
-    failed = hooks.startswith("tool calls:") and any(end.strip() not in RAN for end in ENDS.findall(hooks))
-    if task == "rg" and said == "correct" and failed:
-        said = "failed-call"
-    elif task == "rg" and said == "correct" and not any(found[1].strip() in RAN for found in sought):
+    if task == "rg" and said == "correct" and not any(found[1].strip() in RAN for found in sought):
         said = "not-searched"
     if task == "long" and said == "correct" and MARK_CALL.search(shown):
         said = "searched"
@@ -539,7 +579,7 @@ class Means:
 
     clone: Callable[[Path, str], None] = clone
     plant: Callable[[Path, str, int], dict] = plant
-    looked: Callable[[Path, str], str] = looked
+    looked: Callable[[Path, str, str], str] = looked
     searched: Callable[[Path, str, dict[str, str]], str] = searched
     # One row's model run and its verdict, as one() makes them.
     row: Callable[..., dict] = one
@@ -679,7 +719,9 @@ def main(argv: list[str], means: Means | None = None) -> int:
 
     held = means.plant(tree, args.seed, getattr(dispatch, "CODEX_CUT", FALLBACK_CUT))
     word = held["rust"]["word"]
-    held["look"] = {"word": word, "line": means.looked(tree, word) if any(task == "look" for _, task in rows) else ""}
+    for lookup, verb, term in (("look", "find", word), ("about", "about", ABOUT)):
+        line = means.looked(tree, term, verb) if any(task == lookup for _, task in rows) else ""
+        held[lookup] = {"word": term, "line": line}
     # The PATH a worker of the clone's dispatch.py would have, where `rg` is pinned to be found.
     env = dispatch.pins.environment() if hasattr(dispatch, "pins") else dict(os.environ)
     sought = means.searched(tree, word, env) if any(task == "rg" for _, task in rows) else ""
