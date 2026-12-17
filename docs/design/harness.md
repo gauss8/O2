@@ -436,6 +436,8 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
 - **Briefs** are written once in `harness/agents/`. Each declares a class — read-only, builder or
   writer — a tier, and an allow list of tool calls. `generate.py` writes the Claude, Codex and Antigravity
   forms; a check fails if a generated file was edited or is stale.
+  - The `builder` brief, `harness/agents/builder.md`, exists and has no generated form for any CLI yet (piece 1 of
+    #45). Nothing but the brief and the lead's reading of `git status` confines its worker.
   - The one Claude Code agent definition not written from a brief is `lead`: `.claude/agents/lead.md`, written by
     hand (issue #195, 2026-12-15). It names no tier and asks for `model: inherit`, so the lead runs on the session's
     model and effort; no tier of `harness/models.toml` maps `inherit`. It is a non-tiered exception to that rule for
@@ -505,8 +507,8 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   issue Tyler names; the session he talks to builds none of it (Tyler, 2026-12-13). In Codex and Antigravity the
   lead is the session Tyler talks to, and builds a harness issue itself. The lead stays out of direct engine
   edits and delegates those builds to isolated worktrees, where **all three vendors build and
-  review**: Claude through native subagents in worktrees, ChatGPT through `codex exec` and Gemini through
-  `agy -p`.
+  review**: Claude through the `builder`, a native subagent in the issue's own worktree, `local/wt/NN` ("A builder"),
+  ChatGPT through `codex exec` and Gemini through `agy -p`.
 - **Orchestration lives in Python, not prose.** `tools/dispatch.py` owns cross-vendor invocation, vendor
   routing (read from `harness/models.toml`), sandbox selection (read-only unless the brief is a builder's),
   and run logging — recording prompt, vendor, model, tier, task kind, output, status, duration and
@@ -916,6 +918,39 @@ in-person checks sit once they resume is not decided.
   names; the trials #129 and #132 may add a runner. A lead in Codex or Antigravity has no form of either brief and
   starts neither. A consequential ambiguity then goes to Tyler as choices, with the two builds it would give, before
   the build rests on it; a design challenge it skips is named under "Not tried" in its build report.
+
+**A builder** (the `work-issue` skill's step 4; Tyler, 2026-12-09 and 2026-12-16)
+
+- An `engine` issue's code under `crates/` is built by a `builder` worker, `harness/agents/builder.md`, and never by
+  the lead itself. The lead does the rest: the design and its readers under "Before the build", the gate files, the
+  docs, `verify`, the review and the build report.
+- In Claude Code the lead starts the builder as a native subagent of type `general-purpose`, never a fork, with
+  neither `model` nor `effort` given and no `isolation`. It runs on the session's model and effort, as the readers
+  under "Before the build" do: the Agent tool's `model` names no model of the large tier's Claude row.
+- It writes in the issue's own worktree, `local/wt/NN`, on the issue's branch. It is given no worktree of its own,
+  and nothing is merged after its run (Tyler, 2026-12-16).
+- Before the run the design is settled and each question put to Tyler is answered. The lead writes each gate file
+  the design needs on Tyler's word, brings `Cargo.lock` in step with the manifests it wrote by a cargo command run
+  without `--locked`, then stages the tree with `git add -A`, so that what the builder writes shows as unstaged. The
+  prompt is the brief, then "The build": the worktree, the tree, the repository's instruction files, the issue with
+  its comments, the design with the rulings it rests on, and the lead's part. While it runs the lead edits nothing in
+  the worktree.
+- Reading it back: the lead reads each slot of the report, then `git status`. Each unstaged path must be one that the
+  `Built` slot names, and sit under `crates/`. A gate file the builder changed, `Cargo.lock` among them, the lead
+  undoes and names in the build report; a change it needs is the lead's to make, on Tyler's word. The lead then runs
+  `verify` itself, since the `Verify` slot is never a verdict. `Decision` goes to Tyler as choices. `Left to the lead`
+  is done by the lead: a gate file on Tyler's word, a doc through the `doc-keeper`, an `AGENTS.md` line on his word.
+  `Chose` and `Departed` go into the build report's own choices, and a departure that changes what is built goes to
+  Tyler. `Assumed` and `Not tried` go into the build report's "Not tried". `Fault` is read as "Skills and agents" says of a
+  filled `Fault:`.
+- A later round: a change under `crates/` that the lead wants, that `verify` or the review asks for, or that Tyler's
+  answer to a `Decision` brings, goes back to the same builder through SendMessage, with its context intact and the
+  reason given. The lead stages the tree first and reads the round back the same way. A builder the lead can no
+  longer reach is replaced by a fresh one, given the brief, "The build" and its last report.
+- A lead in Codex or Antigravity cannot start a builder yet: running the brief through `tools/dispatch.py` in a
+  sandbox that can write is piece 3 of #45. There an `engine` issue stops at step 4 of the skill, and the lead tells
+  Tyler.
+- Its one trial is a scratch run on 2026-12-16; "Not checked" has what was not tried.
 
 **How a named issue starts** (Tyler, 2026-12-13)
 
@@ -1899,6 +1934,20 @@ From the stack study, and accepted by Tyler:
 
 ## Not checked
 
+- The `builder` brief (issue #223). One trial on 2026-12-16, in a scratch worktree on a scratch branch from `origin/main`,
+  removed after. The lead started the builder as "A builder" says, on a stand-in issue: add `version_parts()` to
+  `crates/engine`, with a public `Version` and `VersionError`. Round 1 built it, with four unit tests and a doc test;
+  `verify` passed all eleven steps; every slot of the report was filled, and `git status` showed only
+  `crates/engine/src/lib.rs`. Its `Chose` slot said it had built the error with `.or(Err(...))`, which sidesteps the
+  `map_err_ignore` lint row. Round 2, sent to the same builder through SendMessage, made the variant keep its
+  `ParseIntError` and return it from `Error::source`; `verify` passed again, and the report filled every slot. A resumed
+  builder sent its round's report twice, by SendMessage and as its final report. The trial ran the brief as it stood
+  before the review added `--locked` to its cargo runs.
+  - Not tried: a real `engine` issue (#170 is the first); a build that needs a gate file or a `Cargo.lock` change; a
+    `Decision` raised and answered; a builder that writes outside `crates/` or into a gate file, which nothing but the
+    brief and the lead's reading of `git status` stops, since a `general-purpose` native subagent has every tool; a
+    build long enough to fill a native subagent's context; a fresh builder in place of one the lead cannot reach; a
+    builder in Codex or Antigravity (#45).
 - The console-window change (issue #216), which `tools/check/launch.py` makes for every program a tool starts. Built,
   with stand-ins for `subprocess` in `tools/tests/`; no one has watched a landing or a review on the dev's screen with
   it. One measurement of 40 `git --version` runs on the dev's PC put the flag at about 15 ms more a start. The tools'

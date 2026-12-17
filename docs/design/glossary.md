@@ -77,6 +77,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **request-reader** — the worker under `harness/agents/request-reader.md`: read-only, on the large tier. The lead
   starts two apart, before any proposal, only for an ambiguity it names, with the issue and the tree; each reports
   the outcome it expects, what must stay true and what it had to assume, and changes nothing.
+- **builder** — the worker under `harness/agents/builder.md`: builder class, large tier. It builds an `engine` issue's
+  code under `crates/` in the issue's worktree, from the lead's settled design, and reports back. It commits nothing.
 
 ## Rules and what holds them
 

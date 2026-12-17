@@ -46,7 +46,8 @@ Done when doctor shows that branch.
 ## 4. Build
 
 - Before the first edit, sort the issue by "Before the build" in `docs/design/harness.md`.
-- An `engine` issue is a builder worker's; no brief for one exists: ask Tyler.
+- An `engine` issue's code under `crates/` is a `builder`'s: start it and read its report by "A builder" in
+  `docs/design/harness.md`.
 - A new gate is tripped once, in a scratch clone.
 - An `AGENTS.md` line waits on Tyler, with its cost against the budget.
 - Keep a list: what was tripped, what was not tried, readers not run and why, each choice he did not rule on.

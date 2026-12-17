@@ -1374,7 +1374,7 @@ def unworthy(held: dict, period: dict | None) -> str:
     labels = {label["name"] for label in held.get("labels") or []}
     body = (held.get("body") or "").replace("\r\n", "\n")
     if "engine" in labels:
-        return "an engine build, and no builder brief exists"
+        return "an engine build: an idle period builds harness issues alone"
     if "harness" not in labels:
         return "it is not labelled `harness`"
     if (held.get("subIssuesSummary") or {}).get("total"):
