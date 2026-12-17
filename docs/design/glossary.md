@@ -279,3 +279,14 @@ The solver's own words arrive with its design and are added then.
 - **scene** — one of the eight fixed set-ups the goal is judged on, in `docs/design/physics-goal.md`. A
   benchmark scene is one timed against a frame-time budget.
 - **terrain** — the ground of the world: a volume that players dig through and break.
+- **editor** — the spike of #170, `crates/editor`: one Tauri window with an inspector beside a viewport, and its
+  standalone mode, which runs the viewport with no Tauri. See `docs/design/editor.md`.
+- **viewport** — the native Vulkan window, a child of the editor's window, placed over the inspector's empty element,
+  that draws the square.
+- **inspector** — the React and TypeScript panel beside the viewport, which shows and edits the square's fields.
+- **render thread** — the thread that owns the viewport's window, its Vulkan objects, the square's state and the
+  viewport's input.
+- **authored state** — what the editor edits and a file holds: a recipe, a position, a run's settings. The live state
+  is made from it.
+- **live state** — what the simulation makes from the authored state: every body's position, velocity and contacts.
+  It is never edited, only made again on Reset.

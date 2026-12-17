@@ -45,7 +45,8 @@ clippy.toml, deny.toml, ruff.toml, .gitattributes, sgconfig.yml
 README.md, LICENSE         # what O2 is and how to run the check; MIT
 
 crates/                    # the engine; each crate has AGENTS.md + CLAUDE.md bridge + README.md map
-  gpu/                     # the only crate allowed `unsafe`: Vulkan, allocation, synchronisation
+  editor/                  # the editor spike (#170): Tauri, a React and TypeScript UI in `ui/`, a native Vulkan viewport; holds `unsafe`
+  gpu/                     # planned (#46): Vulkan, allocation, synchronisation; with `editor/`, one of the crates that hold `unsafe`
   shaders/                 # Slang sources, their build step, generated host bindings
   physics/  render/  platform/  engine/
   sandbox/                 # the runnable app
@@ -204,8 +205,11 @@ to a branch is a branch push;
 
 ## Rust gates
 
-- `unsafe_code = "forbid"` for the workspace; the crates that may lift it are one list a check owns, and it
-  starts as `gpu` alone. Inside it: every `unsafe` block carries a `// SAFETY:` comment.
+- `unsafe_code = "forbid"` for the workspace; the crates that may lift it are one list a check owns, `OVERRIDES`
+  in `tools/check/lintrows.py`, which holds `crates/editor` alone (Tyler, 2026-12-16). Inside it: every `unsafe`
+  block carries a `// SAFETY:` comment. The `lint-rows` check holds the other crates to `[lints] workspace = true`,
+  and a listed crate to the workspace's rows; `python tools/check --list` prints its rule. The `crates/editor` row is
+  `deny`, lifted with `#![expect]` by `src/gpu.rs` and `src/win32.rs` alone.
 - No `unwrap`, `expect` or `panic!` outside tests. A lint is silenced with `#[expect]` and a `reason`,
   never with `#[allow]`.
 - Banned types and methods through clippy's `disallowed-*` tables, each row with its reason — the
@@ -1931,9 +1935,20 @@ From the stack study, and accepted by Tyler:
 - **Allocation: `gpu-allocator` 0.28**, pure Rust, built against `ash` 0.38.
 - **Slang: `slangc` from the Vulkan SDK**, called at build time, with `-reflection-json` for layouts.
 - **Window: `winit` 0.30. Math: `glam` 0.34. Profiling: `tracy-client` 0.19.**
+- **Editor (#170, Tyler, 2026-12-16): `tauri` 2.13 and `tauri-build` 2.8, the window, the webview and the build script;
+  `windows-sys` 0.52, the Win32 calls winit does not make for a child window (`SetFocus`, `GetFocus`,
+  `SetWindowPos`); `winit` taken with `default-features = false` and `rwh_06` only in the editor.** The UI is built by
+  Node 24.14.1 and npm 11.14.1, pinned in `tools/pins.toml`; its packages are in `crates/editor/ui/package.json` and
+  its lock, and its `.npmrc` refuses a package published less than seven days ago. A check on npm packages is planned
+  (#224).
 
 ## Not checked
 
+- The editor spike (#170) is built and passed `verify`, and it has never been run: no agent opened its window. The
+  repeatable check and the timings on the target card are Tyler's, in person, and their results go into
+  `docs/design/editor.md`. Whether the validation layer is quiet (`--validate`), whether the card offers
+  `VK_EXT_swapchain_maintenance1`, and whether the child window stays above WebView2 and gets raw mouse input are
+  among what that run shows.
 - The `builder` brief (issue #223). One trial on 2026-12-16, in a scratch worktree on a scratch branch from `origin/main`,
   removed after. The lead started the builder as "A builder" says, on a stand-in issue: add `version_parts()` to
   `crates/engine`, with a public `Version` and `VersionError`. Round 1 built it, with four unit tests and a doc test;
