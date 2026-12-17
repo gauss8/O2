@@ -180,7 +180,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   which `tools/idleq.py --candidates` holds, and the lead's part, which that command prints.
 - **batch** — the rows of one plan, as the idle queue runs and keeps them.
 - **plan** — the text file under `local/` that names a batch: its two limits and a row for each issue. A period's
-  plan holds its two limits and a `Names:` line, and no rows, since the lead picks the issues.
+  plan holds its two limits, the optional `Names:` and `Engine:` lines, and no rows, since the lead picks the issues.
 - **build order** — the numbered steps the harness is built in, in `docs/design/harness.md`.
 - **change** — what a branch holds that `origin/main` does not: the unit that is verified, reviewed and
   landed.
