@@ -46,6 +46,17 @@ command = ["sccache", "--version"]
 version = "0.21.0"
 install = 'cargo install --locked --no-default-features sccache@0.21.0, then, in PowerShell, icacls $env:USERPROFILE\.cargo\bin\sccache.exe /reset   (run sccache --stop-server first if one is installed: Windows will not replace a running program)'
 
+# The editor's UI, crates/editor/ui: npm installs from its lock and builds it. No verify step builds the UI.
+[node]
+command = ["node", "--version"]
+version = "24.14.1"
+install = "winget install --id OpenJS.NodeJS.24 -e --version 24.14.1"
+
+[npm]
+command = ["npm", "--version"]
+version = "11.14.1"
+install = "npm install --global npm@11.14.1"
+
 # A Codex worker's search (dispatch.READS); verify does not run it.
 [ripgrep]
 command = ["rg", "--version"]

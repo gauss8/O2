@@ -1,0 +1,4 @@
+# tauri-build writes its schemas here.
+gen/
+ui/node_modules/
+ui/dist/

@@ -29,6 +29,31 @@ allow = [
 # finding.
 unused-allowed-license = "allow"
 
+# MPL-2.0, admitted crate by crate and nowhere else, on Tyler's word (2026-12-16): each comes in through Tauri,
+# which the editor (crates/editor, #170) needs. The first four reach it through tauri-utils and dom_query, the
+# HTML and CSS parsing Tauri's build and runtime use; option-ext through dirs, which finds the user's folders.
+# MPL-2.0 is weak copyleft, file by file: a file of the crate itself must stay open if changed and shipped, and
+# none is changed here. A new MPL crate in the tree still fails until it has its own row.
+[[licenses.exceptions]]
+crate = "cssparser"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "cssparser-macros"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "dtoa-short"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "selectors"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "option-ext"
+allow = ["MPL-2.0"]
+
 [licenses.private]
 # The workspace's own crates are unpublished and carry no licence field yet.
 ignore = true

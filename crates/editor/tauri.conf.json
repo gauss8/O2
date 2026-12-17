@@ -1,0 +1,25 @@
+{
+  "productName": "o2-editor",
+  "version": "0.0.0",
+  "identifier": "dev.o2.editor",
+  "build": {
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "O2 editor",
+        "width": 1280,
+        "height": 800
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}
