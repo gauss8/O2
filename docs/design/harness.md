@@ -867,8 +867,9 @@ Tyler, 2026-12-06: GitHub issues on the O2 repository are the work to be done. E
 piece of work and the script that lists them do not carry over. Its sequence does: file the issue, trace
 and design, a design review before a build, the build in a worktree, the landing gate, a commit and a push
 only on Tyler's word. The push agent then opens the pull request and merges it. The
-`work-issue` skill holds the lead's steps for one issue, each with the tool that holds it. Where Tyler's
-in-person checks sit once they resume is not decided.
+`work-issue` skill holds the lead's steps for one issue, each with the tool that holds it. In an idle period, a
+Done-when box only Tyler can check in person goes to #228, his checks issue ("The idle period", Tyler, 2026-12-16);
+where his other in-person checks sit once they resume is not decided.
 
 **A correction** (no ruling; the `work-issue` skill's step 4)
 
@@ -1019,8 +1020,8 @@ in-person checks sit once they resume is not decided.
   and the issue goes back to that lead. In an idle period the issue stays the period's active issue across a
   hand-over: there is no second `--next`, `--watch` keeps running, and `--done` is recorded once, when the last lead
   returns. The main agent starts the fresh lead only once `python tools/idleq.py --period` shows the time and runs a
-  build needs left, 15 minutes and 5 runs, since each native subagent start counts as a run. Step 4's correction
-  bullet points to "A correction" below.
+  build needs left, 15 minutes and 5 runs, or 8 for an `engine` issue, since each native subagent start counts as a
+  run. Step 4's correction bullet points to "A correction" below.
 
 **One worktree per issue** (Tyler, 2026-12-13)
 
@@ -1174,8 +1175,12 @@ Nothing in a batch watches for an idle machine; the idle period below does.
 Built: the period of `tools/idleq.py`, in Claude Code only. Its docstring is its manual. A period's plan is a file under
 `local/` with `Minutes:`, `Runs:` and an optional `Names:` line, which lists the gate files the dev's word for the period
 named (a folder ends in `/`). With no `Names:` line a period is given no gate file. `Names: tools/` gives all of
-`tools/`, `verify.py` and `land.py` included (Tyler, 2026-12-14); no lint or pin file outside `tools/` is given. It has
-no rows: the lead picks the issues.
+`tools/`, `verify.py` and `land.py` included (Tyler, 2026-12-14); no lint or pin file outside `tools/` is given. A
+`Names:` entry may hold `*` or `?`, matched one path segment at a time: `crates/*/Cargo.toml` gives each
+crate's manifest and no other file under `crates/`; a pattern ending in `/` gives what is under each folder it
+matches, and no file beside them (issue #227). A plan may also hold an `Engine: yes` or `Engine: no` line, which
+says whether the period takes issues labelled `engine`; with no such line it takes none (Tyler, 2026-12-16, issue
+#227). It has no rows: the lead picks the issues.
 
 - **Begun** on the dev's request (`--period PLAN`), or unasked (`--period --unasked`) on a machine he has turned on with
   `--turn-on` from his own terminal, which a CLI's session cannot do. `--wait` finds a session due once it has made no record
@@ -1185,7 +1190,8 @@ no rows: the lead picks the issues.
   due. `--period --resume` takes up a stopped period, keeping the time and runs spent.
 - **Limits** hold over the whole period, builds included. Time is the wall clock's while the period runs; a stop holds it.
   Runs are every model run in the run log and every native subagent start in the session log inside the period's spans. A held run (issue #155: a review's runs, held until the review releases them) counts from its end, by its run stub, before its record reaches the run log: `runs_spent()` counts `dispatch.ended()`.
-  A build starts only with at least 15 minutes and 5 runs left; a landing needs 60 seconds and one run.
+  A build starts only with at least 15 minutes and 5 runs left, or 8 runs for an `engine` issue (`ENGINE_RUNS`: the
+  builder, the house reviewer and the design reviewer besides a build's own five); a landing needs 60 seconds and one run.
 - **Land first.** `--pending` judges each worktree whose branch is an issue's and holds a change not yet pushed. A change
   waits only on its push when its branch holds the commit that origin's `main` is at, asked of origin itself; `verify` passed
   on its tree and its review stamp stands, or none is owed; its issue is ready work; its newest build report leaves
@@ -1196,19 +1202,28 @@ no rows: the lead picks the issues.
   shape `Issue #NN: what changed` and name no `#NN` that is not an open issue, by the push's `issue-open` rule; a number
   that GitHub does not answer about within GH_TIMEOUT seconds refuses the landing too. A refusal prints the rule, is
   logged, and commits nothing. A retry with nothing to commit is not held to it. The landing is `landed` only when the
-  pull request was merged at the commit pushed. A change is tried once a period.
-- **Pick.** `--candidates` applies the script's part of the test: labelled `harness` and not `engine`; no sub-issue; one to
+  pull request was merged at the commit pushed. A change is tried once a period. An `engine` change is held to the same
+  tests as a harness one (issue #227).
+- **Pick.** `--candidates` applies the script's part of the test: labelled `harness`, or `engine` too when the plan has
+  `Engine: yes` (and never `engine` when it has no such line; Tyler, 2026-12-16, issue #227); no sub-issue; one to
   five open Done-when boxes; no gate file its body says it changes that the period was not given; no branch or worktree
   yet; not tried in this period. A gate file the body only names, quotes, reads or runs does not count: `changed_gates`
   in `tools/idleq.py` holds the rule, and its docstring gives it in full. It then prints the tests no script holds,
-  which the lead holds the issue to before `--next`: a clear scope; each box shown by a file, a command or a run, never by the dev's judgement or an in-person check; no choice
-  left to the dev; no model run only the dev may ask for, a model trial a filed issue asks for among them (Tyler,
-  2026-12-14); and no gate file the period was not given. A gate file is a file
-  under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
+  which the lead holds the issue to before `--next`: a clear scope; each box shown by a file, a command or a run, never by
+  the dev's judgement, while a box only the dev can check in person (a desktop check, a screenshot, a timing on the
+  target card) does not bar an issue, since its lead moves it to #228 (Tyler, 2026-12-16); no choice left to the dev; no
+  model run only the dev may ask for, a model trial a filed issue asks for among them (Tyler, 2026-12-14); and no gate file the period was not given. A gate file is a file
+  under `tools/`, a lint or pin file (npm's `package.json`, `package-lock.json` and `.npmrc` among them, as cargo's
+  manifests and lock are), or an `AGENTS.md` or `CLAUDE.md`. `--next` reads the issue whole after its ready test, and
+  holds that read to the script's test again, a `needs-dev` label or a closed state among it.
 - **Build.** `--next NN WHY` takes the issue only with the lead's reason in words, and prints the lead's prompt. The main
   agent starts the lead as a fresh native subagent (type `lead`, never a fork, with neither `model` nor `effort`)
   and runs `--watch` in the background. One issue at a time. A lead's hand-over ("How a named issue starts") is no second `--next`. A point that is the dev's stops the build there: the lead
   posts the question on the issue as choices, labels the issue `needs-dev`, raises the `question` pop-up and returns.
+  For an `engine` issue the prompt says that its code under `crates/` is a builder's, started as "A builder" says, and
+  `--next` asks that `ENGINE_RUNS` be left. Every period lead's prompt says that a Done-when box only the dev can check
+  in person does not hold the build back and is never ticked: the lead adds it to the body of #228, the dev's checks
+  issue, naming its issue, the command to run and what to look for, and reads the body back (Tyler, 2026-12-16).
 - **End.** `--watch` ends within a few seconds of a stop, or when the time or the run limit is spent, and says to stop the
   active lead. `--done NN OUTCOME` records `built` (only when the newest build report leaves nothing open), `question`
   (only once the issue is labelled `needs-dev`), `failed` or `stopped`. `--end` ends the period and prints its summary.
@@ -2394,6 +2409,14 @@ From the stack study, and accepted by Tyler:
   during a period; Codex and Antigravity, where the commands that begin a period refuse by design.
 - Not tried for the idle period: the 52 fixes made after the reviewers' readings of the change that built it were read
   back by no reviewer.
+- Tried for the idle period (2026-12-16): `--candidates` live against GitHub, with a stand-in period. With no `Engine:`
+  line it skipped the `engine` issues #80 and #170 for their label; with `Engine: yes` it passed #80 and held #170 back
+  for its branch. Also the kept tests of the `Engine:` line, the engine pick with and without it,
+  the prompt `--next` prints for an engine issue and for a harness one, the labels of `--next`'s last read, and the gate
+  files a landing refuses under `Names:` patterns and folders (`tools/tests/test_idleq_pick.py`).
+- Not tried for the idle period: a whole period with `Engine: yes` live; an engine lead's builder started from the prompt
+  `--next` prints; an engine change landed by `--land`. Two leads editing #228's body at once is not tried either: the
+  later write can drop the earlier box, since `gh`'s issue edit has no conditional write.
 - Tried for the review's three changes of 2026-12-14: `prose()` on past landings, true for #69's skill and docs change
   and false for #85's and #67's, which change `tools/`; the reviewer `FAST` picks for each author; `neon` as Gemini's
   `large` model. Not tried: a prose review or a second reading skipped for dismissed findings, in a live review.

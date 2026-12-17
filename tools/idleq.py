@@ -121,11 +121,15 @@ backlog by itself, one issue at a time, each in a lead that starts fresh, and la
     Minutes: 240
     Runs: 40
     Names: tools/idleq.py
+    Engine: yes
 
 `Minutes` and `Runs` are limits over the whole period, builds included: the time is the wall clock's while the
 period runs, and the runs are every model run tools/dispatch.py logs and every native subagent the session log
 shows starting inside it, whoever made them, so the count never runs low. `Names` lists the gate files the dev's
-word for the period named, a folder ending in `/`; with none, no lead may change one. A plan has no rows.
+word for the period named, a folder ending in `/`; with none, no lead may change one. A name may hold `*` or `?`,
+matched one path segment at a time: `crates/*/Cargo.toml` gives each crate's manifest and no other file under
+`crates/`. `Engine: yes` lets the period take issues labelled `engine`; with `no`, or no such line, it takes none (the
+dev's ruling of 2026-12-16, issue #227). A plan has no rows.
 
     begin       from a Claude Code session: on the dev's request; or unasked on a machine he turned on himself
                 with --turn-on, which no session of a CLI can run. Nothing starts --wait but the main agent, in
@@ -136,20 +140,26 @@ word for the period named, a folder ending in `/`; with none, no lead may change
                 own among them, leaves none (tools/hook.py, issue #115)
     land first  --pending holds each worktree's change of an issue's to what its push needs: it holds the commit
                 origin's `main` is at, asked of origin; verify passed on its tree and its review stamp stands,
-                each read by the worktree's own tools; its issue is ready work; its newest build report leaves
-                nothing open and names every changed path; and one a period built changes no gate file that
-                period was not given (BUILT keeps them across periods). --land commits those paths alone and
+                each read by the worktree's own tools; its issue is ready work, `engine` or not; its newest build
+                report leaves nothing open and names every changed path; and one a period built changes no gate
+                file that period was not given (BUILT keeps them across periods). --land commits those paths alone and
                 pushes them, and --next refuses while such a change waits that this period has not tried. Before
                 it commits, --land holds the subject to `Issue #NN: what changed` and to the push's `issue-open`
                 rule: each `#NN` in it an open issue (unopened(), issue #180)
-    pick        --candidates holds each ready issue to the script's test: `harness` and not `engine`, no sub-issue,
+    pick        --candidates holds each ready issue to the script's test: `harness`, or `engine` when the plan says
+                `Engine: yes`, and never `engine` when it does not; no sub-issue,
                 one to MOST_BOXES open boxes under "Done when", no gate file its body says it changes that the period
                 was not given (changed_gates), no branch yet, not tried in this period. The lead then holds it to the
                 tests JUDGED
                 prints, and --next takes the issue only with the lead's reason, with BUILD_LEAST and BUILD_RUNS left
     build       --next prints the lead's prompt: the issue, the work-issue skill, and how a period changes it: a
-                point that is the dev's stops the build, its question posted and the issue labelled `needs-dev`.
-                The main agent starts the lead as a fresh native subagent, and --watch in the background
+                point that is the dev's stops the build, its question posted and the issue labelled `needs-dev`; a
+                Done-when box only the dev can check in person (a desktop check, a screenshot, a timing on the
+                target card) holds nothing back and is never ticked, but moved to CHECKS, the dev's checks issue,
+                with the command to run and what to look for. For an `engine` issue the prompt says its code under
+                `crates/` is a builder's, started as "A builder" in docs/design/harness.md says, and --next asks
+                ENGINE_RUNS to be left. The main agent starts the lead as a fresh native subagent, and --watch in
+                the background
     end         --watch ends on a stop or a spent limit, and says to stop the lead. --done records the outcome:
                 `built` only with a build report that leaves nothing open, `question` only once the issue is
                 labelled `needs-dev`
@@ -169,6 +179,7 @@ they end for their reason.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import functools
 import hashlib
 import itertools
@@ -1053,22 +1064,32 @@ LOST = 4 * 3600
 WATCH_POLL, WAIT_POLL, RUNS_POLL = 2, 30, 15
 # The least time and runs left worth starting a build: the lead, two reviewers, the doc-keeper, the pr-writer.
 BUILD_LEAST, BUILD_RUNS = 15 * 60, 5
+# The least runs left worth starting an engine build: those of any build, and the builder, the house reviewer and the
+# design reviewer, which an engine design that settles an architecture, `unsafe` or a barrier always gets.
+ENGINE_RUNS = BUILD_RUNS + 3
+# The open issue, labelled `needs-dev`, that holds each Done-when box only the dev can check in person: a period's lead
+# moves such a box there and builds on (the dev's ruling of 2026-12-16).
+CHECKS = 228
 # The most open boxes under "Done when" that a small issue has.
 MOST_BOXES = 5
-PERIOD_HEADERS = ("Minutes", "Runs", "Names")
+PERIOD_HEADERS = ("Minutes", "Runs", "Names", "Engine")
+# What an `Engine:` line may say: whether the period takes issues labelled `engine`.
+ENGINE = {"yes": True, "no": False}
 MAIN = commits.MAIN
 OUTCOMES = ("built", "question", "failed", "stopped")
 ACTIVE = "active"
 # The files whose change waits on the dev's word, besides every file under tools/: the lint and pin files and the
-# instruction files, by name, in any folder.
+# instruction files, by name, in any folder. npm's manifest, lock and settings are the editor UI's, as the cargo
+# ones are a crate's: its packages, their versions and the seven days a release waits (#170).
 GUARDED = {
     "Cargo.toml", "Cargo.lock", "clippy.toml", "deny.toml", "ruff.toml", "rustfmt.toml", "rust-toolchain.toml",
-    "sgconfig.yml", "AGENTS.md", "CLAUDE.md",
+    "sgconfig.yml", "AGENTS.md", "CLAUDE.md", "package.json", "package-lock.json", ".npmrc",
 }  # fmt: skip
 # Such a file named in an issue's text.
 GATE = re.compile(
     r"(?<![\w./-])((?:[\w.-]+/)*(?:AGENTS|CLAUDE)\.md|(?:[\w.-]+/)*(?:Cargo|clippy|deny|ruff|rustfmt|rust-toolchain)"
-    r"\.toml|(?:[\w.-]+/)*Cargo\.lock|(?:[\w.-]+/)*\.cargo/[\w./-]*|tools/[\w./-]*|sgconfig\.yml)"
+    r"\.toml|(?:[\w.-]+/)*Cargo\.lock|(?:[\w.-]+/)*\.cargo/[\w./-]*|tools/[\w./-]*|sgconfig\.yml"
+    r"|(?:[\w.-]+/)*(?:package(?:-lock)?\.json|\.npmrc)(?![\w-]|\.\w))"
 )
 # The "Done when" slot of an issue's body, and its "Out of scope" slot.
 DONE_WHEN = re.compile(r"^## +Done when\s*$(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
@@ -1099,11 +1120,12 @@ JUDGED = """\
 Each issue above that reads `passes` passed the script's test. Read it whole, with `gh issue view NN --comments`,
 and start it only if it also passes each of these, which no script holds:
    - its scope is clear: one change, whose files the issue names or plainly implies
-   - each box is shown by a file, a command or a run, never by the dev's own judgement or an in-person check
+   - each box is shown by a file, a command or a run, never by the dev's own judgement; a box only he can check in
+     person does not bar it, since its lead moves that box to #{checks}
    - it leaves no choice to the dev, in its body or in a comment of his: no question, no point "to rule on"
    - it needs no model run that is the dev's alone to ask for: a council, a read trial, a trial on his word
    - it can be built without a gate file the period was not given
-Then: python tools/idleq.py --next NN "why it passes each\""""
+Then: python tools/idleq.py --next NN "why it passes each\"""".format(checks=CHECKS)
 # Where the lead's prompt begins and ends in what --next prints.
 PROMPT_OPEN, PROMPT_CLOSE = "----- the lead's prompt -----", "----- end of the lead's prompt -----"
 
@@ -1267,13 +1289,15 @@ def active_issue(period: dict | None) -> dict | None:
 
 
 def read_limits(text: str) -> tuple[dict, list[str]]:
-    """A period's plan, `Minutes:`, `Runs:` and `Names:`, and every fault in it. A plan with a fault starts nothing.
+    """A period's plan, `Minutes:`, `Runs:`, `Names:` and `Engine:`, and every fault in it. A plan with a fault starts
+    nothing.
 
     `Names:` lists the gate files the dev's message for the period named, a folder ending in `/`; none if absent.
+    `Engine: yes` takes issues labelled `engine`; with `no`, or no such line, the period takes none.
     """
-    plan: dict = {"names": []}
+    plan: dict = {"names": [], "engine": False}
     faults: list[str] = []
-    named = False
+    named = engined = False
     for number, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         header = HEADER.match(line)
@@ -1281,15 +1305,25 @@ def read_limits(text: str) -> tuple[dict, list[str]]:
             continue
         if header is None or header[1] not in PERIOD_HEADERS:
             faults.append(
-                f"line {number}: a period's plan holds `Minutes:`, `Runs:` and `Names:`; the lead picks the issues"
+                f"line {number}: a period's plan holds `Minutes:`, `Runs:`, `Names:` and `Engine:`; the lead picks "
+                "the issues"
             )
             continue
         name, value = header[1], header[2].strip()
-        if (name == "Names" and named) or (name != "Names" and name.lower() in plan):
+        given = {"Names": named, "Engine": engined}.get(name, name.lower() in plan)
+        if given:
             faults.append(f"line {number}: `{name}:` is given twice")
+        elif name == "Engine":
+            engined = True
+            if value in ENGINE:
+                plan["engine"] = ENGINE[value]
+            else:
+                faults.append(f"line {number}: `Engine:` takes `yes` or `no`")
         elif name == "Names":
             named = True
             plan["names"] = [path.removeprefix("./") for path in re.split(r"[\s,]+", value) if path]
+            if any(mark in value for mark in "[]"):
+                faults.append(f"line {number}: a `Names:` pattern takes `*` and `?`, and no `[...]`")
         elif not value.isdecimal() or int(value) < 1:
             faults.append(f"line {number}: `{name}:` takes a whole number above zero")
         else:
@@ -1316,11 +1350,31 @@ def switched_on() -> str | None:
 
 
 def covered(path: str, names: list[str]) -> bool:
-    """Whether a gate path is one the names give: the file itself, or a folder, named with its `/`, that holds it."""
-    path = path.rstrip("/")
-    return any(
-        path == name.rstrip("/") or (name.endswith("/") and path.startswith(name)) for name in names
-    )
+    """Whether a gate path is one the names give: the file itself, or a folder, named with its `/`, that holds it.
+
+    A name may hold `*` or `?`, read by fnmatch one segment at a time, so that `*` never crosses a `/`:
+    `crates/*/Cargo.toml` gives each crate's manifest and nothing else under `crates/`, and `crates/*/` what is under
+    each crate's folder, and no file beside those folders, such as `crates/AGENTS.md`.
+    """
+    parts = path.rstrip("/").split("/")
+    for name in names:
+        folder = name.endswith("/")
+        wanted = name.rstrip("/").split("/")
+        # A folder's name gives what is under it, and the folder itself: a path at its depth only when the path
+        # names a folder, or the name is no pattern and so names that one folder alone.
+        itself = path.endswith("/") or not any(mark in name for mark in "*?[")
+        if not folder and len(parts) != len(wanted):
+            continue
+        if folder and (len(parts) < len(wanted) or (len(parts) == len(wanted) and not itself)):
+            continue
+        if all(fnmatch.fnmatchcase(part, want) for part, want in zip(parts, wanted, strict=False)):
+            return True
+    return False
+
+
+def ungiven(paths: list[str], names: list[str]) -> list[str]:
+    """The gate files among a change's paths that the names do not give, as a landing holds a period's build to."""
+    return [path for path in paths if gate_file(path) and not covered(path, names)]
 
 
 def gate_file(path: str) -> bool:
@@ -1373,10 +1427,14 @@ def unworthy(held: dict, period: dict | None) -> str:
     number, names = held["number"], (period or {}).get("names", [])
     labels = {label["name"] for label in held.get("labels") or []}
     body = (held.get("body") or "").replace("\r\n", "\n")
-    if "engine" in labels:
+    if (held.get("state") or "OPEN").upper() != "OPEN":
+        return "it is closed"
+    if "needs-dev" in labels:
+        return "it waits on the dev: it is labelled `needs-dev`"
+    if "engine" in labels and not (period or {}).get("engine"):
         return "an engine build: an idle period builds harness issues alone"
-    if "harness" not in labels:
-        return "it is not labelled `harness`"
+    if "harness" not in labels and "engine" not in labels:
+        return "it is not labelled `harness`" + (" or `engine`" if (period or {}).get("engine") else "")
     if (held.get("subIssuesSummary") or {}).get("total"):
         return "a parent issue: its sub-issues are the work"
     # Fenced code is an example, and no heading or box of the issue's own.
@@ -1527,7 +1585,7 @@ def judged(entry: dict, head: str, means: Means) -> dict | None:
             return f"its build report does not name `{missing[0]}`{more}, and a commit holds what the report names"
         built = kept_json(BUILT) or {}
         if str(number) in built:
-            gates = [path for path in paths if gate_file(path) and not covered(path, built[str(number)])]
+            gates = ungiven(paths, built[str(number)])
             if gates:
                 return f"an idle period built it, and it changes `{gates[0]}`, which that period was not given"
         return ""
@@ -1728,7 +1786,9 @@ def candidates(means: Means | None = None) -> int:
             [f"the ready view could not be read ({type(error).__name__}: {str(error)[:200]})"], "nothing was listed"
         )
     names = (period or {}).get("names", [])
+    taken = "taken" if (period or {}).get("engine") else "skipped: the plan has no `Engine: yes`"
     print(f"idle period: {len(listed)} ready issue(s); gate files given: {', '.join(names) or 'none'}")
+    print(f"engine issues: {taken}")
     for held in sorted(listed, key=lambda one: one["number"]):
         why = unworthy(held, period)
         print(f"   #{held['number']:<5} {'passes' if not why else 'no: ' + why}  {held['title'][:80]}")
@@ -1736,10 +1796,21 @@ def candidates(means: Means | None = None) -> int:
     return 0
 
 
-def lead_prompt(number: int, title: str, period: dict) -> str:
-    """What the lead of one issue starts with: this issue and how an idle period changes the skill, and nothing else."""
+def lead_prompt(number: int, title: str, period: dict, engine: bool = False) -> str:
+    """What the lead of one issue starts with: this issue and how an idle period changes the skill, and nothing else.
+
+    `engine` is whether the issue is labelled `engine`, whose code under `crates/` a builder writes.
+    """
     names = ", ".join(f"`{name}`" for name in period["names"]) or "none"
     where = main_root().as_posix()
+    builder = (
+        "- This is an `engine` issue: its code under `crates/` is a `builder`'s, never yours. Start one and read its "
+        'report back as "A builder" in `docs/design/harness.md` says: a native subagent of type `general-purpose`, '
+        "never a fork, with neither `model` nor `effort` and no `isolation`, writing in this worktree, its brief "
+        "`harness/agents/builder.md`. A gate file the build needs is yours, and only if given above.\n"
+        if engine
+        else ""
+    )
     signed = os.environ.get("GH_CONFIG_DIR")
     gh = f" Run gh with `GH_CONFIG_DIR` set to `{signed}`, and check the account before a write." if signed else ""
     return f"""\
@@ -1758,7 +1829,12 @@ gate file not given above, a line for an `AGENTS.md`, a choice the issue leaves 
 may ask for, a review that would need `--without`. Post the question on the issue as choices, your recommendation \
 first and "pass for now" among them; add the label `needs-dev` to the issue; run \
 `python tools/notify.py question {number} "..."`; then return "stopped on a question", with the comment's link.
-- A command that runs long, as `verify` and the review do, may be moved to the background: wait for it to end.
+- A Done-when box only the dev can check in person, a desktop check, a screenshot or a timing on the target card, \
+does not hold the build back: no agent drives a live desktop app. Never tick it. Move it to #{CHECKS}, the dev's \
+checks issue: read that issue's body just before you edit it, add the box unticked, naming #{number}, the exact \
+command to run and what to look for, then read the body back and see your box there, since another lead may edit it \
+too. The build report names the box as moved to #{CHECKS}. If #{CHECKS} is not open, such a box is a point for the dev.
+{builder}- A command that runs long, as `verify` and the review do, may be moved to the background: wait for it to end.
 - Otherwise, once step 8 is done, return: the build report's link, the branch and its worktree, each path to \
 commit, whether `python tools/verify.py` passes, and whether the review stamp stands. Every path to commit is named \
 in the build report: a change is landed only when it is."""
@@ -1780,20 +1856,25 @@ def next_issue(number: int, why: str, means: Means | None = None) -> int:
     if waiting:
         listed = ", ".join(f"#{one['issue']}" for one in waiting)
         return refused([f"a change that waits only on its push goes first: {listed}. `--pending` lists them"])
+    found, said, _ = asked_about(number, means.asked)
+    if found is None or said:
+        return refused([f"#{number} is not idle-worthy: {said}"])
+    # Read whole after the ready test, and held to the test as it reads now: a label, a gate file or a sub-issue added
+    # since is held to, and what the lead is told is what was tested.
     try:
         held = json.loads(
-            means.asked("issue", "view", str(number), "--json", "number,title,labels,body,subIssuesSummary")
+            means.asked("issue", "view", str(number), "--json", "number,state,title,labels,body,subIssuesSummary")
         )
     except (issue.GhError, ValueError) as error:
         return refused([f"#{number} could not be read ({type(error).__name__}: {str(error)[:200]})"])
-    found, said, _ = asked_about(number, means.asked)
-    unfit = said if found is None or said else unworthy(held, period)
+    unfit = unworthy(held, period)
     if unfit:
         return refused([f"#{number} is not idle-worthy: {unfit}"])
+    engine = "engine" in {label["name"] for label in held.get("labels") or []}
     # Asked again, and last: the reads above took time, and a stop or the end of a limit may have come meanwhile.
     period = fresh(means, keep=True)
     now = means.wall()
-    bar = barred_period(period, now, BUILD_LEAST, BUILD_RUNS)
+    bar = barred_period(period, now, BUILD_LEAST, ENGINE_RUNS if engine else BUILD_RUNS)
     if bar:
         return refused([bar])
     period["issues"].append(
@@ -1813,7 +1894,7 @@ def next_issue(number: int, why: str, means: Means | None = None) -> int:
     keep_json(BUILT, built)
     print(f"idle period: #{number} is the active issue")
     print(PROMPT_OPEN)
-    print(lead_prompt(number, held["title"], period))
+    print(lead_prompt(number, held["title"], period, engine))
     print(PROMPT_CLOSE)
     print(
         "next: start its lead with the Agent tool, type lead, no fork, neither model nor effort, the prompt "
@@ -2019,7 +2100,8 @@ def begin_period(path: str, asked_for: bool, means: Means | None = None) -> int:
     (period_home() / HALT).unlink(missing_ok=True)
     name = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}"
     period = {"id": name, "plan": path, "asked": asked_for, "started": review.now(), "minutes": plan["minutes"]}
-    period |= {"runs": plan["runs"], "names": plan["names"], "spans": [[now, None]], "stopped": False, "ended": ""}
+    period |= {"runs": plan["runs"], "names": plan["names"], "engine": plan["engine"], "spans": [[now, None]]}
+    period |= {"stopped": False, "ended": ""}
     period |= {"session": gatelog.who()["session"], "landings": [], "issues": []}
     save_period(period)
     print(period_summary(period, now))
@@ -2056,7 +2138,8 @@ def period_summary(period: dict, now: float) -> str:
     lines = [
         f"# Idle period {period['id']}",
         "",
-        f"Begun {period['started']}, {how}. Gate files given: {', '.join(period['names']) or 'none'}.",
+        f"Begun {period['started']}, {how}. Gate files given: {', '.join(period['names']) or 'none'}. Engine issues: "
+        f"{'taken' if period.get('engine') else 'not taken'}.",
         f"Spent: {clock_time(elapsed(period, now))} of {period['minutes']} min, and {runs_spent(period, now)} of "
         f"{period['runs']} model runs.",
         f"State: {state}.",
@@ -2087,7 +2170,11 @@ def show_period(means: Means | None = None) -> int:
         print("This machine is not turned on for unasked starts.")
     else:
         plan, _ = read_limits(switch)
-        print(f"This machine is turned on for unasked starts: {plan.get('minutes')} min and {plan.get('runs')} runs.")
+        engine = "taking engine issues" if plan.get("engine") else "taking no engine issue"
+        print(
+            f"This machine is turned on for unasked starts: {plan.get('minutes')} min and {plan.get('runs')} runs, "
+            f"{engine}."
+        )
     return 0
 
 
