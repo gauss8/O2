@@ -126,8 +126,8 @@ backlog by itself, one issue at a time, each in a lead that starts fresh, and la
 `Minutes` and `Runs` are limits over the whole period, builds included: the time is the wall clock's while the
 period runs, and the runs are every model run tools/dispatch.py logs and every native subagent the session log
 shows starting inside it, whoever made them, so the count never runs low. `Names` lists the gate files the dev's
-word for the period named, a folder ending in `/`; with none, no lead may change one. A name may hold `*`, `?` or
-`[...]`, matched one path segment at a time: `crates/*/Cargo.toml` gives each crate's manifest and no other file under
+word for the period named, a folder ending in `/`; with none, no lead may change one. A name may hold `*` or `?`,
+matched one path segment at a time: `crates/*/Cargo.toml` gives each crate's manifest and no other file under
 `crates/`. `Engine: yes` lets the period take issues labelled `engine`; with `no`, or no such line, it takes none (the
 dev's ruling of 2026-12-16, issue #227). A plan has no rows.
 
@@ -451,7 +451,6 @@ def asked_about(number: int, asked: Callable[..., str]) -> tuple[dict | None, st
     except faults as error:
         return None, f"{unsure} ({type(error).__name__}: {str(error)[:200]})", False
     found = {"title": held["title"], "text": text, "digest": hashlib.sha256(text.encode()).hexdigest()[:16]}
-    found |= {"labels": labels, "body": held["body"]}
     try:
         who = json.loads(asked(*WHO))["data"]
         listed = asked(*issue.READY, "--json", "number", "--limit", str(issue.MOST_READY))
@@ -1080,15 +1079,17 @@ MAIN = commits.MAIN
 OUTCOMES = ("built", "question", "failed", "stopped")
 ACTIVE = "active"
 # The files whose change waits on the dev's word, besides every file under tools/: the lint and pin files and the
-# instruction files, by name, in any folder.
+# instruction files, by name, in any folder. npm's manifest, lock and settings are the editor UI's, as the cargo
+# ones are a crate's: its packages, their versions and the seven days a release waits (#170).
 GUARDED = {
     "Cargo.toml", "Cargo.lock", "clippy.toml", "deny.toml", "ruff.toml", "rustfmt.toml", "rust-toolchain.toml",
-    "sgconfig.yml", "AGENTS.md", "CLAUDE.md",
+    "sgconfig.yml", "AGENTS.md", "CLAUDE.md", "package.json", "package-lock.json", ".npmrc",
 }  # fmt: skip
 # Such a file named in an issue's text.
 GATE = re.compile(
     r"(?<![\w./-])((?:[\w.-]+/)*(?:AGENTS|CLAUDE)\.md|(?:[\w.-]+/)*(?:Cargo|clippy|deny|ruff|rustfmt|rust-toolchain)"
-    r"\.toml|(?:[\w.-]+/)*Cargo\.lock|(?:[\w.-]+/)*\.cargo/[\w./-]*|tools/[\w./-]*|sgconfig\.yml)"
+    r"\.toml|(?:[\w.-]+/)*Cargo\.lock|(?:[\w.-]+/)*\.cargo/[\w./-]*|tools/[\w./-]*|sgconfig\.yml"
+    r"|(?:[\w.-]+/)*(?:package(?:-lock)?\.json|\.npmrc)(?![\w-]|\.\w))"
 )
 # The "Done when" slot of an issue's body, and its "Out of scope" slot.
 DONE_WHEN = re.compile(r"^## +Done when\s*$(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
@@ -1321,6 +1322,8 @@ def read_limits(text: str) -> tuple[dict, list[str]]:
         elif name == "Names":
             named = True
             plan["names"] = [path.removeprefix("./") for path in re.split(r"[\s,]+", value) if path]
+            if any(mark in value for mark in "[]"):
+                faults.append(f"line {number}: a `Names:` pattern takes `*` and `?`, and no `[...]`")
         elif not value.isdecimal() or int(value) < 1:
             faults.append(f"line {number}: `{name}:` takes a whole number above zero")
         else:
@@ -1349,7 +1352,7 @@ def switched_on() -> str | None:
 def covered(path: str, names: list[str]) -> bool:
     """Whether a gate path is one the names give: the file itself, or a folder, named with its `/`, that holds it.
 
-    A name may hold `*`, `?` or `[...]`, read by fnmatch one segment at a time, so that `*` never crosses a `/`:
+    A name may hold `*` or `?`, read by fnmatch one segment at a time, so that `*` never crosses a `/`:
     `crates/*/Cargo.toml` gives each crate's manifest and nothing else under `crates/`, and `crates/*/` what is under
     each crate's folder, and no file beside those folders, such as `crates/AGENTS.md`.
     """
@@ -1424,6 +1427,10 @@ def unworthy(held: dict, period: dict | None) -> str:
     number, names = held["number"], (period or {}).get("names", [])
     labels = {label["name"] for label in held.get("labels") or []}
     body = (held.get("body") or "").replace("\r\n", "\n")
+    if (held.get("state") or "OPEN").upper() != "OPEN":
+        return "it is closed"
+    if "needs-dev" in labels:
+        return "it waits on the dev: it is labelled `needs-dev`"
     if "engine" in labels and not (period or {}).get("engine"):
         return "an engine build: an idle period builds harness issues alone"
     if "harness" not in labels and "engine" not in labels:
@@ -1849,17 +1856,18 @@ def next_issue(number: int, why: str, means: Means | None = None) -> int:
     if waiting:
         listed = ", ".join(f"#{one['issue']}" for one in waiting)
         return refused([f"a change that waits only on its push goes first: {listed}. `--pending` lists them"])
+    found, said, _ = asked_about(number, means.asked)
+    if found is None or said:
+        return refused([f"#{number} is not idle-worthy: {said}"])
+    # Read whole after the ready test, and held to the test as it reads now: a label, a gate file or a sub-issue added
+    # since is held to, and what the lead is told is what was tested.
     try:
         held = json.loads(
-            means.asked("issue", "view", str(number), "--json", "number,title,labels,body,subIssuesSummary")
+            means.asked("issue", "view", str(number), "--json", "number,state,title,labels,body,subIssuesSummary")
         )
     except (issue.GhError, ValueError) as error:
         return refused([f"#{number} could not be read ({type(error).__name__}: {str(error)[:200]})"])
-    found, said, _ = asked_about(number, means.asked)
-    if found is not None:
-        # The labels and body of the last read, so that a label or a gate file added meanwhile is held to.
-        held = held | {"labels": [{"name": name} for name in found["labels"]], "body": found["body"]}
-    unfit = said if found is None or said else unworthy(held, period)
+    unfit = unworthy(held, period)
     if unfit:
         return refused([f"#{number} is not idle-worthy: {unfit}"])
     engine = "engine" in {label["name"] for label in held.get("labels") or []}

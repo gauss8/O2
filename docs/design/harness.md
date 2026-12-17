@@ -1176,7 +1176,7 @@ Built: the period of `tools/idleq.py`, in Claude Code only. Its docstring is its
 `local/` with `Minutes:`, `Runs:` and an optional `Names:` line, which lists the gate files the dev's word for the period
 named (a folder ends in `/`). With no `Names:` line a period is given no gate file. `Names: tools/` gives all of
 `tools/`, `verify.py` and `land.py` included (Tyler, 2026-12-14); no lint or pin file outside `tools/` is given. A
-`Names:` entry may hold `*`, `?` or `[...]`, matched one path segment at a time: `crates/*/Cargo.toml` gives each
+`Names:` entry may hold `*` or `?`, matched one path segment at a time: `crates/*/Cargo.toml` gives each
 crate's manifest and no other file under `crates/`; a pattern ending in `/` gives what is under each folder it
 matches, and no file beside them (issue #227). A plan may also hold an `Engine: yes` or `Engine: no` line, which
 says whether the period takes issues labelled `engine`; with no such line it takes none (Tyler, 2026-12-16, issue
@@ -1213,7 +1213,9 @@ says whether the period takes issues labelled `engine`; with no such line it tak
   the dev's judgement, while a box only the dev can check in person (a desktop check, a screenshot, a timing on the
   target card) does not bar an issue, since its lead moves it to #228 (Tyler, 2026-12-16); no choice left to the dev; no
   model run only the dev may ask for, a model trial a filed issue asks for among them (Tyler, 2026-12-14); and no gate file the period was not given. A gate file is a file
-  under `tools/`, a lint or pin file, or an `AGENTS.md` or `CLAUDE.md`.
+  under `tools/`, a lint or pin file (npm's `package.json`, `package-lock.json` and `.npmrc` among them, as cargo's
+  manifests and lock are), or an `AGENTS.md` or `CLAUDE.md`. `--next` reads the issue whole after its ready test, and
+  holds that read to the script's test again, a `needs-dev` label or a closed state among it.
 - **Build.** `--next NN WHY` takes the issue only with the lead's reason in words, and prints the lead's prompt. The main
   agent starts the lead as a fresh native subagent (type `lead`, never a fork, with neither `model` nor `effort`)
   and runs `--watch` in the background. One issue at a time. A lead's hand-over ("How a named issue starts") is no second `--next`. A point that is the dev's stops the build there: the lead
