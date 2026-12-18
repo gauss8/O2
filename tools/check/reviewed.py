@@ -8,10 +8,10 @@ measures it from, or carries to it across a moved base, unless the push changes 
 stamp is keyed by the tree with docs/ left out, and names its base's key the same way, and review.standing()
 compares them for this check, for tools/doctor.py and for `review.py --status` alike. Where the keys differ it
 asks review.unmoved() whether the stamp carries: the change from the new base is the one that was read, apart
-from what origin/main changed since, and verify passed the tree (Tyler, 2026-12-15, issue #193).
+from what origin/main changed since, and the new tree passed at least the focused checks.
 
-It runs at a push and not in verify because of the order, not the network: the review comes after verify
-has passed, so verify always runs on a tree that has no stamp yet. The pre-push hook names the commit git
+The stamp is required at push. The same harness rules run before review, when there is no stamp yet.
+The pre-push hook names the commit git
 gave it in `O2_PUSHED`, and that commit is what is read here, not whatever is checked out when this runs.
 A run by hand has no such name and reads HEAD.
 

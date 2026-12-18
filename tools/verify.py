@@ -2,8 +2,13 @@
 
 Usage, from the repo root:
     python tools/verify.py                  run the steps in order; stop at the first that fails
+    python tools/verify.py --focused        before review: pins, Python lint and harness rules only
     python tools/verify.py --if-changed     the same, unless the tree is the one verify last passed here
     python tools/verify.py --evidence [FILE]  print the evidence record; with FILE, give the lead's lines first
+
+The focused pass leaves its own o2-focused-tree record and output. It can admit a tree to review and
+reporting. Only a full pass can satisfy --if-changed, supply a Rust baseline or authorize a merge.
+The pre-push hook runs the full check unless that exact tree already has a full pass.
 
 The steps, each a gate with two exceptions, both below:
     pins      every tool is installed and at its pinned version (tools/pins.py)
@@ -66,9 +71,9 @@ hash git gives the working tree as it stands: every tracked file plus every file
 taken before the steps and again after them; if the two differ, something edited the tree while verify ran,
 the run checked neither tree whole, and it fails. tools/doctor.py reads the record.
 
-The results of a pass (#102) are what a reviewer reads in place of running the check again. A pass that ran its
-steps, not the --if-changed one that runs the harness step alone, keeps a copy of its full output as it stands
-at the record step, `local/out/verify-passed.txt`, whose first line is `tree` and the tree's whole hash. A run
+A reviewer reads the results of a pass (#102). Full and focused passes keep their output at the record step
+in `local/out/verify-passed.txt` and `local/out/focused-passed.txt` respectively. The first line names the
+tree by its whole hash. A cached --if-changed pass leaves those files alone. A run
 that fails leaves the copy as it was, and a copy that cannot be written costs the pass nothing: passed_output()
 gives the text only for the tree its first line names, so a copy of another tree is never taken for this one.
 tools/review.py hands it to each bug-reviewer of that tree.
@@ -93,10 +98,9 @@ secret's shape, no path into a user's folder, no character a page does not show,
 definition and no `@name`, a code span's inside too. A FILE line that holds one is refused with the rest, by its
 number and the kind of thing it holds, never its text. A line already in the record that holds one, as a record
 edited by hand can, is `!!`, and so is a path whose name holds one, printed without its name (printed()). Any other
-path is printed in a code span whose backticks outnumber any run in the name (spanned()). Then whether verify passed
-on this tree, and tools/review.py's line for the stamp. It exits 0 only when every path has a line that can be used
-and verify passed on this tree. The lead gives lines for the paths the doc-keeper adds once it has written, and runs
-verify again, so the block in the build report is the change as it then stands.
+path is printed in a code span whose backticks outnumber any run in the name (spanned()). Then which checks passed
+on this tree, and tools/review.py's line for the stamp. It exits 0 only when every path has a usable line
+and this tree passed focused or full checks. After docs, refresh the lines and the focused pass.
     tools/land.py gives the `pr-writer` the lead's lines only when the record matches the pushed commit: the
 branch's issue, the base the push leaves main at, the same paths, and each path's blob in the commit. Otherwise
 the prompt is as it was without the record: a record missing, unreadable, stale or at odds with the push falls
@@ -169,6 +173,9 @@ STEPS: list[tuple[str, list[list[str]]]] = [
 # The remote-tracking ref in full: a local branch named origin/main would take the short name.
 MAIN = "refs/remotes/origin/main"
 AGAIN = "--if-changed"
+FOCUSED = "--focused"
+FOCUS_RECORD = "o2-focused-tree"
+FOCUS_OUTPUT = "focused-passed.txt"
 # A full object id, SHA-1 or SHA-256.
 OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 RUST = ("fmt", "clippy", "docs", "test", "deps", "shear")
@@ -379,11 +386,23 @@ def record_path() -> Path:
 
 def recorded() -> tuple[str, str, str] | None:
     """The tree verify last passed here, the commit it was on and the time, or None if it never passed."""
-    path = record_path()
+    return _read_record(record_path())
+
+
+def _read_record(path: Path) -> tuple[str, str, str] | None:
     if not path.is_file():
         return None
     parts = path.read_text(encoding="utf-8").split()
     return (parts[0], parts[1], parts[2]) if len(parts) == 3 else None
+
+
+def review_trees() -> Iterator[str]:
+    """Trees eligible for review. A focused pass is never a full verification record."""
+    for name in (FOCUS_RECORD, RECORD):
+        with contextlib.suppress(OSError, ValueError, subprocess.CalledProcessError):
+            held = _read_record(git_path(name))
+            if held and OBJECT_ID.fullmatch(held[0]):
+                yield held[0]
 
 
 # --- the evidence record: the docstring has what it holds and who reads it
@@ -597,15 +616,21 @@ def evidence(file: str | None) -> int:
         shown = printed(path, faults.get(path, ""))
         print(f"{UNUSABLE} {shown}: {faults[path]}" if path in faults else f"- {shown}: {lines[path]['does']}")
     passed = _again(tree)
-    print(f"verify: passed on this tree at {passed}" if passed else "verify: has not passed on this tree")
+    ready = bool(passed) or tree in review_trees()
+    if passed:
+        print(f"verify: passed on this tree at {passed}")
+    elif ready:
+        print("focused checks passed on this tree. Full verification pending at pre-push.")
+    else:
+        print("verify: has not passed on this tree")
     said = review.summary(tree)
     if said:
         print(said)
     if faults:
         print(f"next: give a line for each path marked {UNUSABLE}: python tools/verify.py {SHOW} FILE")
-    elif not passed:
-        print(f"next: python tools/verify.py, then python tools/verify.py {SHOW}")
-    return 1 if faults or not passed else 0
+    elif not ready:
+        print(f"next: python tools/verify.py {FOCUSED}, then python tools/verify.py {SHOW}")
+    return 1 if faults or not ready else 0
 
 
 def _step(steps: list[dict], name: str, action: Callable[[], int], marks: dict[str, int]) -> int:
@@ -667,30 +692,31 @@ def _run(command: list[str], env: dict[str, str]) -> int:
     return child.returncode
 
 
-def _record(before: str, keep: bool = True) -> int:
+def _record(before: str, keep: bool = True, *, focused: bool = False) -> int:
     """Note the tree that passed; with `keep`, keep the run's output so far as that tree's results."""
     try:
         if working_tree() != before:
             print("FAILED: record: the tree changed while verify ran, so neither tree was checked whole. Run it again.")
             return 1
-        record_path().write_text(f"{before} {_head()} {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n", encoding="utf-8")
+        path = git_path(FOCUS_RECORD) if focused else record_path()
+        path.write_text(f"{before} {_head()} {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n", encoding="utf-8")
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"FAILED: record: the verified tree could not be recorded ({error})")
         return 1
     print(f"  tree {before[:12]}")
     if keep:
-        _keep(before)
+        _keep(before, FOCUS_OUTPUT if focused else PASSED)
     return 0
 
 
-def _keep(tree: str) -> None:
+def _keep(tree: str, name: str) -> None:
     """Keep what this run has printed as the results of a pass of `tree`, for passed_output(). Never fails the run:
     a copy that cannot be written is removed, so it is never another tree's results either."""
     writer = sys.stdout
     if not isinstance(writer, Held):
         return
     writer.flush()
-    path = ROOT / OUT / PASSED
+    path = ROOT / OUT / name
     scratch = path.with_name(f"{path.name}.new")
     try:
         # This run's own output, never the file by its path, which another run may have replaced.
@@ -703,11 +729,11 @@ def _keep(tree: str) -> None:
             path.unlink(missing_ok=True)
 
 
-def passed_output(tree: str) -> str | None:
+def passed_output(tree: str, name: str = PASSED) -> str | None:
     """The full output of the pass that ran verify's steps on `tree` in this checkout, or None when the copy kept is
     another tree's, or none is kept or it cannot be read."""
     try:
-        head, _, text = (ROOT / OUT / PASSED).read_text(encoding="utf-8").partition("\n")
+        head, _, text = (ROOT / OUT / name).read_text(encoding="utf-8").partition("\n")
     except (OSError, UnicodeDecodeError):
         return None
     return text if head == f"tree {tree}" and OBJECT_ID.fullmatch(tree) else None
@@ -781,6 +807,7 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks:
         steps.append({"name": "record", "result": "fail", "seconds": 0.0})
         print(f"FAILED: record: the working tree could not be hashed ({error})")
         return 1
+    focused = facts["focused"]
     passed = _again(before) if again else None
     if passed:
         print(f"verify: tree {before[:12]} passed here at {passed}, so only the steps that read the commits run")
@@ -789,8 +816,10 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks:
         code = _step(steps, "pins", _pins, marks)
         if code:
             return code
-        same = rust_passed(before)
-        if same:
+        if focused:
+            facts["skipped"] = [name for name, _ in STEPS if name not in ("tools", HARNESS)]
+            print(f"Focused checks only. Deferred to pre-push: {', '.join(facts['skipped'])}")
+        elif same := rust_passed(before):
             print(f"== {', '.join(RUST)} skipped: no Rust-owned path differs from {same}")
             facts["skipped"] = list(RUST)
     env = {**pins.environment(), gatelog.PARENT: run.id}
@@ -800,26 +829,26 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks:
         code = _step(steps, name, lambda name=name, commands=commands: _commands(name, commands, env), marks)
         if code:
             return code
-    return _step(steps, "record", lambda: _record(before, keep=not passed), marks)
+    return _step(steps, "record", lambda: _record(before, keep=not passed, focused=focused), marks)
 
 
 def main(argv: list[str] | None = None) -> int:
     given = sys.argv[1:] if argv is None else argv
     if given[:1] == [SHOW] and len(given) <= 2:
         return evidence(given[1] if len(given) == 2 else None)
-    if given not in ([], [AGAIN]):
-        print(f"usage: python tools/verify.py [{AGAIN} | {SHOW} [FILE]]")
+    if given not in ([], [AGAIN], [FOCUSED]):
+        print(f"usage: python tools/verify.py [{FOCUSED} | {AGAIN} | {SHOW} [FILE]]")
         return 2
     with contextlib.suppress(AttributeError):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     run = gatelog.Run("verify")
     steps: list[dict] = []
-    facts: dict = {"tree": "", "head": "", "skipped": []}
+    facts: dict = {"tree": "", "head": "", "skipped": [], "focused": given == [FOCUSED]}
     marks: dict[str, int] = {}
     started = time.monotonic()
     with held(ROOT, "verify") as out:
         try:
-            code = _steps(run, steps, facts, bool(given), marks)
+            code = _steps(run, steps, facts, given == [AGAIN], marks)
         except BaseException:
             run.end(gatelog.UNFINISHED, **facts, steps=steps, stopped=steps[-1]["name"] if steps else "")
             at = steps[-1]["name"] if steps else ""
@@ -830,6 +859,8 @@ def main(argv: list[str] | None = None) -> int:
         run.end("fail" if code else "pass", **facts, steps=steps, stopped=stopped)
         if code:
             said, step = out.since(marks.get(stopped, 0)), f"fix the {stopped} step, then python tools/verify.py"
+            if facts["focused"]:
+                step += f" {FOCUSED}"
         else:
             said, step = counts(steps, facts, out.since(marks.get(TOOLTEST, 0)), time.monotonic() - started), _next()
         ending(out, ROOT, said, state_line(ROOT, facts["tree"], step))
@@ -840,7 +871,8 @@ def counts(steps: list[dict], facts: dict, tested: str, seconds: float) -> str:
     """A passing run's one line: the steps that passed and those skipped, the tools' tests run, the seconds.
     `tested` is what was kept from the tooltest step on, which ends on unittest's count when the step ran."""
     passed = [note["name"] for note in steps if note["result"] == "pass"]
-    said = f"verify passed: {len(passed)} steps ({', '.join(passed)})"
+    label = "focused checks" if facts.get("focused") else "verify"
+    said = f"{label} passed: {len(passed)} steps ({', '.join(passed)})"
     if facts["skipped"]:
         said += f", {len(facts['skipped'])} skipped ({', '.join(facts['skipped'])})"
     # unittest's own count is its last such line: a test may print one of its own before it.

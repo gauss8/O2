@@ -6,7 +6,7 @@
 # a branch delete carries no new tree and passes. A tag pushed to a branch is a branch push.
 # Before verify come the checks verify cannot run (tools/check --push). Three need the network: the branch
 # holds origin's main, every issue number in a subject is an open issue, and the branch's issue carries a
-# build report that leaves no question open for the dev. One needs the review, which comes after verify:
+# build report that leaves no question open for the dev. One needs the review, which follows the focused checks:
 # the tree carries its stamp from tools/review.py, unless the push changes only docs/.
 # A refused push raises Tyler's pop-up (tools/notify.py), from the trap below: it runs as the hook ends, and
 # the hook ends with the code it would have, whatever notify does. The pop-up is for the issue of the local
@@ -49,7 +49,7 @@ export O2_PUSHED="$head"
 why="tools/check --push refused it, and the terminal has its lines"
 python tools/check --push || exit 1
 why="verify failed, and the terminal has its lines"
-# A tree verify has passed here is not checked again: only the steps that read the commits run (its docstring).
+# Only a full pass on this tree can be reused. A focused pass always leaves the suite to run here.
 python tools/verify.py --if-changed || exit $?
 # Both read what is checked out, and git pushes the commit it chose before this hook ran.
 if [ "$(git rev-parse HEAD)" != "$head" ]; then

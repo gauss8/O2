@@ -376,8 +376,10 @@ def verified() -> Iterable[Line]:
     except (OSError, subprocess.CalledProcessError) as error:
         yield LEAD, f"could not tell whether this tree has passed verify ({error})"
         return
-    if record is None:
-        yield LEAD, "verify has not passed in this checkout: run `python tools/verify.py`"
+    if (not record or record[0] != tree) and tree in verify.review_trees():
+        yield FACT, "focused checks passed on this tree. Full verification pending at pre-push."
+    elif record is None:
+        yield LEAD, "no pass here yet: run `python tools/verify.py --focused` before review"
     elif record[0] == tree:
         yield FACT, f"this tree passed verify at {minute(record[2])}"
     else:
@@ -413,7 +415,7 @@ def reviewed() -> Iterable[Line]:
             "`python tools/review.py`"
         )
     else:
-        yield LEAD, "this tree has no review stamp, and a push needs one: `python tools/review.py`, after verify"
+        yield LEAD, "a push needs a review stamp: `python tools/review.py`, after verify --focused"
 
 
 def main(argv: list[str]) -> int:

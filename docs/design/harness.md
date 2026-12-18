@@ -146,9 +146,14 @@ made `cargo shear` alone report `unused workspace dependency` with exit 1.
 `python tools/verify.py --if-changed` is what `pre-push` runs. When the working tree is the one the record holds,
 only the `harness` step (step 11) runs, since its `secret` and commit checks read the commits a push sends, not the
 tree alone; then `record` runs, and rewrites the record with the commit now checked out. `tools/land.py` merges only
-a commit the record names. Any other tree runs as with no flag. A lead runs the whole `verify` once before the
-review, and again after each later edit, `docs/` included (step 5 of the `work-issue` skill), so that the record
-holds the tree the review reads.
+a commit the record names. Any other tree runs as with no flag. The full suite waits for pre-push.
+
+During development, test the affected code. Before review, after a batch of fixes and after the docs hand-over,
+run `python tools/verify.py --focused`. It checks pins, Python lint and harness rules, and records the exact
+tree in `o2-focused-tree`. Review, scratch clones, evidence and idle work accept either pass. Only a full pass
+updates `o2-verified-tree`, counts as a Rust baseline or authorizes a merge. The build report shows full
+verification as pending until it passes. Fix a push failure and repeat the affected checks and review before
+trying again.
 
 The harness's own Python has kept tests, under `tools/tests/`. `verify` runs them as its `tooltest` step, after
 `tools` and before `fmt`, as `python -m unittest discover -s tools/tests` (Tyler, 2026-12-13). unittest finds each
@@ -679,7 +684,7 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
 
 - Each rule's runs beside the runs it fired in and its hits.
 - Each step of `verify`: its runs, and how often a run stopped there. A run that skipped a step does not count it.
-- `verify` per CLI: runs, passes, and the first-pass rate. That rate counts attempts: the runs by one CLI
+- `verify` per CLI, with focused runs tallied separately: runs, passes, and the first-pass rate. That rate counts attempts: the runs by one CLI
   on one branch up to and including a pass. A run on a tree that already passed, as the one `pre-push`
   makes is, is a repeat and is left out.
 - How many records name no CLI.
@@ -942,7 +947,7 @@ where his other in-person checks sit once they resume is not decided.
 
 - An `engine` issue's code under `crates/` is built by a `builder` worker, `harness/agents/builder.md`, and never by
   the lead itself. The lead does the rest: the design and its readers under "Before the build", the gate files, the
-  docs, `verify`, the review and the build report.
+  docs, focused checks, the review and the build report.
 - In Claude Code the lead starts the builder as a native subagent of type `general-purpose`, never a fork, with
   neither `model` nor `effort` given and no `isolation`. It runs on the session's model and effort, as the readers
   under "Before the build" do: the Agent tool's `model` names no model of the large tier's Claude row.
@@ -957,7 +962,7 @@ where his other in-person checks sit once they resume is not decided.
 - Reading it back: the lead reads each slot of the report, then `git status`. Each unstaged path must be one that the
   `Built` slot names, and sit under `crates/`. A gate file the builder changed, `Cargo.lock` among them, the lead
   undoes and names in the build report; a change it needs is the lead's to make, on Tyler's word. The lead then runs
-  `verify` itself, since the `Verify` slot is never a verdict. `Decision` goes to Tyler as choices. `Left to the lead`
+  `verify --focused` itself, since the `Verify` slot is never a verdict. `Decision` goes to Tyler as choices. `Left to the lead`
   is done by the lead: a gate file on Tyler's word, a doc through the `doc-keeper`, an `AGENTS.md` line on his word.
   `Chose` and `Departed` go into the build report's own choices, and a departure that changes what is built goes to
   Tyler. `Assumed` and `Not tried` go into the build report's "Not tried". `Fault` is read as "Skills and agents" says of a
@@ -1022,7 +1027,7 @@ where his other in-person checks sit once they resume is not decided.
   check landed has no `--handover` (exit 2); there the main checkout's `tools/check` is run, and its template is
   `origin/main`'s. A second hand-over rewrites the file whole, carrying forward everything the first held. "Design and
   build" means before step 4's first edit, once the sort, any readers and the design review, and Tyler's answers to
-  them, are settled. "Build and review" means once step 5's `verify` passes, before step 6. The lead returns the
+  them, are settled. "Build and review" means once step 5's focused checks pass, before step 6. The lead returns the
   file's absolute path once the check passes; the main agent runs the check again from the issue's worktree, and on a
   hit or a checker failure sends the output back to that lead and starts no fresh lead. If the lead can no longer be
   reached, the hits go to Tyler as choices. The check runs at no commit, no push and in no `verify`, since `local/` is
@@ -1207,7 +1212,7 @@ says whether the period takes issues labelled `engine`; with no such line it tak
   A build starts only with at least 15 minutes and 5 runs left, or 8 runs for an `engine` issue (`ENGINE_RUNS`: the
   builder, the house reviewer and the design reviewer besides a build's own five); a landing needs 60 seconds and one run.
 - **Land first.** `--pending` judges each worktree whose branch is an issue's and holds a change not yet pushed. A change
-  waits only on its push when its branch holds the commit that origin's `main` is at, asked of origin itself; `verify` passed
+  waits only on its push when its branch holds the commit that origin's `main` is at, asked of origin itself; focused checks passed
   on its tree and its review stamp stands, or none is owed; its issue is ready work; its newest build report leaves
   nothing open and names every changed path; and, for a change the period itself built, it changes no gate file the
   period was not given. That last is held across periods by `built.json`. Anything else is listed as left alone, with its
@@ -1257,8 +1262,8 @@ each step; the `review-stamp` check, which reads the stamp at a push; and the co
 by `tools/land.py`. All but the house review have run on a change that landed; "Not checked" has what of
 the gate was not tried.
 
-- **When.** After `verify` has passed on the tree and before Tyler is asked for the commit. It reads the
-  working tree, so what is reviewed is what would be committed. A tree `verify` has not passed is refused
+- **When.** After the focused checks pass and before Tyler is asked for the commit. It reads the
+  working tree, so what is reviewed is what would be committed. A tree with neither a focused nor a full pass is refused
   before any run.
 - **Who reads.** Both vendors that did not write the change, each a `bug-reviewer` on the large tier, run
   side by side through `tools/dispatch.py`, read-only, and neither sees the other's report. A change under
@@ -1298,9 +1303,9 @@ the gate was not tried.
   before a name that may not be defined in the tree. The names list is built from the reading `tools/names.py`
   does. A list or a file of the folder is an aid: where it disagrees with the source, the reviewer goes by the
   source and says under `Unread` that the aid was wrong.
-  It is also given the check's results (#102): `verify`'s full output for the pass of the very tree it reads, `docs/`
+  It is also given the check's results (#102): `verify`'s output for the full or focused pass of the very tree it reads, `docs/`
   in it, written beside the diff as one file per tree. `verify.passed_output()` gives that output for that tree alone,
-  from `local/out/verify-passed.txt`, which a pass that ran its steps keeps; the `--if-changed` pass keeps none, and a
+  from `local/out/verify-passed.txt` or `local/out/focused-passed.txt`. A cached pass keeps no new output. A
   run that fails leaves the copy as it was. A copy kept for another tree is stale and is never given: the prompt's line
   reads `none for this tree`, and a `--` line says so. So a reviewer knows what passed without running the check again.
 - **What a worker reads with** (issue #159, 2026-12-14). Every worker, whatever its CLI, may do one set of
@@ -1681,7 +1686,7 @@ the gate was not tried.
   name otherwise, or one with a `*` import on either side whose bindings change at all, or changed Python that does
   not parse, meets everything. The match is by name alone and by whole file, so it errs towards a review: a file one
   side changes that only mentions a name the other changes keeps the stamp stale;
-  (4) `verify`'s record names a tree, by its full id, whose key is the new tree's.
+  (4) a focused or full pass names a tree, by its full id, whose key is the new tree's.
   A stamp never carries without its base, to the empty tree the push check measures from when origin has no
   `main`, from its own base, or for its own tree (the 2026-12-09 case). The stamp
   is not rewritten when it carries: `stamp()` stays its one writer, and a later move of `origin/main` is measured
@@ -1689,8 +1694,8 @@ the gate was not tried.
 - **What holds a push to it.** The `review-stamp` check in `tools/check/reviewed.py`, which `pre-push`
   runs through `python tools/check --push`: a push whose tree has no stamp, or a stamp for another tree, or
   for this tree measured from another base that does not carry to it, is refused, so the push agent merges only
-  what was reviewed. It runs at a push alone, as the two git checks there do, though it needs no network: the
-  review comes after `verify`, so `verify` always runs on a tree with no stamp yet. It reads the commit git gave the hook, which the hook names in
+  what was reviewed. The stamp is required only at push because focused checks precede review.
+  The check reads the commit git gave the hook, which the hook names in
   `O2_PUSHED`, and not whatever is checked out when it runs. It measures the change from the commit
   origin's `main` is at, which on a branch that holds it is where `tools/review.py` measures from. A
   branch that does not hold it gets no hit from this check: `main-held` refuses that push in the same
@@ -1826,7 +1831,7 @@ the gate was not tried.
 | The changed paths | The change | The diff from the base to the tree | The hand-over's "What changed"; the build report's "What was built", which `tools/idleq.py --pending` holds to name each one; the pull request's "Files changed" | Yes |
 | The diff | The change | Git | The pull request, cut to fit; each reviewer | Yes, as it already is |
 | The commits | The change | `git log` from the base | The pull request alone | No: they are made at step 9, after the hand-over and the report |
-| Whether `verify` passed, and on which tree | The change | `verify`'s record | A box of the build report; the lead's return to the main agent; `--pending`; the push agent, which merges only what `verify` passed | Yes |
+| Which checks passed on this tree | The change | Focused and full records | The build report, the lead and `--pending` accept focused checks. The push agent requires a full pass. | Yes |
 | The review: each reviewer's vendor, model and brief, its readings, the count of findings and what became of each, each `Fault:` line | The review | The review's record, through the stamp | The build report's "The review"; the comments `tools/land.py` posts on the pull request | Yes |
 | A dismissal's reason | The lead's judgement | The review's record, where `tools/review.py --dismiss` keeps it when the lead gives it | The build report; the pull request's comments | Yes, as recorded |
 | A waiver | Tyler's word | The review's record, where `tools/review.py` keeps it | The build report; the pull request's comments | Yes, as recorded |

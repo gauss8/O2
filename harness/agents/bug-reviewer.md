@@ -40,10 +40,9 @@ Five lines there are for reaching the code the diff does not show, and what was 
   one that no Python file it read defines. The lookup's `name`, where `Your reads` has it, prints the same
   rows.
 
-- `The check's results` is the path of a file that holds the output of `python tools/verify.py`, the one check,
-  as it passed on the very tree you read: which steps ran, which were skipped and why, and what each printed.
-  Read it before you claim that a test or a check fails: it passed on this tree. You cannot run the check, and
-  you never need to. `none for this tree` means none was kept for it, and you are given no other tree's.
+- `The check's results` points to the output for the tree you read. Read it before reporting a failure.
+  A focused pass covers only the steps listed as run. The full suite waits for pre-push. Treat any deferred
+  test as untried. You cannot run the check. `none for this tree` means no output was kept for this tree.
 
 Each list, and each file of the folder, names the tree it was made from on its first line and gives its count
 on its last. Each is an aid and the files are the source: where they disagree, go by the file, and say under

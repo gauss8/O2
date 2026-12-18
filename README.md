@@ -27,7 +27,7 @@ tools listed in `tools/pins.toml`, each with its install line.
 ```sh
 git config core.hooksPath tools/hooks   # once per clone
 python tools/doctor.py                  # what this checkout and this machine still need
-python tools/verify.py                  # the one check: a change is not done until it passes
+python tools/verify.py --focused        # before review. Pre-push runs the full check.
 python tools/check --list               # every rule, and what enforces it
 ```
 

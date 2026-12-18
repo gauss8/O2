@@ -7,7 +7,7 @@ A rule is stated once, where it is enforced: `@check(id, rule=...)` takes the se
 and Python refuses a check written without one. A hit prints that sentence, so no prose file repeats it.
 
 A check that verify cannot run is registered with `at_push=True`: one that needs the network, which verify
-never does, or one that reads the review stamp, which is written after verify has passed. The pre-push hook
+never does, or one that reads the review stamp, which is written after focused checks. The pre-push hook
 runs them, through `python tools/check --push`.
 """
 

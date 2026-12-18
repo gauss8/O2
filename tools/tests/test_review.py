@@ -2368,6 +2368,21 @@ class Results(Review):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"tree {tree}\n== tooltest\nRan 3 tests\n\nOK\n", encoding="utf-8")
 
+    def test_focused_pass_allows_review_and_shows_the_deferred_steps(self) -> None:
+        self.put(AFTER)
+        tree = verify.working_tree()
+        verify.git_path(verify.FOCUS_RECORD).write_text(f"{tree} {self.git('rev-parse', 'HEAD')} 0\n", encoding="utf-8")
+        path = self.root / verify.OUT / verify.FOCUS_OUTPUT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"tree {tree}\nFocused checks only. Deferred to pre-push: tooltest\n", encoding="utf-8")
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(verify.recorded())
+        (given,) = (self.root / review.DIFFS).glob("*-check.txt")
+        self.assertIn("Deferred to pre-push: tooltest", given.read_text(encoding="utf-8"))
+
     def test_both_reviewers_are_given_the_results_of_the_tree_they_read(self) -> None:
         self.change(AFTER)
         self.kept(verify.working_tree())

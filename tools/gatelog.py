@@ -460,8 +460,12 @@ def tally() -> int:
     hits = [entry for entry in records if entry.get("kind", "hit") == "hit"]
     _rules([entry for entry in records if entry.get("kind") == "check"], hits)
     verifies = [entry for entry in records if entry.get("kind") == "verify"]
-    if verifies:
-        _verify(verifies)
+    for focused in (False, True):
+        runs = [entry for entry in verifies if bool(entry.get("focused")) == focused]
+        if runs:
+            if focused:
+                print("\nFocused checks only (excluded from full verification above)")
+            _verify(runs)
     unnamed = sum(1 for entry in records if entry.get("tool", entry.get("agent") or UNNAMED) == UNNAMED)
     print(f"\n{unnamed} of {len(records)} records name no tool.")
     return 0

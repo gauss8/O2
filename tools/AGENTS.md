@@ -5,11 +5,11 @@ A tool's docstring is its manual; read that before running it a new way.
 ## Every change
 
 - `doctor.py` — before starting work: what needs doing first.
-- `verify.py` — the one check, before saying a change is done and on every push.
+- `verify.py` — run `--focused` before review and reporting. Pre-push runs the full check.
 - `pins.py` — verify's first step.
 - `check/` — the harness rules, run by verify.
 - `tests/` — the tools' own tests; verify runs them.
-- `review.py` — after verify passes, before asking for the commit: both other vendors review the change.
+- `review.py` — after the focused checks pass, before asking for the commit: both other vendors review the change.
 - `hooks/` — `commit-msg` checks the subject;
   `pre-push` refuses a dirty tree, runs `check --push`, which wants the review stamp, then verify.
   `reference-transaction` starts `land.py`. Never pass `--no-verify`: that is Tyler's.

@@ -19,7 +19,7 @@ Usage, from the repo root:
         --review ID                           of the review ID in the review log, not the one held here
     python tools/review.py --tally [ID]       what each review and each reviewer gave, from the logs; ID: one review
 
-Run it after verify has passed and before Tyler is asked for the commit. It reads the working tree, so what is
+Run it after verify --focused has passed and before Tyler is asked for the commit. It reads the working tree, so what is
 reviewed is what would be committed. A reviewer reports and the lead acts: this script gives no verdict on
 the change, only a stamp that says each finding was closed.
 
@@ -115,7 +115,7 @@ a file `NAME.txt` for each name a Python file of the tree defines, holding what 
 NAME, each definition with its signature and each place that may call it. The names list and the folder are
 made from one reading of the tree's Python, which tools/names.py does and keeps.
 
-It is given the check's results too (#102): verify's full output for the pass of the very tree the reading reads,
+It is given the check's results too (#102): verify's output for the full or focused pass of this tree,
 docs/ in it, which verify.passed_output() gives only for that tree, written beside the diff as one file per tree
 for both reviewers. A copy verify kept for another tree is stale: it is never given, the prompt's line reads `none
 for this tree`, and a `--` line says so. So a reviewer knows what passed without running the check again.
@@ -155,7 +155,7 @@ A stamp carries across a moved base all the same (Tyler, 2026-12-15, issue #193)
 base, as a clean rebase onto a newer origin/main makes, when four things hold: no path origin/main changed since
 the stamp's base is one the change changes; the change from the new base is the one that was read, each path with
 the same modes and contents on both sides, so its patch is byte for byte the same; the two changes meet at no
-Python name, by tools/names.py's reading of the files they change; and verify passed the new tree. unmoved() holds
+Python name according to tools/names.py, and the new tree passed focused checks. unmoved() holds
 the rule, and stale_why() names the first that fails. A file of the change edited, a conflict resolved in it, or a
 change of main's that reaches it leaves the stamp stale. The stamp is not rewritten when it carries: a later move
 of origin/main is measured from its own base again.
@@ -163,7 +163,7 @@ A push is refused without it: the pre-push hook runs the `review-stamp` check (t
 which reads the stamp through standing() here.
 
 What is refused, each with a line that says why:
-    a tree verify has not passed: no run is spent on one, no stamp is written for one, and no scratch clone
+    a tree with neither a focused nor a full pass: no reviewer runs, no stamp is written and no scratch clone
         is made of one, as no review reads it
     an author that is not named: the tool is read from the environment as tools/gatelog.py reads it, and a
         run from a person's own terminal carries no name, so it gives --author
@@ -622,8 +622,7 @@ def unmoved(held: dict, key: str, base: str) -> str:
         why = moved_apart(was_base, was_key, base, key)
         if why:
             return why
-        record = verify.recorded()
-        if record is None or not is_tree(record[0]) or key_of(record[0]) != key:
+        if not any(is_tree(tree) and key_of(tree) == key for tree in verify.review_trees()):
             return "verify has not passed this tree: once it has, the stamp carries"
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         return f"a tree it would compare could not be read: {error}"
@@ -1039,6 +1038,8 @@ def checked(review: str, tree: str, folder: Path) -> str:
     and never given: a reviewer would take another tree's results for this one's.
     """
     output = verify.passed_output(tree) if tree else None
+    if output is None and tree:
+        output = verify.passed_output(tree, verify.FOCUS_OUTPUT)
     if output is None:
         print(f"-- verify kept no results for tree {tree[:12] or 'unknown'}: the bug-reviewers are given none")
         return "The check's results: none for this tree\n"
@@ -1572,7 +1573,7 @@ def preview(reviewer: dict, vendor: str, done: dispatch.Run, report: tuple, firs
 def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "") -> None:
     """Run each reviewer in `due` on the diff from the key it is owed from to `key`, side by side.
 
-    `tree` is the whole working tree whose key is `key`, docs/ in it, which verify passed: the check's results
+    `tree` is the whole working tree whose key is `key`, docs/ in it, which passed focused checks: the check's results
     and every try are of it. A reviewer whose run or whose report fails gets no reading, so it is still owed one.
     Each report that counts so far is previewed as its run ends, while another still runs; the docstring at the top
     says how. A bug-reviewer that asks for tries has them run, once every first run has ended, and then reads their
@@ -2004,9 +2005,8 @@ def drop(state: dict) -> None:
 
 def step(args: argparse.Namespace, tree: str) -> int:
     """Take the review's next step for the working tree, whose hash is `tree`. The docstring lists the steps."""
-    record = verify.recorded()
-    if record is None or record[0] != tree:
-        print("review: verify has not passed this tree, so no reviewer is run: python tools/verify.py first")
+    if tree not in verify.review_trees():
+        print("review: verify has not passed this tree, so no reviewer is run: python tools/verify.py --focused first")
         return 1
     key = key_of(tree)
     base = left_main()
@@ -2234,14 +2234,14 @@ def status() -> int:
 def scratch() -> int:
     """Make a scratch clone of the tree a review reads, or find the one made before, and print where it is.
 
-    The tree is the one verify passed, the only one a review reads. The clone shares this repository's objects
+    The tree passed focused or full checks. The clone shares this repository's objects
     and checks the tree out over the branch's commit, with the change staged, as tools/dispatch.py makes a
     worker's copy: an edit there leaves this worktree, and so the tree under review, as it was. It takes no lock,
     so it runs while the reviewers read.
     """
-    record, tree = verify.recorded(), verify.working_tree()
-    if record is None or record[0] != tree:
-        print("review: verify has not passed this tree, so no review reads it: python tools/verify.py first")
+    tree = verify.working_tree()
+    if tree not in verify.review_trees():
+        print("review: verify has not passed this tree, so no review reads it: python tools/verify.py --focused first")
         return 1
     home = scratch_home()
     if home.resolve().is_relative_to(ROOT.resolve()):
