@@ -273,7 +273,7 @@ class Environment(unittest.TestCase):
             cargo = folder / ".cargo" / "bin"
             cargo.mkdir(parents=True)
             (folder / "run").mkdir()
-            dispatch._git_locals()  # asked of git while git is still on PATH; kept for the run
+            dispatch.git_locals()  # asked of git while git is still on PATH; kept for the run
             with (
                 mock.patch.object(dispatch.Path, "home", return_value=folder),
                 mock.patch.dict(os.environ, {"PATH": str(folder / "elsewhere")}),

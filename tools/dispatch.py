@@ -662,7 +662,7 @@ def clone_tree(source: Path, tree: str, folder: Path) -> None:
     Its git commands are run without the caller's variables that name a repository's parts, so an index one
     names is never `source`'s. tools/review.py's `--scratch` makes its clone here too.
     """
-    env = {name: value for name, value in os.environ.items() if name not in _git_locals()}
+    env = {name: value for name, value in os.environ.items() if name not in git_locals()}
     for args, where in (
         (("clone", "-q", "--shared", "--no-checkout", str(source), str(folder)), source),
         (("read-tree", "-u", "--reset", tree), folder),
@@ -671,8 +671,9 @@ def clone_tree(source: Path, tree: str, folder: Path) -> None:
 
 
 @functools.cache
-def _git_locals() -> frozenset[str]:
-    """The environment variables git reads as naming a repository's parts: GIT_DIR, GIT_INDEX_FILE and the rest."""
+def git_locals() -> frozenset[str]:
+    """The environment variables git reads as naming a repository's parts: GIT_DIR, GIT_INDEX_FILE and the rest.
+    tools/verify.py runs the tools' tests without them."""
     done = launch.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
     return frozenset(done.stdout.split())
 
@@ -893,7 +894,7 @@ def worker_env(vendor: str, folder: Path, dispatch_id: str) -> dict[str, str]:
     `folder` is the run's own, and gh's config folder for the worker is made empty inside it. The worker's hooks
     write to this checkout's logs, and no Python it starts leaves a compiled file in its copy.
     """
-    dropped = {*LEAD_SESSION, *GH_TOKENS, *_git_locals()}
+    dropped = {*LEAD_SESSION, *GH_TOKENS, *git_locals()}
     env = {key: value for key, value in pins.environment().items() if key not in dropped}
     # An empty folder, and not the variable dropped: with none set, gh reads the user's own folder, and whatever
     # account is signed in there.
@@ -1073,7 +1074,7 @@ def sandboxed(tree: str, files: dict[str, str], argv: list[str], timeout: int) -
     except (OSError, subprocess.CalledProcessError) as error:
         why = f"its clone could not be made ({type(error).__name__})"
         return Sandboxed(None, "", _since(started), why, left=not _gone(copy))
-    dropped = {*LEAD_SESSION, *GH_TOKENS, *_git_locals()}
+    dropped = {*LEAD_SESSION, *GH_TOKENS, *git_locals()}
     env = {key: value for key, value in pins.environment().items() if key not in dropped}
     env |= {INSIDE: "1", "GH_CONFIG_DIR": str(local / "gh"), "PYTHONDONTWRITEBYTECODE": "1"}
     env |= {"PYTHONPATH": str(copy / "tools"), "PYTHONIOENCODING": "utf-8", gatelog.LOGS: str(local / "logs")}

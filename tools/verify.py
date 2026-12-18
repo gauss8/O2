@@ -48,7 +48,9 @@ same.
 The tools' tests are found, not listed: `python -m unittest discover -s tools/tests`, from the repo root, runs
 every TestCase in a file there named `test*.py` and ends `Ran N tests`. A run that finds none fails, as unittest
 has had it since Python 3.12 (exit 5); the step refuses an older Python, whose unittest passes such a run. A test
-that is skipped is found: a run whose every test is skipped passes, with its skips counted on its last line.
+that is skipped is found: a run whose every test is skipped passes, with its skips counted on its last line. The
+tests run without the variables git names a repository's parts by, GIT_DIR among them (dispatch.git_locals()), which
+git sets for the pre-push hook: left in, a test's throwaway repository would be the pushed worktree (#255).
 
 What it prints (#167). Every line a step prints, its commands' own output included, goes to the full output
 file, `local/out/verify.txt` in this checkout, written anew by each run and growing as the steps print, so a long
@@ -128,6 +130,7 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "check")]
 
+import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import launch  # noqa: E402
 import pins  # noqa: E402
@@ -664,6 +667,10 @@ def _commands(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
         found = ".".join(map(str, sys.version_info[:3]))
         print(f"FAILED: {name}: Python {found} is older than 3.12, and its unittest passes a run that found no test")
         return 1
+    if name == TOOLTEST:
+        # git runs the pre-push hook with GIT_DIR and its kin set, naming the pushed worktree: left in, they send
+        # the git of a test that makes a throwaway repository to that worktree instead (#255).
+        env = {key: value for key, value in env.items() if key not in dispatch.git_locals()}
     for command in commands:
         code = _run(pins.resolved(command, env), env)
         if code != 0:
