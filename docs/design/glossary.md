@@ -85,6 +85,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 ## Rules and what holds them
 
 - **rule** — one sentence that a change must keep, stated once, in the place that holds it.
+- **invariant** — a property of the state that a change must keep, stated with when it applies, a failure case and a
+  nearby valid case. A failure case is a call that fails or is refused, the failure it returns and the state it must
+  leave unchanged; a nearby valid case is a call that succeeds and the change it makes.
 - **rule tier** — where a rule lives, lowest first: a gate; a folder file or a skill; a line in the root
   file. A rule enters at the lowest one that holds it.
 - **state line** — the line that `verify` and the bare `review` end with: `state:` and the branch, the tree, what is staged and not staged, and the next step. It is what a lead reads after either, in place of git's own status.

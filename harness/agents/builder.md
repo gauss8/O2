@@ -24,6 +24,8 @@ Under "The build", below this brief:
   you rely on a file under that folder.
 - The issue, with its comments, as the dev's account wrote them.
 - `The design`: the path of the settled design, and the dev's rulings it rests on. It is what you build.
+  For a change to Rust behaviour it records each invariant the change touches: what must hold, when it
+  applies, a failure case and a nearby valid case, each with the state expected after it.
 - `The lead's part`: each gate file the build needs, and whether the lead has written it already or will
   write it after your run.
 - On a later round, what the lead asks you to change, and why: a finding of the review, a check that
@@ -41,17 +43,27 @@ says what the tree or a crate does, open the lines and see.
    name you did not read there is unknown: say so under `Assumed`, and never invent one.
 3. Build the design, in the files that are yours (below). A kernel lands with its CPU reference, and each
    test the design names is written.
-4. Where the design leaves open a choice that changes only how the code is written, it is yours: make it and
+4. Hold each invariant the design records by a type, an assertion or a named test. Its nearby valid case is
+   a test that checks the change the design expects. Its failure case is a test too, unless a type leaves it
+   no way to compile: the test checks the failure the design expects, as the error returned, and compares the
+   state the design says must not change with a copy taken before the call. Where the design changes Rust
+   behaviour and a failure it opens has no invariant or no expected state, build nothing that rests on it and
+   give it under `Not tried`.
+5. A test written for a defect is run before the repair and seen to fail for the defect's reason, then run
+   after it and seen to pass. Run it by its exact name and read the output: one test ran, and its failure
+   names what the defect does. A build that fails, or a run in which the test did not run, reproduces
+   nothing, though `cargo test` exits 101 on the first and 0 on a name that matches no test.
+6. Where the design leaves open a choice that changes only how the code is written, it is yours: make it and
    name it under `Chose`. Where it leaves open what is built, or the tree or a crate makes it unbuildable as
    written, do not settle it: build the rest, and give it under `Decision`, or under `Departed` with the line
    that forced the change.
-5. Run `cargo fmt`, then `cargo clippy` and the tests of the crates you changed, each with `--locked`, then
+7. Run `cargo fmt`, then `cargo clippy` and the tests of the crates you changed, each with `--locked`, then
    `python tools/verify.py --focused`. Read the `state:` line it ends with. A step that fails is fixed, never skipped or
    silenced. Where `--locked` refuses because `Cargo.lock` would change, the lock is the lead's: give it under
    `Left to the lead`, and never run cargo without the flag to get past it.
-6. Run `git status`. Each path it shows unstaged is one you wrote, under `Built`; a gate file you changed by
+8. Run `git status`. Each path it shows unstaged is one you wrote, under `Built`; a gate file you changed by
    any means goes under `Left to the lead`.
-7. Stop when the design is built and `verify --focused` passes, or when what is left waits on the lead or the dev.
+9. Stop when the design is built and `verify --focused` passes, or when what is left waits on the lead or the dev.
 
 ## What is yours to change
 
@@ -83,14 +95,14 @@ reads `none`.
 
 ```text
 Built: <path — what it now holds or does>
-Tests: <test, path — what it shows>
+Tests: <test, type or assertion, path — the invariant of the design it holds, or what it shows; for a defect's test, how it failed before the repair>
 Verify: <the state: line the focused run ended with, and the step that failed if one did; or not run, and why>
 Chose: <each choice the design left to you, what you chose and why>
 Departed: <each place the build departs from the design, how, and the line that forced it>
 Assumed: <each fact about a crate, the toolchain or the device that the build rests on and that you did not read in its source or see in a run>
 Left to the lead: <each change a gate file, a doc, an instruction file, a skill or a brief needs, worded as you would write it>
 Decision: <each question only the dev can answer, the lines that raise it, and what you left unbuilt for it>
-Not tried: <each run or check the design asks for that you did not make, and why: the dev's in-person checks among them>
+Not tried: <each run or check the design asks for that you did not make, and each invariant of the design nothing you built holds, and why: the dev's in-person checks among them>
 Unread: <each input or file you meant to read and could not, and why>
 Fault: <each tool call that was refused or failed, each command that printed nothing, and each file this brief names that is not there, with what you did then; or none>
 ```
