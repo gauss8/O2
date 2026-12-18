@@ -97,6 +97,61 @@ SHAPES = {
 }
 
 
+# House-reviewer `Unread:` lines that say the rulebook was read: the first two are #199's (#231), the next are
+# shapes a reviewer could give, and "none of the rulebook" says none of it went unread.
+SAID_READ = (
+    "none of the changed files; the rulebook and the whole diff were read. The sources of glam and serde_json in"
+    " the cargo registry were not read: access was denied.",
+    "none. I read the rulebook and the whole diff. I did not open the changed files as they stand on disk; I took"
+    " line numbers from the diff's hunks. The glam manifest was not read (see Fault).",
+    "none. I read the rulebook and the diff to their ends, and I read `docs/design/editor.md` only as far as the"
+    " claims needed.",
+    "tauri-runtime-wry's source, because the cargo registry is outside the allowed directories and the read was"
+    " refused. The rulebook, the diff and every changed file were read to the end.",
+    "none of the changed files and none of the rulebook. I could not read the cargo registry.",
+    "I read the rulebook and the diff, and the glam sources were not read: access was denied",
+    "the rulebook and the diff were read, but the glam sources were not: access was denied",
+    "the rulebook was read, yet the glam manifest was not",
+    "everything was read, the rulebook included, except the glam sources",
+    "I read the rulebook, i.e. SKILL.md, in full",
+    "Read the rulebook and the whole diff. The glam manifest was not read",
+    "none: I read the rulebook",
+    "none",
+    "README.md, as the change leaves it alone",
+    # The review's findings on #231: an Oxford comma, an `and` that adds, and a failure of another file's read.
+    "The rulebook, the diff, and every changed file were read to the end.",
+    "I read the rulebook, and all changed files. The glam manifest was not read.",
+    "I read the rulebook, and in full.",
+    "I read the rulebook in full and could not read the glam manifest.",
+)
+# Lines that say it went unread, or was read short of its end, or that the rules cannot tell: each is refused.
+SAID_UNREAD = (
+    ".agents/skills/house-review/SKILL.md",
+    "the rulebook",
+    "the rulebook: access was denied",
+    "The Rulebook was NOT read",
+    "I didn’t read the rulebook; access was denied",
+    "I read every file except the rulebook",
+    "Neither the rulebook nor the diff could be read: access was denied",
+    "no part of the rulebook was read",
+    "none of the rulebook could be opened",
+    "the rulebook was read in part: the file was cut off at line 40",
+    "the rulebook was read to line 40 of 120",
+    "the rulebook was read, but not to its end",
+    "the rulebook was read, but only to line 40",
+    "the rulebook was read, though truncated at line 40",
+    "the rulebook was read, but its second half was not",
+    # The review's findings on #231: none of it read, a read that failed, a stop with the reviewer as subject.
+    "none of the rulebook was read",
+    "I read none of the rulebook",
+    "SKILL.md (read error: file missing)",
+    "I read the rulebook, but I stopped at line 40 of 120.",
+    # Unclear: the glam sources or the rulebook. A clause these rules cannot tell is refused, as before #231.
+    "the rulebook and the diff were read, but not the glam sources",
+    "the rulebook, and the glam sources were not read",
+)
+
+
 def report(*lines: str, before: str = "I read the diff.", after: str = "") -> str:
     """An answer whose report block holds `lines`, with `before` above the block and `after` below it."""
     return "\n".join([before, "", "```text", *lines, "```", after]).strip()
@@ -450,6 +505,19 @@ class Report(Review):
         held = self.assert_stamped(out)
         self.assertIn((AUTHOR, review.HOUSE), [(row["vendor"], row["brief"]) for row in held["reviewers"]])
 
+    def test_a_house_reviewer_that_says_it_read_the_rulebook_and_names_another_file_earns_the_stamp(self) -> None:
+        self.change({**AFTER, **HOUSED})
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        said = report("Diff end: {word}", "", "Findings: none", "", f"Unread: {SAID_READ[0]}", "", "Fault: none")
+        self.runs.script(AUTHOR, scripted(said))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("left the rulebook unread", out)
+        held = self.assert_stamped(out)
+        house = [row for row in held["reviewers"] if row["brief"] == review.HOUSE]
+        self.assertEqual([(row["vendor"], row["readings"][-1]["unread"]) for row in house], [(AUTHOR, SAID_READ[0])])
+
     def test_a_report_on_a_tree_that_moved_while_it_was_read_earns_no_stamp(self) -> None:
         self.change(AFTER)
         for vendor in OTHERS:
@@ -477,6 +545,20 @@ class Report(Review):
         self.assertIn("verify has not passed this tree", out)
         self.assertEqual(self.runs.calls, [])
         self.assert_unstamped()
+
+
+class RulebookUnread(unittest.TestCase):
+    """How a house-reviewer's `Unread:` line is read for the rulebook, clause by clause (#231)."""
+
+    def test_a_line_that_says_the_rulebook_was_read_is_not_unread(self) -> None:
+        for unread in SAID_READ:
+            with self.subTest(unread=unread):
+                self.assertFalse(review.rulebook_unread(unread))
+
+    def test_a_line_that_says_the_rulebook_went_unread_or_cannot_tell_is_unread(self) -> None:
+        for unread in SAID_UNREAD:
+            with self.subTest(unread=unread):
+                self.assertTrue(review.rulebook_unread(unread))
 
 
 class Closing(Review):
