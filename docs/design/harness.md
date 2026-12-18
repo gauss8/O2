@@ -185,6 +185,30 @@ failing one is reported with its whole output. A test file that does the same ne
 start-up was nearly all of that file's time. One of its tests run alone with `python -m unittest <id>` runs
 in-process.
 
+**Property tests of the editor's scene** (issue #246). `crates/editor/src/scene/props.rs` holds property tests of
+what `Scene::drawn` yields, written with proptest 1.12.0, a dev-dependency of `crates/editor` alone (its row is in
+the approved list). They run in step 5's `test` run; no step of their own.
+
+- **Repeatable**: every property runs under one config: a fixed seed (0x5eed, 24301), 512 cases, proptest's ChaCha
+  generator named, and failure persistence off, so a run writes no `proptest-regressions` file. The config refuses
+  an environment that would set the case count to 0 or change the generator, so a property run alone refuses it
+  too.
+- **Replay**: `PROPTEST_RNG_SEED` and `PROPTEST_CASES` replace the seed and the count for one run. The default is
+  `PROPTEST_RNG_SEED=24301 PROPTEST_CASES=512 cargo test -p o2-editor --locked props`; in PowerShell, set the two
+  `$env:` variables first. Another seed or count is another run of the same properties.
+- **Keeping a failure**: a failing run prints its shrunk input as `minimal failing input`. That input is kept as a
+  plain `#[test]` beside the properties, its input written as literals and its expected result written out
+  independently, so it runs on every seed. Each kept case was seen to fail with its planted fault and to pass
+  without it.
+- **Bounds**: generated edges stay within 2^14 pixels of the surface's corner and surfaces within 4096 pixels a
+  side. Past that, the pixel-to-f32 round trip is no longer exact, and a generator would report false failures.
+- **Sketch for #212, not built**: generate an edit sequence as values (create, change a property, drag, delete,
+  cancel, undo, redo, save), run it on the scene and on a simple model of the history (a `Vec` of snapshots, a
+  cursor into it, the saved index), and compare after each step: the outline with the snapshot at the cursor, the
+  unsaved marker with the saved index. The model's rules are #212's: an edit drops the snapshots past the cursor
+  and pushes one; undo and redo move the cursor within bounds; a cancelled edit and a change of running state push
+  nothing. A failing sequence shrinks and is kept as a plain test, as above.
+
 **Starting a program** (issue #216). A tool starts every program through `tools/check/launch.py`: `run()`,
 `start()` and `stop()`. On Windows a started program gets no console window (`CREATE_NO_WINDOW`). A start that asks for
 `DETACHED_PROCESS` or `CREATE_NEW_CONSOLE`, or that leaves its stdout or stderr to the caller, is refused, since such a
@@ -321,8 +345,8 @@ The slow tier is one **skill**: which run fits which change, how to read its out
 Its runs go to a **worker** on the small tier that returns the output verbatim, because that output is long.
 
 **Waiting on unit tests** (Tyler, 2026-12-06): the nextest settings and the gate against deleted tests,
-`cargo-mutants`, `cargo-llvm-cov`, `proptest` for each kernel against its CPU reference, the `insta`
-settings, the allocation counters, and `tango-bench`.
+`cargo-mutants`, `cargo-llvm-cov`, `proptest` for each kernel against its CPU reference (in place for the
+editor's scene, above; the kernels still wait), the `insta` settings, the allocation counters, and `tango-bench`.
 
 **Briefs and skills this needs**, built with the generator in step 3 and the workflow in step 5:
 
