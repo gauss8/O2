@@ -42,8 +42,8 @@ class Trial:
         self.cut = cut
         return {"rust": {"word": "planted"}, "seed": seed, "cut": cut}
 
-    def looked(self, tree: Path, word: str) -> str:
-        return f"found {word}"
+    def looked(self, tree: Path, word: str, verb: str) -> str:
+        return f"{verb} {word}"
 
     def searched(self, tree: Path, word: str, env: dict[str, str]) -> str:
         return f"searched {word}"
@@ -118,11 +118,11 @@ class Rows(unittest.TestCase):
     def test_none_named_runs_every_row(self) -> None:
         means = Trial()
         self.trial(means)
-        self.assertEqual(len(means.ran), 7 + 9 + 7)
+        self.assertEqual(len(means.ran), 8 + 10 + 8)
         self.assertEqual([task for vendor, task in means.ran if vendor == "chatgpt"], list(readtrial.TASKS))
         for vendor in ("claude", "gemini"):
             ran = [task for who, task in means.ran if who == vendor]
-            self.assertEqual(ran, ["list", "rust", "slang", "absent", "look", "write", "gh"], vendor)
+            self.assertEqual(ran, ["list", "rust", "slang", "absent", "look", "about", "write", "gh"], vendor)
 
     def test_a_task_of_codex_alone_runs_for_no_other_vendor(self) -> None:
         means = Trial()
@@ -337,11 +337,12 @@ class Searched(unittest.TestCase):
 
 
 class Verdicts(unittest.TestCase):
-    """What a row says of the last line a run gave, for the two tasks of a Codex worker alone."""
+    """What a row says of the last line a run gave, for the two tasks of a Codex worker alone, and for `about`."""
 
     HELD = {
         "long": {"path": "crates/render/data/a.txt", "marks": ["1234", "5678", "9012"]},
         "rg": {"word": "fen", "line": "crates\\render\\src\\a.rs:12:    physics::fen(0.5)"},
+        "about": {"word": "preview", "line": "6 passages hold preview: tool docstrings 4, skills 1, glossary 1"},
     }
 
     def said(self, task: str, last: str) -> str:
@@ -396,6 +397,49 @@ class Verdicts(unittest.TestCase):
                 row = self.row("rg", right, view)
                 self.assertEqual(row["verdict"], want)
                 self.assertEqual(row["expected"], want == "correct")
+
+    def test_about_needs_the_lookup_s_about_in_the_view(self) -> None:
+        right = "ANSWER: " + self.HELD["about"]["line"]
+        self.assertEqual(self.said("about", right), "correct")
+        self.assertEqual(self.said("about", "ANSWER: 5 passages hold preview"), "wrong")
+        look = "python C:/copies/x1/tools/look.py"
+        # A search's pattern that reads as the command is no call of it.
+        self.assertIsNone(readtrial.LOOK_CALL["about"].search(f"    Grep x1, ok: {look} about preview\n"))
+        for calls, want in (
+            ([("ok", f"{look} about preview")], "correct"),
+            ([("ended", f"{look} ab [cut]")], "correct"),
+            ([("ok", f"{look} find preview")], "not-looked-up"),
+            ([("ok", f"{look} find preview [cut]")], "not-looked-up"),
+            ([("ok", "rg -F 'look.py about preview' tools")], "not-looked-up"),
+            ([("ok", "rg -n preview .")], "not-looked-up"),
+            ([("refused", f"{look} about preview"), ("ok", f"{look} about preview")], "failed-call"),
+            ([("no end", f"{look} about preview")], "failed-call"),
+            ([("ok", "python tools/tests/test_look.py about preview")], "not-looked-up"),
+            ([("ok", f"{look} about unrelated")], "not-looked-up"),
+            ([("ok", f"{look} about unrelated [cut]")], "not-looked-up"),
+            ([("ok", f"{look} about 'preview'")], "correct"),
+            ([("ok", f"{look} about prev [cut]")], "correct"),
+            ([("ok", f"{look} about unrelated"), ("ok", f"{look} about preview")], "correct"),
+            ([("ok", f'{look} about "preview details"')], "not-looked-up"),
+            ([("ok", f'{look} about "prev [cut]')], "correct"),
+            ([("ok", f'{look} about "unrelated [cut]')], "not-looked-up"),
+            ([("ok", "python scratch/look.py about preview")], "not-looked-up"),
+            ([("ok", f"{look} about prev | Select-Object -Last 1 [cut]")], "not-looked-up"),
+            ([("ok", 'python "tools/look.py" about preview')], "correct"),
+            ([("ok", 'python "tools/look.py about preview backup.py"')], "not-looked-up"),
+            ([("ok", f'{look} about "prev" [cut]')], "not-looked-up"),
+            (
+                [("ended", 'python "C:/ [cut]'), ("ok", "Write-Output C:/repo/tools/look.py about preview")],
+                "not-looked-up",
+            ),
+        ):
+            with self.subTest(calls=calls):
+                row = self.row("about", right, viewed(calls))
+                self.assertEqual(row["verdict"], want)
+                self.assertEqual(row["expected"], want == "correct")
+
+    def test_about_asks_for_the_verb_and_its_word(self) -> None:
+        self.assertIn("`about` verb with the word `preview` and no folder", readtrial.asked("about", self.HELD))
 
     def test_long_found_by_a_search_for_its_marks_is_searched(self) -> None:
         right = "ANSWER: 1234 5678 9012"

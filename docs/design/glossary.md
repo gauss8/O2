@@ -103,10 +103,11 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   brief's `tools` line lists the ones its worker may make.
 - **search pattern** — what a search tool call is given to find, kept in its record as `pattern`: its first 120
   characters, with `pattern_cut` set when it was longer. Kept only when the search also names a path.
-- **lookup** — `tools/look.py`, a worker's own way to list the repository's files, find a word in them and, by its `name` verb, print where a Python name is defined and used. It only reads.
+- **lookup** — `tools/look.py`, a worker's own way to list the repository's files, find a word in them, by its `name` verb print where a Python name is defined and used, and by its `about` verb print each passage that holds a word. It only reads.
 - **name lookup** — `tools/names.py`, which prints where a Python name of the working tree is defined and each place a Python file may use it, traced where it can be. The `name` verb of the lookup prints the same rows.
 - **names record** — `local/names/facts.json`, what the name lookup keeps of each Python file's definitions and uses, by the hash of the file's content. It is never committed.
 - **names folder** — `local/names/<tree>/`, written for one tree, by `python tools/names.py --folder` or by `tools/review.py` for the tree a reading reads: a file `NAME.txt` for each Python name the tree defines, holding what the name lookup prints for it, and `all-names.txt`, which lists the names. A worker with no shell opens a name's file by its path.
+- **passage** — what the lookup's `about` verb prints for a word: a block of lines, with its `path:line`, of a file that states the harness (a tool's docstring, a check rule, a skill, a brief, an `AGENTS.md`, the glossary or a ruling) that holds the word.
 - **read trial** — `tools/readtrial.py`, which tries what each CLI's worker can read, in a scratch clone and by model runs, on Tyler's word.
 - **trial row** — one vendor and one task of the read trial, one model run each: what `--row VENDOR:TASK` names.
 - **pinned tool** — a program from outside whose version `tools/pins.toml` or `rust-toolchain.toml` fixes.

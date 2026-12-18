@@ -301,9 +301,8 @@ class Flags(unittest.TestCase):
         self.assertEqual(arguments[arguments.index("--tools") + 1], "Read,Glob,Grep,Bash")
         start = arguments.index("--allowedTools") + 1
         look = (self.COPY / "tools" / "look.py").as_posix()
-        self.assertEqual(
-            arguments[start : start + 3], [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name")]
-        )
+        verbs = ("list", "find", "name", "about")
+        self.assertEqual(arguments[start : start + 4], [f"Bash(python {look} {verb} *)" for verb in verbs])
         self.assertFalse([word for word in arguments if word.startswith("Read(") or word == "Read"])
         self.assertNotIn("--dangerously-skip-permissions", arguments)
 
