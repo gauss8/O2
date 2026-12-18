@@ -750,8 +750,10 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   it each field kept apart per vendor and model, with the total with cache reads for Claude and Gemini, never added
   to the first.
 - Work with no token count is shown as counts: native subagents and a session's own records as agents, tool calls
-  and failed calls per row; verify runs and passes per stage. While any of it exists, the issue's token total
-  says `partial`.
+  and failed calls per row; verify runs and passes per stage. The verify runs are full runs only: a focused run
+  (`verify --focused`, a gate-log record of kind `verify` with `focused: true`) is printed on its own line, `focused checks: N run(s), M passed`,
+  and only when its count is above zero. A stage with focused runs alone has no `verify:`
+  line. While any of it exists, the issue's token total says `partial`.
 
 **Which issue a record belongs to**
 
