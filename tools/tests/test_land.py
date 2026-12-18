@@ -127,7 +127,7 @@ class Evidence(Pushed):
         with mock.patch.object(verify, "evidence_for", return_value=([("tools/sample.py", "x" * 20_000)], "")):
             given, said = land.evidence_of(NUMBER, self.sha)
         self.assertEqual(given, "")
-        self.assertIn("characters, more than 10,000", said)
+        self.assertIn(f"characters, more than {dispatch.MAX_PROMPT // 3:,}", said)
         # Whatever else goes wrong in reading it, the writer still runs on the prompt as it was.
         with mock.patch.object(verify, "evidence_for", side_effect=RuntimeError("a fault of its own")):
             self.assertEqual(land.evidence_of(NUMBER, self.sha)[0], "")

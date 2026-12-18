@@ -518,6 +518,20 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
   and run logging — recording prompt, vendor, model, tier, task kind, output, status, duration and
   the run's own id. Briefs stay vendor-neutral (`class` and `tier` only); the lead asks for a role and Python
   enforces the policy.
+- **What a worker is told of its limit.** `tools/dispatch.py` sends every prompt with one paragraph first, then a
+  blank line, then the caller's prompt. The paragraph names the seconds of the `timeout` that ends the run, counted
+  from the CLI's start; says an answer not given by then is lost; says the worker may have no clock and should pace
+  its reading to answer well inside the limit; and asks it, if it cannot finish, to answer with what it has in the
+  shape asked for, naming what it did not reach under `Unread` where that shape has the slot, else on a last line,
+  unless the shape fixes how the answer ends (`tools/readtrial.py`'s `ANSWER:` line, the pr-writer's closing
+  fence). A run cut off at its limit keeps status `timeout` and an empty `output` (Tyler, 2026-12-17). A caller's
+  prompt is held to `MAX_PROMPT`, 29,550 characters, so that what is sent stays within `SENT_MOST`, 30,000; the
+  paragraph has the 450 characters left (`TOLD_MOST`).
+- **How a kind of run gets its limit.** The limit follows the caller: `tools/review.py`'s `--timeout` (1800 s by
+  default), `tools/council.py`'s `--timeout` (900), `tools/readtrial.py`'s `--timeout` (300), `tools/land.py`'s
+  pr-writer (180), the idle period from its time left, else dispatch's `TIMEOUT` (900). A native subagent (the lead,
+  a builder, the doc-keeper, a reader) is started by the Agent tool, not by dispatch: nothing of the harness ends
+  it, and its prompt names no limit (Tyler, 2026-12-17).
 - **Axis 1 — tier (fixed in the brief):**
   - `small`: mechanical lookups, `verify` runs and slot-filling writers (`scout`, `verifier`, `doc-keeper`).
   - `medium`: rule-checking, rendered-frame description and bounded routine builds (`house-reviewer`,
@@ -564,10 +578,10 @@ Built: the gates by issue #31, and what a session does between them by issue #32
 - **A run of `tools/check`**, from the command line, from `verify` or from a git hook: the rules that ran,
   whether or not one hit. A run that `verify` started names that run as its parent.
 - **A hit**: the rule, the path and the line, and the id of the run that found it.
-- **A model run through `tools/dispatch.py`**: the vendor, the model, the prompt, the output and how it
-  ended, in the run log, with the run's `dispatch_id`: 32 hex characters, made when the run starts, and the
-  worktree whose `tools/` started it, in `worktree`. An
-  idle-queue run is one of these, of the kind `idleq`.
+- **A model run through `tools/dispatch.py`**: the vendor, the model, the caller's prompt and, apart from it as
+  `told`, the line put first in what was sent, the output and how it ended, in the run log, with the run's
+  `dispatch_id`: 32 hex characters, made when the run starts, and the worktree whose `tools/` started it, in
+  `worktree`. An idle-queue run is one of these, of the kind `idleq`.
 - **A review through `tools/review.py`**: each reading with how it ended, each finding, what became of it
   and the reason for a dismissal, each under the reviewer's vendor, model and brief; each reading's `Fault:` line; and each waiver of a
   reviewer.
@@ -1326,9 +1340,11 @@ the gate was not tried.
   the prompt names, within bounds: a file up to 64 MiB; a folder only when it is two levels or more below `local/`,
   holds no checkout and no link or junction out, and is up to 64 MiB. A write a CLI's rules let through to a path
   inside the tree lands in the copy; a write to a path outside it by its whole path is held by the CLI's rules alone.
-  In the prompt as sent, the checkout's whole path becomes the copy's, and the answer and the error map it back; the
-  record keeps the caller's prompt. `Run.changed`, and the record's `changed`, list each file a worker added, changed
-  or removed in its copy. The worker's hooks run the copy's `tools/hook.py` and write to the checkout's logs:
+  In the prompt as sent, which also starts with the line that tells the worker its limit ("What a worker is told of
+  its limit" above), the checkout's whole path becomes the copy's, and the answer and the error map it back; the
+  record keeps the caller's prompt, and the line apart as `told`. `Run.changed`, and the record's `changed`, list
+  each file a worker added, changed or removed in its copy. The worker's hooks run the copy's `tools/hook.py` and
+  write to the checkout's logs:
   `worker_env()` starts from `pins.environment()`, not the process environment, so a worker has `~/.cargo/bin` and the
   Vulkan SDK's Bin on PATH as verify does. It sets `O2_LOG_DIR` to the checkout's log folder (`gatelog.LOGS`), which
   `gatelog.log_dir()` returns when it is set, so a worker's records name no worktree. `worker_env()` also drops the git
@@ -2440,3 +2456,11 @@ From the stack study, and accepted by Tyler:
   Antigravity's `edit_file` as a write, whose records' shape no record here has shown.
 - The rule that a session begun in, or writing into, the issue's worktree is a lead's has not met a real record:
   every lead so far was a Claude Code native subagent.
+- The line that tells a worker its limit (issue #54), in "Three vendors under one lead". One trial, 2026-12-17, in a
+  scratch clone: one run of each vendor at the `medium` tier, under a 120 s limit, on a task too large for it (read
+  every `.py` file under `tools/` whole and give each one's line count and top-level functions). Claude answered at
+  41.7 s, having searched the files rather than read them whole, and said so; ChatGPT and Gemini were cut off at 120 s
+  with no answer, Gemini after opening 35 files. Each record's `told` named 120 seconds. Not tried: a Gemini prompt
+  near the cap holding many quotes, which Windows' quoting can push past its 32,767-character command line (as before
+  this change); whether the line changes how often runs time out, which is measurement for issue #48; one trial a
+  vendor, so no rate.

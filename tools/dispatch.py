@@ -82,11 +82,22 @@ waiting on any thread ends then.
 The log is JSON lines beside the gate log, in the git common directory (shared by every worktree, never
 committed), a new file each month, `o2-runs-YYYY-MM.jsonl`; nothing deletes one. It holds one object per run
 with the time, kind, vendor, model, effort, CLI version, the worktree whose tools/ started it, status, seconds,
-the caller's tags, the token counts the CLI reported, the prompt, the output and the error. A status is `ok`,
-`failed`, `timeout`, `missing` (the CLI is not installed), `refused` or `stopped` (the caller's `stop` said to end
-the run, and its CLI was killed).
+the caller's tags, the token counts the CLI reported, what the worker was told of its limit (`told`), the prompt,
+the output and the error. A status is `ok`, `failed`, `timeout`, `missing` (the CLI is not installed), `refused`
+or `stopped` (the caller's `stop` said to end the run, and its CLI was killed).
 Each run also has a `dispatch_id` of its own, put in its worker's environment, and tools/gatelog.py writes
 it on that worker's hook and gate records.
+
+A worker is told the time its run is held to: `told()` makes one paragraph from the `timeout` that ends the run,
+and every prompt is sent with it first, then a blank line, then the caller's prompt. It names the seconds, says
+that an answer not given by then is lost, that the worker may have no clock, and to answer with what it has, naming
+what it did not reach under `Unread` where its answer has that slot, else on a last line, unless the shape its
+caller asks for fixes how the answer ends: a caller that reads a fixed last line, as tools/readtrial.py's `ANSWER:`
+and the pr-writer's closing fence, reads it as before. The
+record keeps that paragraph apart, as `told`, beside the caller's prompt, so a prompt compares as its caller gave
+it whatever its limit. The cap on what is sent stays SENT_MOST; a caller's prompt is held to MAX_PROMPT, which
+leaves TOLD_MOST of it for the paragraph. A native subagent is not started here, nothing here ends it, and its
+prompt names no limit.
 
 A run is logged as it ends, unless its caller holds it (`held`): a run whose answer another worker, still
 running, must not reach, as one reviewer's is from another's while they read side by side. A held run's record
@@ -226,8 +237,13 @@ RUNS = "o2-dispatch"
 AGY_HOME = (".gemini", "antigravity-cli")
 CLI = {"claude": "claude", "chatgpt": "codex", "gemini": "agy"}
 # Windows caps a command line at 32,767 characters and agy takes its prompt as an argument. The cap holds
-# for every vendor, so the same prompt can always go to all three.
-MAX_PROMPT = 30_000
+# for every vendor, so the same prompt can always go to all three. SENT_MOST is what is sent, the paragraph
+# `told()` puts first included; MAX_PROMPT, what is left of it for a caller's prompt.
+SENT_MOST = 30_000
+# The most characters `told()` gives, the blank line after it included, for any timeout up to TOLD_SECONDS.
+TOLD_MOST = 450
+TOLD_SECONDS = 10**9
+MAX_PROMPT = SENT_MOST - TOLD_MOST
 # One argument of the lookup, as a regular expression: a path or a word with nothing in it that a shell reads
 # as more than text. No space, no quote, no `$`, `;`, `|`, `&`, `<`, `>`, backtick or bracket.
 PLAIN = r"[A-Za-z0-9_./:-]+"
@@ -318,6 +334,13 @@ READS = {
     ),
 }
 TIMEOUT = 900
+# What a worker is told of its limit, first in every prompt: `told()` fills in the seconds.
+TOLD = (
+    "Your time: this run is ended {seconds} seconds after its CLI starts, and an answer not given by then is "
+    "lost. You may have no clock, so pace your reading to answer well inside that. If you cannot finish, "
+    "stop reading and answer with what you have, in the shape asked for below. Name what you did not reach "
+    "under `Unread` where that shape has the slot, else on a last line, unless the shape fixes how you end."
+)
 # How often, in seconds, a run asks its caller's `stop` whether to end.
 POLL = 1.0
 # The reasoning efforts all three CLIs take.
@@ -394,6 +417,25 @@ def models() -> dict:
 def tier(name: str, vendor: str) -> str:
     """The row of `vendor`'s table that harness/models.toml gives the tier `name`, for `run()`."""
     return models()["tier"][name][vendor]
+
+
+def told(timeout: int) -> str:
+    """The paragraph every prompt is sent with first: the seconds `timeout` gives, the very number `_wait()` ends
+    the run on."""
+    return TOLD.format(seconds=timeout)
+
+
+def sent(prompt: str, timeout: int) -> str:
+    """The prompt as its worker is given it, before the copy's path replaces this checkout's: the paragraph on its
+    limit, a blank line, then the caller's prompt."""
+    return f"{told(timeout)}\n\n{prompt}"
+
+
+def delivered(record: dict) -> str:
+    """The prompt a recorded run's worker was given, as `sent()` made it: a record from before `told` was kept is
+    its prompt alone."""
+    prompt = record.get("prompt", "")
+    return f"{record['told']}\n\n{prompt}" if record.get("told") else prompt
 
 
 def log_path() -> Path:
@@ -488,7 +530,7 @@ def run(
     output = output.strip() if status == "ok" else ""
     changed = seen.get("changed", ())
     done = Run(vendor, model, effort, status, output, error, _since(started), dispatch_id, changed=changed)
-    entry = _entry(done, kind, tags or {}, prompt, usage)
+    entry = _entry(done, kind, tags or {}, prompt, usage, told(timeout))
     if not held:
         _append(NAME, entry)
         return done
@@ -556,7 +598,7 @@ def _attempt(
     try:
         before = _snapshot(copy)
         answer = folder / "answer.txt"
-        arguments, piped = _command(vendor, model, effort, _rebased(prompt, ROOT, copy), answer, copy)
+        arguments, piped = _command(vendor, model, effort, _rebased(sent(prompt, timeout), ROOT, copy), answer, copy)
         env = worker_env(vendor, folder, dispatch_id)
         # Files, not pipes: a killed CLI's children can hold a pipe open and hang the read.
         (folder / "in.txt").write_text(piped, encoding="utf-8")
@@ -1133,8 +1175,9 @@ def _version(vendor: str) -> str:
     return (done.stdout.strip().splitlines() or [""])[0]
 
 
-def _entry(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict) -> dict:
-    """The run's record, made as it ends: its time is the end's, whenever the record is written."""
+def _entry(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict, limit: str) -> dict:
+    """The run's record, made as it ends: its time is the end's, whenever the record is written. `limit` is what
+    `told()` gave the run, kept apart from the caller's prompt."""
     return {
         "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "dispatch_id": done.dispatch_id,
@@ -1149,6 +1192,7 @@ def _entry(done: Run, kind: str, tags: dict[str, str], prompt: str, usage: dict)
         "seconds": done.seconds,
         "tags": tags,
         "usage": usage,
+        "told": limit,
         "prompt": prompt,
         "output": done.output,
         "error": done.error,
@@ -1328,15 +1372,15 @@ def _summary(runs: list[dict], by_id: dict[str, list[dict]], loose_sessions: int
         print(
             f"{run.get('dispatch_id', '-')[:8]:8} {run['at'][:16].replace('T', ' ')} {run['vendor']:8} "
             f"{run['kind'][:14]:14} {run['status']:8} {run['seconds']:7.1f} {_tokens(run['usage'], False):>9} "
-            f"{len(run['prompt']):6} {len(study['named']):5} {len(study['cited']):5}  {observed}"
+            f"{len(delivered(run)):6} {len(study['named']):5} {len(study['cited']):5}  {observed}"
         )
     print(
-        "\ngiven: the prompt's characters. named, cited: the files of this repository that the prompt and the "
-        "answer name by path.\nreads: the attempts to open a file that a hook reported; files: how many files "
-        "they were aimed at; again: attempts after a file's first. An attempt whose target was shortened or "
-        "missing is in reads alone.\nother: every other tool call a hook reported, a search or a shell command "
-        "among them. What those read is not counted.\ntokens: the total where the CLI gave one; a run's own "
-        "view has every count."
+        "\ngiven: the prompt's characters, the line on its limit included. named, cited: the files of this "
+        "repository that the prompt and the answer name by path.\nreads: the attempts to open a file that a hook "
+        "reported; files: how many files they were aimed at; again: attempts after a file's first. An attempt "
+        "whose target was shortened or missing is in reads alone.\nother: every other tool call a hook reported, "
+        "a search or a shell command among them. What those read is not counted.\ntokens: the total where the "
+        "CLI gave one; a run's own view has every count."
     )
     print(f"{unknown} of {len(runs)} runs have reads that are unknown, which is not none.")
     if loose_sessions:
@@ -1386,7 +1430,7 @@ def _one(run: dict, records: list[dict]) -> dict:
     print(f"  tags: {', '.join(f'{key}={value}' for key, value in run['tags'].items()) or 'none'}")
     print(f"  tokens, as the CLI reported them: {_tokens(run['usage'], True)}")
 
-    print(f"\ngiven: a prompt of {len(run['prompt']):,} characters, {len(run['prompt'].split()):,} words")
+    print(f"\ngiven: a prompt of {len(delivered(run)):,} characters, {len(delivered(run).split()):,} words")
     print(f"  files it names by path: {len(study['named'])}")
     for path in study["named"]:
         print(f"    {_read_said(study, path):28} {path}")
