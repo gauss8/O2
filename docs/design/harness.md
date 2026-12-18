@@ -45,7 +45,7 @@ clippy.toml, deny.toml, ruff.toml, .gitattributes, sgconfig.yml
 README.md, LICENSE         # what O2 is and how to run the check; MIT
 
 crates/                    # the engine; each crate has AGENTS.md + CLAUDE.md bridge + README.md map
-  editor/                  # the editor spike (#170): Tauri, a React and TypeScript UI in `ui/`, a native Vulkan viewport; holds `unsafe`
+  editor/                  # the editor's workspace (#207) on the spike of #170: Tauri, a React and TypeScript UI in `ui/`, a native Vulkan viewport; holds `unsafe`
   gpu/                     # planned (#46): Vulkan, allocation, synchronisation; with `editor/`, one of the crates that hold `unsafe`
   shaders/                 # Slang sources, their build step, generated host bindings
   physics/  render/  platform/  engine/

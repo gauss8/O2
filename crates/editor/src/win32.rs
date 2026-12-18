@@ -1,7 +1,8 @@
 //! What the viewport's child window needs beyond winit's safe API: the attributes that make it a child of
 //! the editor's window (winit parents it, through its unsafe `with_parent_window`), and the Win32 calls
-//! winit does not make: giving it the keyboard, asking whether it has it, and placing it over the
-//! inspector's viewport element.
+//! winit does not make: giving it the keyboard, asking whether it has it, asking whether it holds the mouse,
+//! letting go of the mouse before a button comes up, and placing it over the viewport element the React
+//! layout holds between its panels.
 //!
 //! winit never calls `SetFocus`, so a child window gets no keyboard by itself, and it sends no `Focused`
 //! event for one. Design: `docs/design/editor.md`.
@@ -13,7 +14,9 @@
 use std::{fmt, io};
 
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetFocus, ReleaseCapture, SetFocus,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos,
 };
@@ -106,6 +109,44 @@ pub(crate) fn has_focus(window: &Window) -> bool {
     // SAFETY: GetFocus takes nothing and reads the focus of the calling thread's input queue.
     let focused = unsafe { GetFocus() };
     focused == hwnd
+}
+
+/// Whether `window` holds Win32's capture of the mouse. Called on the thread that runs `window`'s event
+/// loop.
+pub(crate) fn holds_mouse(window: &Window) -> bool {
+    let Ok(hwnd) = hwnd_of(window) else {
+        return false;
+    };
+    // SAFETY: GetCapture takes nothing and reads the capture of the calling thread's input queue.
+    let captured = unsafe { GetCapture() };
+    captured == hwnd
+}
+
+/// Lets go of Win32's capture of the mouse where `window` holds it, and does nothing where another window
+/// does or none does. Called on the thread that runs `window`'s event loop.
+///
+/// winit 0.30.13 captures the mouse for its window when a button goes down and lets it go when the last
+/// one comes up, counting the buttons held. Letting go here sends the window `WM_CAPTURECHANGED`, on which
+/// winit sets that count to zero, so the button's later release leaves the count at zero and calls
+/// `ReleaseCapture` when the window no longer holds the capture.
+///
+/// # Errors
+///
+/// When the window gives no Win32 handle, or `ReleaseCapture` fails.
+pub(crate) fn release_mouse(window: &Window) -> Result<(), Win32Error> {
+    hwnd_of(window)?;
+    if !holds_mouse(window) {
+        return Ok(());
+    }
+    // SAFETY: ReleaseCapture takes nothing, and the capture it lets go is `window`'s, checked above.
+    let released = unsafe { ReleaseCapture() };
+    if released == 0 {
+        return Err(Win32Error::Call {
+            call: "ReleaseCapture",
+            error: io::Error::last_os_error(),
+        });
+    }
+    Ok(())
 }
 
 /// Moves and sizes `window` to `rect`, in its parent's client area, above its siblings, and shows it.

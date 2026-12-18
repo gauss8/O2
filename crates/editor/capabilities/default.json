@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Lets the main window's panels listen for the render thread's events: the scene's outline and whether the viewport has the keyboard. The app's own commands need no permission while the app defines none.",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}
