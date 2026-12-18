@@ -389,15 +389,34 @@ SHORT = (
 )
 NOT_READ = re.compile(rf"\b(?:{SHORT})\b|n['’]t\b|\bto line\b", re.IGNORECASE)
 # A clause that says more of the one before it: a joining word, then a word of SHORT or one that points back; or
-# a contrast whose own subject is the reviewer, or a word for what it just named, and that holds a word of SHORT.
+# a contrast whose own subject is the reviewer, or a word for what it just named, or whose verb has no subject of its
+# own, as "but could not finish it" (#242), and that holds a word of SHORT.
+AUXILIARY = r"could|couldn|did|didn|was|wasn|were|weren|had|hadn|can|cannot"
 QUALIFIES = re.compile(
-    rf"{JOINING}\s+(?:{SHORT}|it|its|just)\b|{CONTRAST}\s+(?:I|we|this|that|which)\b.*?(?:\b(?:{SHORT})\b|n['’]t\b)",
+    rf"{JOINING}\s+(?:{SHORT}|it|its|just)\b"
+    rf"|{CONTRAST}\s+(?=(?:I|we|this|that|which|{AUXILIARY})\b).*?(?:\b(?:{SHORT})\b|n['’]t\b)",
     re.IGNORECASE,
 )
-# "none of the rulebook": in an `Unread:` line, none of it went unread.
-NONE_OF = re.compile(r"(?:and )?none of (?:the )?[\w ,/.-]*?(?:rulebook|SKILL\.md)", re.IGNORECASE)
+# What a reviewer lists beside the rulebook as read: the diff, the changed files, or a file by its path.
+ALSO = (
+    r"(?:the\s+(?:whole\s+)?diff|(?:the|every|each|all)\s+(?:of\s+the\s+)?changed\s+files?|`?[\w-]+(?:[/.][\w-]+)+`?)"
+)
+# "none of the rulebook", or "none for the rulebook, the diff" (#240): in an `Unread:` line, none of it went unread.
+# A word of SHORT before the rulebook, as "none for the diff, not the rulebook", says it went unread after all.
+NONE_OF = re.compile(
+    rf"(?:and )?none (?:of|for) (?:the )?(?:(?!\b(?:{SHORT})\b)[\w ,/.-])*?(?:rulebook|SKILL\.md)(?:,\s*{ALSO})*",
+    re.IGNORECASE,
+)
 # A clause that opens on `and`: one that follows the rulebook named without a verb is the rest of that clause.
 AND = re.compile(r"and\b", re.IGNORECASE)
+# A whole clause in which the reviewer read one thing of ALSO, as "I read the diff to its end", and a clause that
+# opens on `and` and names the rulebook as that verb's object alone, as "and the rulebook to its end", which is the
+# rest of it (#242).
+EXTENT = r"(?:\s+(?:to\s+(?:its|their|the)\s+end|in\s+full|whole|fully))?"
+ACTIVE = re.compile(
+    rf"(?:(?:I|we)(?:['’]ve|\s+(?:have|had|also|then|first|fully))?\s+)?read\s+{ALSO}{EXTENT}", re.IGNORECASE
+)
+OBJECT = re.compile(rf"and\s+(?:the\s+)?(?:rulebook|[\w/.-]*SKILL\.md){EXTENT}(?:,\s*then\b.*)?", re.IGNORECASE)
 # A slot of the brief's report block left as the brief has it.
 UNFILLED = re.compile(r"<[^<>]*>")
 PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*(?P<through>\d+))?")
@@ -1184,8 +1203,10 @@ def rulebook_unread(unread: str) -> bool:
 
     The brief's slot names the rulebook, so a reviewer that read it often says so there, beside what it could
     not open (#231). A clause that names the rulebook counts as read when it holds `read` and no word of SHORT,
-    or is "none of the rulebook", and the clause after it does not qualify it. Any other clause that names it,
-    and any wording these rules do not know, is read as unread: a report that read against no rules is no review.
+    or is "none of the rulebook" or "none for the rulebook, the diff" (#240), and the clause after it does not
+    qualify it. "And the rulebook" after a clause in which the reviewer read is part of that clause (#242). Any
+    other clause that names it, and any wording these rules do not know, is read as unread: a report that read
+    against no rules is no review.
     """
     clauses: list[str] = []
     for clause in (part.strip(" .,") for part in CLAUSE_END.split(NONE_FIRST.sub("", unread))):
@@ -1193,12 +1214,19 @@ def rulebook_unread(unread: str) -> bool:
         # "The rulebook, the diff, and every changed file were read": the subject was cut from its verb.
         if AND.match(clause) and RULEBOOK.search(last) and not READ.search(last) and not NOT_READ.search(last):
             clauses[-1] = f"{last}, {clause}"
+        # "I read the diff to its end and the rulebook to its end": the rulebook shares the verb before it.
+        elif OBJECT.fullmatch(clause) and ACTIVE.fullmatch(last):
+            clauses[-1] = f"{last}, {clause}"
         else:
             clauses.append(clause)
     said_read = False
     for clause in clauses:
         if said_read and QUALIFIES.match(clause):
             return True
+        # "I read the rulebook and all changed files, but not the glam sources": an `and` that adds to what was
+        # read leaves the clause after it to qualify the rulebook too.
+        if said_read and AND.match(clause) and not RULEBOOK.search(clause) and not READ.search(clause):
+            continue
         said_read = False
         if not RULEBOOK.search(clause):
             continue

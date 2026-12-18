@@ -123,6 +123,18 @@ SAID_READ = (
     "I read the rulebook, and all changed files. The glam manifest was not read.",
     "I read the rulebook, and in full.",
     "I read the rulebook in full and could not read the glam manifest.",
+    # The rulebook named after another thing read, sharing its verb (#242), and #207's slot that met it.
+    "I read the diff to its end and the rulebook to its end.",
+    "I’ve read the diff to its end and the rulebook to its end.",
+    "none of the changed files was read to its end. I read the diff to its end and the rulebook to its end, then the"
+    " code each claim touches: viewport.rs lines 124-133 and 150-623, gpu.rs lines 980-1147 and 1195-1295, win32.rs"
+    " lines 122-135, build.rs, and the grep-located lines of main.rs, scene.rs and input.rs. For the TSX, CSS and"
+    " JSON files I relied on the diff text. The winit, tauri-runtime-wry and Tauri sources were unreadable (see"
+    " Fault).",
+    # "none for" the rulebook and what else was read (#240), and #199's slot that met it.
+    "none for the rulebook, the diff and the changed files as the diff gives them. I did not read the changed files"
+    " on disk apart from `docs/design/editor.md`.",
+    "none for the rulebook, the whole diff, every changed file, `docs/design/editor.md`",
 )
 # Lines that say it went unread, or was read short of its end, or that the rules cannot tell: each is refused.
 SAID_UNREAD = (
@@ -149,6 +161,28 @@ SAID_UNREAD = (
     # Unclear: the glam sources or the rulebook. A clause these rules cannot tell is refused, as before #231.
     "the rulebook and the diff were read, but not the glam sources",
     "the rulebook, and the glam sources were not read",
+    # #242 and #240, and the design review's findings on them: the rulebook with a verb of its own, `Read` as a
+    # noun, a passive verb before it, and a word after it that is no file and says nothing of the read.
+    "I read the diff and the rulebook, but not the glam sources",
+    "I did not read the diff and the rulebook",
+    "the diff was read and the rulebook",
+    "I read the diff and the rulebook was too large to open",
+    "I read the diff to its end and the rulebook timed out",
+    "Read failures: the glam manifest and the rulebook (see Fault).",
+    "none for the rulebook, partly",
+    "none of the rulebook, unopened",
+    # The review's findings on #242: a denial before the rulebook in "none for", an `I read` that is not the
+    # clause's own verb, an omission the words of SHORT miss, a stop with no subject, and an `and` before the
+    # qualifier.
+    "none for the changed files, only the rulebook",
+    "none for the diff, not the rulebook",
+    "none for the diff, I could not read the rulebook.",
+    "the glam sources (I read the diff) and the rulebook",
+    "all files outside what I read in the diff and the rulebook",
+    "I read the diff, leaving out the changed files and the rulebook.",
+    "I read the diff to its end and the rulebook, but could not finish it.",
+    "I read the diff and the rulebook and all changed files, but not the glam sources.",
+    "I read the rulebook and all changed files, but not the glam sources",
 )
 
 
