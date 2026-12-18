@@ -185,6 +185,21 @@ failing one is reported with its whole output. A test file that does the same ne
 start-up was nearly all of that file's time. One of its tests run alone with `python -m unittest <id>` runs
 in-process.
 
+**A test for a defect** (issue #243). For Rust, a test written for a defect is shown twice, by the same command.
+Before the repair (or with the defect put back, in a scratch clone), the test is run by its exact name, for example
+`cargo test -p CRATE --locked -- --exact MODULE::NAME`, and its output shows one test ran and failed, with a message
+that names what the defect does. After the repair the same command passes, and so does the nearby valid case. A build
+that fails does not reproduce the defect: `cargo test` exits 101 on it, as on a failing test, so the exit code alone
+cannot tell the two apart. Nor does a run in which the test never ran: a name that matches no test runs none and exits
+0. The builder's `Tests:` slot says how the test failed before the repair, and the build report's "Tripped once" names
+the two runs. The kept Python test and the kept proptest case already follow this for their own cases. Tried once on
+2026-12-18, in a scratch crate outside the repository, on the example of issue #199 under "Before the build": a batch
+edit of one run's masses that wrote each mass as it checked it compiled, and its failure-case test,
+`a_refused_edit_leaves_every_scene_unchanged`, failed with exit 101 on the assertion "a refused edit changed a scene"
+(the run's first body kept the mass written before the refusal); the valid-case test and the reset test passed.
+Checking every edit before writing any made all three pass. In the same crate a filter that matched no test ran 0
+tests and exited 0, and a test calling a method that does not exist stopped the build with exit 101.
+
 **Property tests of the editor's scene** (issue #246). `crates/editor/src/scene/props.rs` holds property tests of
 what `Scene::drawn` yields, written with proptest 1.12.0, a dev-dependency of `crates/editor` alone (its row is in
 the approved list). They run in step 5's `test` run; no step of their own.
@@ -947,6 +962,15 @@ where his other in-person checks sit once they resume is not decided.
   wrong design can pass `verify` and fail later. A change only under `docs/` or to a skill gets none. The
   high-leverage choices that "Three vendors under one lead" sends to the other two vendors (architecture, the
   solver family, Vulkan synchronisation, `unsafe`) are always among them, wherever they are written.
+- For a change to Rust behaviour, the design the lead settles records each invariant the change touches: what must
+  hold; when it applies (after which call, in which state); a failure case (a call that fails or is refused, the
+  failure it returns, and the state it must leave unchanged); and a nearby valid case (a call that succeeds, and the
+  change it makes). Each expected state is taken from the issue, a design file or a ruling, never from reading the
+  code that would hold it. Behaviour that none of them settles is flagged for the dev: it goes to Tyler as choices,
+  and nothing that rests on it is built. A `design-reviewer` finding's `Counterexample` and `Unaffected` are a failure
+  case and a nearby valid case of this kind. The example from issue #199, which gives each run its own scene: editing
+  one run leaves the authored scene and every other run unchanged; resetting a run twice gives the state that
+  resetting once gives. This design is what the builder is given as `The design` under "A builder".
 - Each runs once for an issue: a proposal that its findings changed is not sent again.
 - Blind. Each worker starts apart, in a fresh context. In Claude Code it is a native subagent, `general-purpose`,
   never a fork, since a fork carries the lead's context; it runs on the session's model, since the Agent tool's
@@ -996,6 +1020,12 @@ where his other in-person checks sit once they resume is not decided.
   `Chose` and `Departed` go into the build report's own choices, and a departure that changes what is built goes to
   Tyler. `Assumed` and `Not tried` go into the build report's "Not tried". `Fault` is read as "Skills and agents" says of a
   filled `Fault:`.
+  Where the design records invariants, the lead lays each invariant of the design beside the report's `Tests:`
+  entries, opens each type, assertion or test an entry names, and sees that it checks that invariant; for a failure
+  case, that the test checks the failure returned and compares the state that must not change with a copy taken before
+  the call; for a defect's test, that the entry says how it failed before the repair. An invariant with no entry, or
+  whose entry does not check it, is an untested case: it goes back to the builder in a later round, or into the build
+  report's "Not tried", with why. The builder brief's steps 4 and 5 hold the builder's side.
 - A later round: a change under `crates/` that the lead wants, that `verify` or the review asks for, or that Tyler's
   answer to a `Decision` brings, goes back to the same builder through SendMessage, with its context intact and the
   reason given. The lead stages the tree first and reads the round back the same way. A builder the lead can no
@@ -2090,6 +2120,10 @@ From the stack study, and accepted by Tyler:
   `subprocess.run`.
 - Whether ast-grep parses Slang, and whether `cargo careful`, `loom` and `shuttle` run on Windows; none was
   installed or run.
+- The invariant step of issue #243. No builder has yet built from a design that records invariants, so the builder's
+  steps 4 and 5 and the lead's matching of invariants to `Tests:` entries have not run on a real `engine` issue. The
+  brief `harness/agents/builder.md` still has no generated form for any CLI (as "Skills and agents" already says), so
+  issue #243's "generated copies" are none.
 - Whether the Antigravity CLI can run `gh` inside its sandbox at all. Codex's was probed once, as a worker
   that `tools/dispatch.py` started: the idle queue's lines below have what it did.
 - Whether a review can be more than a comment. Every CLI's `gh` runs as the account that opens the pull
