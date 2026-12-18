@@ -1,0 +1,207 @@
+//! An edit to the authored state, and the runs made from it: save and load keep the edit, a change to a run
+//! reaches nothing else, and Reset makes the run again from the latest edit.
+
+use std::error::Error;
+
+use o2_engine::{Action, AuthoredState, Body, ObjectId, Shape, Vec3, WorldMetresPerSecond};
+
+fn named(state: &AuthoredState, name: &str) -> Option<(ObjectId, Body)> {
+    state
+        .objects()
+        .iter()
+        .find(|(_, body)| body.name == name)
+        .map(|(id, body)| (*id, body.clone()))
+}
+
+/// Tower fall with its ball moved 1.5 m toward the tower and 0.5 m along +z.
+fn edited_tower_fall() -> Result<AuthoredState, Box<dyn Error>> {
+    let mut state = AuthoredState::tower_fall();
+    let (ball, mut body) = named(&state, "ball").ok_or("Tower fall has no ball")?;
+    body.position.0 += Vec3::new(1.5, 0.0, 0.5);
+    state.set_body(ball, body)?;
+    Ok(state)
+}
+
+#[test]
+fn an_edit_survives_save_and_load() {
+    let start = AuthoredState::tower_fall();
+    let edited = edited_tower_fall().unwrap();
+    let (ball, moved) = named(&edited, "ball").unwrap();
+    assert_ne!(start.body(ball), Some(&moved));
+
+    let loaded = AuthoredState::load(&edited.save().unwrap()).unwrap();
+    assert_eq!(loaded, edited);
+    assert_eq!(loaded.body(ball), Some(&moved));
+
+    assert_eq!(loaded.objects().len(), start.objects().len());
+    let bricks: Vec<_> = start
+        .objects()
+        .iter()
+        .filter(|(_, body)| body.name.starts_with("brick"))
+        .collect();
+    assert_eq!(bricks.len(), 24);
+    for (id, brick) in bricks {
+        assert_eq!(loaded.body(*id), Some(brick));
+    }
+
+    assert_eq!(loaded.script(), start.script());
+    let [input] = loaded.script() else {
+        panic!("Tower fall has one input, not {}", loaded.script().len())
+    };
+    assert_eq!(input.target, ball);
+    assert_eq!(input.step, 0);
+    assert_eq!(
+        input.action,
+        Action::SetVelocity(WorldMetresPerSecond(Vec3::new(12.0, 0.0, 0.0)))
+    );
+}
+
+#[test]
+fn a_change_to_one_run_reaches_nothing_else() {
+    let edited = edited_tower_fall().unwrap();
+    let before = edited.clone();
+    let saved = edited.save().unwrap();
+    let (ball, _) = named(&edited, "ball").unwrap();
+    let (brick, _) = named(&edited, "brick r0 c0").unwrap();
+
+    let mut a = edited.start();
+    let b = edited.start();
+    a.body_mut(ball).unwrap().velocity = WorldMetresPerSecond(Vec3::new(3.0, 1.0, 0.0));
+    a.body_mut(brick).unwrap().position.0.y += 1.0;
+
+    assert_ne!(a, b);
+    assert_eq!(b, edited.start());
+    assert_eq!(edited, before);
+    assert_eq!(edited.save().unwrap(), saved);
+}
+
+#[test]
+fn reset_makes_the_run_again_from_the_latest_edit() {
+    let mut edited = edited_tower_fall().unwrap();
+    let saved = edited.save().unwrap();
+    let (ball, _) = named(&edited, "ball").unwrap();
+    let (brick, _) = named(&edited, "brick r3 c1").unwrap();
+
+    let mut a = edited.start();
+    a.body_mut(ball).unwrap().position.0.x += 3.0;
+    a.body_mut(brick).unwrap().velocity = WorldMetresPerSecond(Vec3::new(0.0, -2.0, 0.0));
+    a.reset(&edited);
+    assert_eq!(a, AuthoredState::load(&saved).unwrap().start());
+    let first = a;
+
+    let (_, mut body) = named(&edited, "ball").unwrap();
+    body.position.0.z = -0.75;
+    edited.set_body(ball, body).unwrap();
+    let mut c = edited.start();
+    c.body_mut(ball).unwrap().velocity = WorldMetresPerSecond(Vec3::new(12.0, 0.0, 0.0));
+    c.body_mut(brick).unwrap().position.0.x -= 0.5;
+    c.reset(&edited);
+    assert_eq!(c, edited.start());
+    assert_ne!(c, first);
+    assert_eq!(
+        c.body(ball).unwrap().position.0.z.to_bits(),
+        (-0.75_f32).to_bits()
+    );
+}
+
+#[test]
+fn a_run_copies_every_body_in_order() {
+    let edited = edited_tower_fall().unwrap();
+    let run = edited.start();
+    assert_eq!(run.bodies().len(), edited.objects().len());
+    for ((authored_id, authored), (live_id, live)) in edited.objects().iter().zip(run.bodies()) {
+        assert_eq!(authored_id, live_id);
+        assert_eq!(authored.shape, live.shape);
+        assert_eq!(authored.mass.0.to_bits(), live.mass.0.to_bits());
+        assert_eq!(authored.position, live.position);
+        assert_eq!(authored.rotation, live.rotation);
+        assert_eq!(authored.velocity, live.velocity);
+    }
+}
+
+#[test]
+fn tower_fall_is_the_same_each_time_and_survives_save_and_load() {
+    let state = AuthoredState::tower_fall();
+    assert_eq!(state, AuthoredState::tower_fall());
+    assert_eq!(AuthoredState::load(&state.save().unwrap()).unwrap(), state);
+}
+
+/// How far two touching bodies may overlap through rounding and still count as touching, in metres.
+const TOUCH: f32 = 1e-5;
+
+#[test]
+fn tower_fall_stands_on_the_ground_with_nothing_overlapping() {
+    let state = AuthoredState::tower_fall();
+    let (ball, ball_body) = named(&state, "ball").unwrap();
+    assert_eq!(ball, ObjectId(0));
+    let Shape::Ball { radius } = ball_body.shape else {
+        panic!("the ball is not a ball")
+    };
+    let radius = radius.0;
+    let ball_centre = ball_body.position.0;
+
+    let bricks: Vec<(Vec3, Vec3)> = state
+        .objects()
+        .iter()
+        .filter_map(|(_, body)| match body.shape {
+            Shape::Brick { half_extents } => Some((body.position.0, half_extents.0)),
+            Shape::Ball { .. } => None,
+        })
+        .collect();
+    assert_eq!(bricks.len(), 24);
+    for row in 0..8 {
+        for column in 0..3 {
+            let name = format!("brick r{row} c{column}");
+            assert!(
+                state.objects().iter().any(|(_, body)| body.name == name),
+                "{name} is missing"
+            );
+        }
+    }
+
+    let lowest = bricks
+        .iter()
+        .map(|(centre, half)| centre.y - half.y)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        lowest.abs() <= TOUCH,
+        "the bottom row stands at y = {lowest}"
+    );
+    assert!(
+        (ball_centre.y - radius).abs() <= TOUCH,
+        "the ball does not rest on the ground"
+    );
+
+    let bottom_top = bricks
+        .iter()
+        .filter(|(centre, half)| (centre.y - half.y).abs() <= TOUCH)
+        .map(|(centre, half)| centre.y + half.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        ball_centre.y > 0.0 && ball_centre.y < bottom_top,
+        "the ball would not hit the base"
+    );
+
+    let nearest_face = bricks
+        .iter()
+        .map(|(centre, half)| centre.x - half.x)
+        .fold(f32::INFINITY, f32::min);
+    assert!((nearest_face - ball_centre.x - 5.0).abs() <= TOUCH);
+    let middle_z = bricks.iter().map(|(centre, _)| centre.z).sum::<f32>() / 24.0;
+    assert!((ball_centre.z - middle_z).abs() <= TOUCH);
+
+    for (i, (centre_a, half_a)) in bricks.iter().enumerate() {
+        for (centre_b, half_b) in &bricks[i + 1..] {
+            let gap = (*centre_a - *centre_b).abs() - (*half_a + *half_b);
+            assert!(
+                gap.max_element() >= -TOUCH,
+                "bricks at {centre_a} and {centre_b} overlap"
+            );
+        }
+        let closest = ball_centre.clamp(*centre_a - *half_a, *centre_a + *half_a);
+        assert!(
+            closest.distance(ball_centre) >= radius - TOUCH,
+            "the ball overlaps the brick at {centre_a}"
+        );
+    }
+}

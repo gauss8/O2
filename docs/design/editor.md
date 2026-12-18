@@ -115,16 +115,37 @@ Tyler's in-person results go here: the repeatable check's outcome for each step,
 (AMD Radeon RX 9070 XT), editor against standalone, at the same viewport size, with stalls during panel updates. None
 are recorded yet: the spike was built and passed `verify`, and no agent opened a window.
 
-## 5. Tower Fall: the editor and a headless runner (Proposed)
+## 5. Tower Fall: the editor and a headless runner (Built in part; the rest Proposed)
+
+Built, in the engine crate (#199): the authored state, the live state, the file, Reset from the authored state, and the
+unit types. Proposed: the controls, the headless runner and the React side, below from "Play".
 
 Tower Fall (scene 1 of `physics-goal.md`): a brick tower, hit at the base by a heavy ball. Tyler should be able to move
 the ball, run the scene, step through the impact and reset to the edited starting position, and a headless run should
 reproduce the same experiment.
 
-- Two kinds of state. **Authored state** is what the editor edits and a file holds: the tower's bricks as a recipe
-  (rows, brick size, spacing, material), the ball's position, radius, mass and initial velocity, and the run's settings
-  (time step, step count). **Live state** is what the simulation makes from it: every body's position, velocity and
-  contacts. The live state is never edited, only made from the authored state.
+- **Built (#199): the authored state.** `AuthoredState` (`crates/engine/src/authored.rs`) holds the scene's objects, each
+  an `ObjectId` and a body (name, shape, mass, position, rotation, velocity), and a script of inputs, each a step, a target
+  object and an action (so far `SetVelocity`). Every change is checked against every rule the state keeps, and a refused
+  change is an `Invalid` value that leaves the state as it was. `AuthoredState::tower_fall()` builds Tower fall as objects
+  of their own, not as a recipe: 8 rows of 3 bricks, each 0.8 x 0.5 x 0.4 m and 10 kg, every other row shifted half a
+  brick along +x, the bottom row on the ground, which is the plane y = 0; a 0.25 m, 200 kg ball (id 0, named `ball`)
+  resting on the ground 5 m from the tower's nearest face; and one input that sets the ball's velocity at step 0 to
+  12 m/s along +x. The authored state holds no run settings (time step, step count) yet.
+- **Built (#199): the live state.** `LiveState` (`crates/engine/src/live.rs`) holds one body for each object of the
+  authored state, under the same id and in the same order. `AuthoredState::start()` makes a run. The live state is never
+  edited, only made from the authored state, and it owns its bodies: a change to one run reaches neither another run nor
+  the authored state. Its contacts are not yet built.
+- **Built (#199): the file.** The authored state is saved as JSON with a `format` number, now 1
+  (`crates/engine/src/authored/file.rs`). Load refuses another format (`LoadError::Format`); a file of the wrong shape,
+  which is not JSON, has an unknown field or gives fields by position, with its line and column (`LoadError::Shape`); and
+  a file that breaks a rule (`LoadError::Invalid`). Saved text loads back bit for bit.
+- **Built (#199): Reset's start.** `LiveState::reset(&authored)` makes the live state again from the authored state it is
+  given, so a reset after an edit starts from the latest edit.
+- **Built (#199): units and coordinate frames.** `crates/engine/src/units.rs` names the unit and the coordinate frame of
+  each value: `Kilograms`, `Metres`, `BodyMetres` (along a body's own axes, before its rotation), `WorldMetres` and
+  `WorldMetresPerSecond` (in the world's coordinate frame, where +y is up), and `BodyToWorld` (a body's rotation). Each is
+  a zero-cost wrapper with a public `.0`; the saved file holds the plain numbers.
 - **Play** makes the live state from the authored state, if none exists, and steps it each frame. **Pause** stops
   stepping. **Step** advances exactly one fixed time step. **Reset** throws the live state away; the next Play makes it
   again from the authored state, so moving the ball and pressing Reset returns the scene to the edited start. Editing
@@ -136,8 +157,8 @@ reproduce the same experiment.
   inspector over it. A run is repeatable when nothing in the stepping reads the clock, hash order or thread timing, as
   `AGENTS.md`'s design principles already ask; the spike's scripted motion already advances by frame count, not by the
   clock.
-- What crosses into React: the authored fields of what is selected (for Tower Fall, the ball's fields and the tower's
-  recipe), the play state and step number, and a few summary numbers per second. Never a frame, never the live state of
+- What crosses into React: the authored fields of what is selected (for Tower Fall, the ball's fields and each brick's
+  fields), the play state and step number, and a few summary numbers per second. Never a frame, never the live state of
   every body. At the scale of `physics-goal.md` a reservoir is edited as its authored fields (its bounds, fill level and
   material), never as its particles, so editing it costs the same whatever its count. The spike already holds to this:
   what crosses is the square's five fields and the viewport's rectangle.
@@ -146,8 +167,8 @@ reproduce the same experiment.
 
 - The issue's question: develop scene editing and repeatable experiments alongside the solver research, not after it.
   The lead's proposal: yes, because most of it does not depend on the solver choice.
-- What can proceed independently of #1 (the solver family): the authored-state format and its file; Play, Pause, Step
-  and Reset over a stepping interface any solver can sit behind; the headless runner and its repeatability check; the
+- What can proceed independently of #1 (the solver family): the authored-state format and its file, built under #199
+  (section 5); Play, Pause, Step and Reset over a stepping interface any solver can sit behind; the headless runner and its repeatability check; the
   editor shell (Tauri, the viewport, the inspector) and its frame statistics; the camera and input.
 - What waits on #1: the live state's layout (what a body, a particle or a grain is), the contacts, and the stepping
   itself.
@@ -155,7 +176,7 @@ reproduce the same experiment.
   draws to; one thread owns the window, the device and the square's state; a resize recreates the swapchain behind a
   wait for the device, a stall the timings will show; and whether the card offers `VK_EXT_swapchain_maintenance1`
   decides how a retired swapchain is freed (the run prints which).
-- Proposed order: after #46, a scene-and-runner issue (authored state, the four controls, the headless runner) before
+- Proposed order: after #46, a scene-and-runner issue (the rest of the authored state, the four controls, the headless runner) before
   the solver lands, so the physics experiments (#77 to #80) can run on it headless.
 
 ## 7. What `verify` sees (Built)
