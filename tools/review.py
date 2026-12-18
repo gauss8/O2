@@ -171,7 +171,8 @@ What is refused, each with a line that says why:
         neither a finding nor `Findings: none`, or whose finding lacks `path:line`, its claim or how it
         fails: it does not count as a review
     a report without the word the diff file ends on: nothing shows that its reviewer read the diff
-    a `house-reviewer`'s report whose `Unread:` line names the rulebook: it read against no rules
+    a `house-reviewer`'s report whose `Unread:` line says the rulebook went unread, or was read short of its
+        end, clause by clause (rulebook_unread()): it read against no rules
     a dismissal whose reason is under three words
     a finding marked fixed while the tree is as its reviewer last read it, which for the `house-reviewer`
         is the part under crates/, the only part it is given again; or marked again once its
@@ -372,6 +373,31 @@ FENCE_LINE = re.compile(r"^(?:`{3,}[^`]*|~{3,}.*)$")
 ENDING = "end of diff: {word}"
 # What a house-reviewer's `Unread:` line names when it did not read the rules it reports against.
 RULEBOOK = re.compile(r"SKILL\.md|(?<![\w/.-])rulebook(?!\.\w|[\w/-])", re.IGNORECASE)
+# How rulebook_unread() reads an `Unread:` line, clause by clause (#231). A clause ends at a `;`, at a sentence's
+# end, and before each joining word, with any comma before it.
+CONTRAST = r"(?:but|though|although|whereas|while|yet|except)"
+JOINING = rf"(?:and|{CONTRAST})"
+CLAUSE_END = re.compile(rf";|(?<!e\.g)(?<!i\.e)[.!?](?=\s|$)|,?\s+(?={JOINING}\b)", re.IGNORECASE)
+# A line that opens on `none` and then a mark, as "none: I read the rulebook", says the rest after it.
+NONE_FIRST = re.compile(r"^\s*none\s*[:,—–-]\s*", re.IGNORECASE)
+READ = re.compile(r"\bread\b", re.IGNORECASE)
+# A word that says a read did not happen, or stopped short of the end.
+SHORT = (
+    r"not|no|none|never|neither|nor|nothing|cannot|unable|failed|denied|refused|unread|unreadable|only|part|"
+    r"partly|partial|partially|some|most|half|skimmed|skipped|truncated|cut|stopped|except|without|yet|error|"
+    r"missing|absent|unavailable|inaccessible|blocked"
+)
+NOT_READ = re.compile(rf"\b(?:{SHORT})\b|n['’]t\b|\bto line\b", re.IGNORECASE)
+# A clause that says more of the one before it: a joining word, then a word of SHORT or one that points back; or
+# a contrast whose own subject is the reviewer, or a word for what it just named, and that holds a word of SHORT.
+QUALIFIES = re.compile(
+    rf"{JOINING}\s+(?:{SHORT}|it|its|just)\b|{CONTRAST}\s+(?:I|we|this|that|which)\b.*?(?:\b(?:{SHORT})\b|n['’]t\b)",
+    re.IGNORECASE,
+)
+# "none of the rulebook": in an `Unread:` line, none of it went unread.
+NONE_OF = re.compile(r"(?:and )?none of (?:the )?[\w ,/.-]*?(?:rulebook|SKILL\.md)", re.IGNORECASE)
+# A clause that opens on `and`: one that follows the rulebook named without a verb is the rest of that clause.
+AND = re.compile(r"and\b", re.IGNORECASE)
 # A slot of the brief's report block left as the brief has it.
 UNFILLED = re.compile(r"<[^<>]*>")
 PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*(?P<through>\d+))?")
@@ -1153,6 +1179,35 @@ def parsed(answer: str, word: str) -> tuple[list[dict], str, str] | str:
     return found, held["unread"], fault_in(lines)
 
 
+def rulebook_unread(unread: str) -> bool:
+    """Whether a house-reviewer's `Unread:` line says the rulebook went unread, or was read short of its end.
+
+    The brief's slot names the rulebook, so a reviewer that read it often says so there, beside what it could
+    not open (#231). A clause that names the rulebook counts as read when it holds `read` and no word of SHORT,
+    or is "none of the rulebook", and the clause after it does not qualify it. Any other clause that names it,
+    and any wording these rules do not know, is read as unread: a report that read against no rules is no review.
+    """
+    clauses: list[str] = []
+    for clause in (part.strip(" .,") for part in CLAUSE_END.split(NONE_FIRST.sub("", unread))):
+        last = clauses[-1] if clauses else ""
+        # "The rulebook, the diff, and every changed file were read": the subject was cut from its verb.
+        if AND.match(clause) and RULEBOOK.search(last) and not READ.search(last) and not NOT_READ.search(last):
+            clauses[-1] = f"{last}, {clause}"
+        else:
+            clauses.append(clause)
+    said_read = False
+    for clause in clauses:
+        if said_read and QUALIFIES.match(clause):
+            return True
+        said_read = False
+        if not RULEBOOK.search(clause):
+            continue
+        if not NONE_OF.fullmatch(clause) and (NOT_READ.search(clause) or not READ.search(clause)):
+            return True
+        said_read = True
+    return False
+
+
 # --- a bug-reviewer's tries (#102)
 
 
@@ -1463,7 +1518,7 @@ def judged(reviewer: dict, done: dispatch.Run, word: str) -> tuple[tuple[list[di
         # What an answer says of its reviewer's environment is true of the run, whether or not the report
         # counts: one that does not parse is read for its `Fault:` lines all the same.
         fault = fault_in(done.output.splitlines()) if isinstance(report, str) else report[2]
-    if not isinstance(report, str) and role(reviewer) == HOUSE and RULEBOOK.search(report[1]):
+    if not isinstance(report, str) and role(reviewer) == HOUSE and rulebook_unread(report[1]):
         report = f"it left the rulebook unread ({report[1][:200]}), and a house review is a reading against it"
     return report, fault
 

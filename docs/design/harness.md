@@ -1258,8 +1258,10 @@ the gate was not tried.
   under "After fixes" calls for one, and no stamp while
   it has not reported. A claim in a comment that it cannot confirm from the code is a finding whose
   claim opens `Not confirmed:`. A review that began before the change touched `crates/` has no
-  `house-reviewer`, and writes no stamp: a restart reads the change with one. A report that lists the
-  rulebook as unread is not a review. After a fix it reads again only when the fixes under `crates/` call for
+  `house-reviewer`, and writes no stamp: a restart reads the change with one. A report whose `Unread:` line
+  says the rulebook went unread, or was read short of its end, is not a review; so is one whose line cannot
+  tell whether the rulebook or another file went unread. A line that says the rulebook was read, and names
+  another file unread beside it, is a review. After a fix it reads again only when the fixes under `crates/` call for
   it, by the rule under "After fixes" applied to that part of the change alone, whatever its vendor: Gemini's
   exception there is its `bug-reviewer`'s alone. Otherwise its fixes are named on
   the stamp as not read back. If the change stops touching `crates/`
@@ -2233,7 +2235,8 @@ From the stack study, and accepted by Tyler:
   them, an empty one, one as the brief has it, neither a finding nor `Findings: none`, a `Findings:` line that
   says more, `Findings: none` beside a finding, a finding without its line, one without how it fails, a claim left
   as the brief has it, a claim of no finding, and a run that never finished. A report that counts earns the stamp.
-  A house reviewer whose `Unread:` line names the rulebook earns no stamp. A report on a tree that moved while it
+  A house reviewer whose `Unread:` line says the rulebook went unread or was read short, or cannot be told
+  which, earns no stamp; one that says the rulebook was read, and names another file unread, earns it. A report on a tree that moved while it
   was read is kept as no reading, for either reviewer; a tree `verify` has not passed runs no reviewer. A finding
   holds the stamp until it is dismissed with a reason of three words or more, or marked fixed on a changed tree;
   a fix that no reading reads back is named on the stamp. A malformed second reading earns no stamp. A stamp record that is not JSON, not an object, lacks
