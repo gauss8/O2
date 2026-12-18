@@ -175,13 +175,17 @@ What is refused, each with a line that says why:
         end, clause by clause (rulebook_unread()): it read against no rules
     a dismissal whose reason is under three words
     a finding marked fixed while the tree is as its reviewer last read it, which for the `house-reviewer`
-        is the part under crates/, the only part it is given again; or marked again once its
-        reviewer has read the fix; and a stamp while a fix not yet read back was marked on another tree
+        is the part under crates/, the only part it is given again; or, once the branch has moved on
+        origin/main, while the tree is what that move makes of the one its reviewer read; or
+        marked again once its reviewer has read the fix; and a stamp while a fix not yet read back was
+        marked on another tree
     a tree that changed since it was last read when no fix is waiting to be read back, or while one
         reviewer has still to read it: every reviewer reads the one change, so --restart reads it
     a report on a tree that changed while its reviewer read: what it read is not one tree
     a stamp when where the branch left origin/main moved while the change was read, as a fetch can move it
-    a review opened on another branch, or from another place on origin/main
+    a review opened on another branch, or from another place on origin/main; but its own branch moved onto a
+        newer origin/main still answers its findings, with --fixed and --dismiss, and --restart then reads the
+        change from there (#239)
     a restart while a finding is neither fixed nor dismissed: a finding is never dropped unanswered
     a stamp for a change that touches crates/ from a review that began before it did, and so has no
         `house-reviewer`: --restart reads it with one
@@ -421,6 +425,8 @@ OBJECT = re.compile(rf"and\s+(?:the\s+)?(?:rulebook|[\w/.-]*SKILL\.md){EXTENT}(?
 UNFILLED = re.compile(r"<[^<>]*>")
 PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*(?P<through>\d+))?")
 # A hunk's header in a diff: where it starts on each side, and how many lines it holds there.
+# What carried_on() gives where no merge says what a path becomes: no file of a tree equals it.
+UNTOLD = object()
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 # How a row of the names list ends where the name is defined.
 DEFINED = " defined"
@@ -1412,6 +1418,73 @@ def stale_for(state: dict, vendor: str, key: str) -> bool:
     return role(state["reviewers"][vendor]) != HOUSE or housed(last, key)
 
 
+def fixed_since(state: dict, vendor: str, key: str, base: str) -> bool:
+    """Whether a fix can have been made to what `vendor` reads since it last read, for the tree `key` measured from
+    `base`: what it reads differs from the tree it last read, as stale_for() asks; and when the branch has moved to
+    another place on origin/main since the review opened, so main's files moved the tree too, the tree is not what
+    main's move makes of the tree it read, path by path, as carried_on() gives each, or where that cannot be said, the
+    path is not as it was read (#239).
+    """
+    if not stale_for(state, vendor, key):
+        return False
+    if base == state["base"]:
+        return True
+    was_base, was_key = state["base"], last_key(state, vendor)
+    old, was, new, now = (files_of(tree) for tree in (was_base, was_key, base, key))
+    house = role(state["reviewers"][vendor]) == HOUSE
+    for path in changed_paths(was_base, was_key) | changed_paths(base, key):
+        if house and not path.startswith(f"{HOUSED}/"):
+            continue
+        carried, here = carried_on(old.get(path), was.get(path), new.get(path)), now.get(path)
+        # Where no merge says, a path left as it was read, main's move set aside, is no fix of it.
+        if here != (was.get(path) if carried is UNTOLD else carried):
+            return True
+    return False
+
+
+@by_object
+def files_of(tree: str) -> dict[str, tuple[str, str]]:
+    """Each file of a tree, by its path: its mode and its object's id."""
+    rows = [row for row in git("ls-tree", "-r", "-z", "--full-tree", tree).split("\0") if row]
+    return {path: (head.split(" ")[0], head.split(" ")[2]) for head, path in (row.split("\t", 1) for row in rows)}
+
+
+def carried_on(old: tuple[str, str] | None, was: tuple[str, str] | None, new: tuple[str, str] | None) -> object:
+    """What a path of the tree a reviewer read becomes once main's move is carried into it: its mode and object, or
+    None for no file; UNTOLD when no clean merge says, which no file equals.
+
+    `old` is the path in the base the review measured from, `was` in the tree read, `new` in the base the branch now
+    leaves origin/main at. Its mode and its object are each carried on alone: where main left one alone it is what
+    was read; where the change left it alone, or both made it one thing, it is main's; where both changed the
+    object of a regular file, it is git's three-way merge of the two, when that merge is clean. A rename is not
+    followed: each path is carried on by itself. A merge git could not run raises, and is never a fix.
+    """
+    if old == new:
+        return was
+    if was in (old, new):
+        return new
+    if None in (old, was, new):
+        return UNTOLD
+    mode, blob = (merged_side(*sides) for sides in zip(old, was, new, strict=True))
+    if blob is None and {old[0], was[0], new[0]} <= {"100644", "100755"}:
+        asked = ["git", "merge-file", "--quiet", "--object-id", was[1], old[1], new[1]]
+        done = launch.run(asked, cwd=ROOT, capture_output=True, text=True)
+        # git gives the count of conflicts, and a negative number, read as 255 or more, when it could not merge.
+        if not 0 <= done.returncode < 128:
+            raise subprocess.CalledProcessError(done.returncode, asked, done.stdout, done.stderr)
+        blob = done.stdout.strip() if done.returncode == 0 else None
+    return UNTOLD if mode is None or blob is None else (mode, blob)
+
+
+def merged_side(old: str, was: str, new: str) -> str | None:
+    """What a three-way merge makes of one value: the side that changed it, or None when both did, apart."""
+    if old == new:
+        return was
+    if was in (old, new):
+        return new
+    return None
+
+
 def unread_back(state: dict) -> list[dict]:
     """The findings marked fixed whose reviewer has not read since they were marked."""
     fixed = [found for found in state["findings"] if found["outcome"] == "fixed"]
@@ -1970,13 +2043,26 @@ def stamp(state: dict, tree: str, key: str) -> int:
     return 0
 
 
-def elsewhere(state: dict, base: str) -> bool:
-    """Whether the open review is for another branch, or for this one as it left origin/main at another place."""
-    if (state["branch"], state["base"]) == (branch(), base):
+def elsewhere(state: dict, base: str, answering: bool = False) -> bool:
+    """Whether the open review is for another branch, or for this one as it left origin/main at another place, said.
+
+    `answering`, as --fixed and --dismiss are, a review of this branch is answered wherever the branch now leaves
+    origin/main (#239), so that a branch moved onto a newer main with a finding open can answer it and then
+    --restart. A detached HEAD names no branch to be the same one, so its review is answered on its own base alone.
+    """
+    here = branch()
+    if state["branch"] != here or (not here and state["base"] != base):
+        print(
+            f"review: review {state['id']} is open for {state['branch'] or 'a detached HEAD'} as it left {MAIN} "
+            "then, and that is not what is checked out now: check that out, or --restart reads this change"
+        )
+        return True
+    if state["base"] == base or answering:
         return False
     print(
-        f"review: review {state['id']} is open for {state['branch'] or 'a detached HEAD'} as it left {MAIN} "
-        "then, and that is not what is checked out now: check that out, or --restart reads this change"
+        f"review: review {state['id']} measured the change from where {here} left {MAIN} then, and the branch has "
+        f"moved to another place on it since: answer each finding still open with --fixed N or --dismiss N WHY, "
+        f"then --restart reads the change from where it leaves {MAIN} now"
     )
     return True
 
@@ -2174,8 +2260,9 @@ def close(args: argparse.Namespace) -> int:
         return 1
     key = key_of(verify.working_tree())
     base = left_main()
-    if base is None or elsewhere(state, base):
+    if base is None or elsewhere(state, base, answering=True):
         return 1
+    moved = base != state["base"]
     for number, outcome, _ in wanted:
         found = findings[number]
         if outcome != "fixed":
@@ -2183,12 +2270,15 @@ def close(args: argparse.Namespace) -> int:
         if found["outcome"] == "fixed" and found not in unread_back(state):
             print(f"review: finding {number} is fixed and its reviewer has read the fix: it is not marked again")
             return 1
-        if not stale_for(state, found["vendor"], key):
+        if not fixed_since(state, found["vendor"], key, base):
             house = role(state["reviewers"][found["vendor"]]) == HOUSE
-            print(
-                f"review: nothing {f'under {HOUSED}/' if house else f'outside {UNREVIEWED}/'} has changed since "
-                f"{found['vendor']} last read, so finding {number} is not fixed: fix it, or dismiss it"
+            what = f"under {HOUSED}/" if house else f"outside {UNREVIEWED}/"
+            since = (
+                f"the tree {what} is what the branch's move on {MAIN} makes of the one {found['vendor']} last read"
+                if moved and stale_for(state, found["vendor"], key)
+                else f"nothing {what} has changed since {found['vendor']} last read"
             )
+            print(f"review: {since}, so finding {number} is not fixed: fix it, or dismiss it")
             return 1
     for number, outcome, reason in wanted:
         found = findings[number]
@@ -2200,6 +2290,11 @@ def close(args: argparse.Namespace) -> int:
         log("outcome", state, n=number, **facts, outcome=outcome, reason=reason)
     save(state)
     show(state)
+    if moved:
+        print(
+            f"   the branch has moved on {MAIN} since review {state['id']} opened: once every finding is answered, "
+            "--restart reads the change from there"
+        )
     return 0
 
 
