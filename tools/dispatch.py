@@ -173,12 +173,12 @@ log lacks is an attempt whose count is unknown, and no failure. Tokens are the o
 unknown: it adds nothing, and the row and every total over it say `partial`. Beside it, each field each vendor gives
 apart (APART), `not given` for one it does not, and the total with cache reads (WITH_READS), which is never added to
 the first. Native subagents and sessions carry no tokens, so they are counted as agents and tool calls, and verify
-as runs, and the issue's total says `partial` while any did work. Within the window, from the issue's first record
-to the later of its last and its landing, every record that no rule ties to one issue is counted and not added,
-since it may be this issue's: a model run that ran at any time inside it, a native subagent's or a session's record,
-a worker's hook record joined to no run in the log, and a verify run on no issue's branch. A count it could add to
-says `partial`, the token total among them. The landing is the first commit on origin/main whose subject starts
-`Issue #NN:`; a record a rule ties to the issue after it is still the issue's.
+as runs, a focused run apart from a full one, and the issue's total says `partial` while any did work. Within the
+window, from the issue's first record to the later of its last and its landing, every record that no rule ties to
+one issue is counted and not added, since it may be this issue's: a model run that ran at any time inside it, a
+native subagent's or a session's record, a worker's hook record joined to no run in the log, and a verify run on no
+issue's branch. A count it could add to says `partial`, the token total among them. The landing is the first commit
+on origin/main whose subject starts `Issue #NN:`; a record a rule ties to the issue after it is still the issue's.
 
 A dispatched worker cannot dispatch: `run()` refuses inside one, so a council seat cannot convene a council.
 """
@@ -2108,9 +2108,12 @@ def issue_usage(argv: list[str]) -> int:
         print(f"{stage:13} {role:16} {vendor[:8]:8} {model[:22]:22} {agents_in:8} {len(calls):6} {failed:7}")
     for stage in ("build", "repairs"):
         held = [record for record in gates if built(_moment(record.get("at"))) == stage]
-        if held:
-            passed = sum(record.get("result") == "pass" for record in held)
-            print(f"{stage:13} verify: {len(held)} run(s), {passed} passed")
+        # A focused pass is not the full check, so it is counted apart, as tools/gatelog.py's tally counts it.
+        for label, focused in (("verify", False), ("focused checks", True)):
+            these = [record for record in held if bool(record.get("focused")) == focused]
+            if these:
+                passed = sum(record.get("result") == "pass" for record in these)
+                print(f"{stage:13} {label}: {len(these)} run(s), {passed} passed")
 
     print("\nin that window, tied by no rule to one issue: counted, not added, and any of it may be this issue's")
     kinds = Counter(run.get("kind", "") for run in stray_runs)

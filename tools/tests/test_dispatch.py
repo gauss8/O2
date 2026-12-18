@@ -738,6 +738,25 @@ class IssueUsage(unittest.TestCase):
         self.assertRegex(said, r"(?m)^repairs +verify: 1 run\(s\), 0 passed$")
         self.assertIn("verify runs on no issue's branch: 1", said)
 
+    def test_focused_passes_are_counted_apart_from_a_full_verify(self) -> None:
+        # Three focused passes, then a full run that failed: the full check never passed (#252).
+        focused = {"kind": "verify", "issue": 7, "result": "pass", "focused": True}
+        self.write(
+            gatelog.NAME,
+            *({"at": at(minute)} | focused for minute in (1, 2, 3)),
+            {"at": at(4), "kind": "verify", "issue": 7, "result": "fail", "focused": False},
+        )
+        said = self.report()
+        self.assertRegex(said, r"(?m)^build +verify: 1 run\(s\), 0 passed$")
+        self.assertRegex(said, r"(?m)^build +focused checks: 3 run\(s\), 3 passed$")
+        self.assertNotRegex(said, r"(?m)^build +verify: 4 run\(s\)")
+
+    def test_a_stage_with_focused_passes_alone_prints_no_full_verify(self) -> None:
+        self.write(gatelog.NAME, {"at": at(1), "kind": "verify", "issue": 7, "result": "pass", "focused": True})
+        said = self.report()
+        self.assertRegex(said, r"(?m)^build +focused checks: 1 run\(s\), 1 passed$")
+        self.assertNotRegex(said, r"(?m)^\w+ +verify: ")
+
     def test_a_retry_repeats_a_run_that_had_ended_and_one_read_side_by_side_is_none(self) -> None:
         usage = {"total_tokens": 10}
         tags = {"review": "r1", "round": "1", "brief": "bug-reviewer"}
