@@ -162,7 +162,10 @@ exits 5 on it from Python 3.12, and verify prints a line that says no test was f
 step refuses a Python older than 3.12 before it runs, because that unittest passes a run that found no test. A test
 that is skipped counts as found: a run whose every test is skipped passes, with its skips counted on its last line.
 It and the `tools` step, the lint of that Python, run after the pinned tools and before `cargo fmt`, and neither has
-a number in the list above.
+a number in the list above. The step runs the tests with the variables that name a git repository's parts removed
+from its environment: the set `git_locals()` in `tools/dispatch.py` holds, GIT_DIR among them. git sets GIT_DIR for
+the pre-push hook, naming the worktree being pushed, so without this the tests that make throwaway repositories
+would reach that worktree instead (issue #255).
 
 A case tried once in a scratch clone becomes a kept test: a method in the tool's `test_<tool>.py`, or in a new file
 named `test*.py`, where nothing else is edited. The test calls the tool's own functions or its `main()`, never a copy

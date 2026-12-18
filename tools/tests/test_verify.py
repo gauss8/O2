@@ -46,6 +46,16 @@ class Found(unittest.TestCase):
         pass
 """
 
+# A test that fails when a variable the pre-push hook's git exports reaches it.
+CLEAR_OF_GIT = """import os
+import unittest
+
+
+class Clear(unittest.TestCase):
+    def test_no_git_variable_of_the_hook_is_here(self) -> None:
+        self.assertEqual([key for key in ("GIT_DIR", "GIT_WORK_TREE") if key in os.environ], [])
+"""
+
 
 def tooltest_on(folder: Path) -> list[str]:
     """verify's tooltest command, with `folder` in place of tools/tests."""
@@ -55,11 +65,12 @@ def tooltest_on(folder: Path) -> list[str]:
     return [*command[:start], str(folder), *command[start + 1 :]]
 
 
-def run_step(command: list[str]) -> tuple[int, str]:
-    """What verify's _commands() returns for the tooltest step, and what it printed, the command's output with it."""
+def run_step(command: list[str], env: dict[str, str] | None = None) -> tuple[int, str]:
+    """What verify's _commands() returns for the tooltest step, and what it printed, the command's output with it.
+    It is given `env`, or verify's own environment."""
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code = verify._commands(verify.TOOLTEST, [command], verify.pins.environment())
+        code = verify._commands(verify.TOOLTEST, [command], verify.pins.environment() if env is None else env)
     return code, out.getvalue()
 
 
@@ -80,6 +91,19 @@ class Tooltest(unittest.TestCase):
         self.assertIn("NO TESTS RAN", said)
         self.assertIn(f"FAILED: {verify.TOOLTEST} (exit {verify.NO_TESTS_RAN})", said)
         self.assertIn("it found no test", said)
+
+    def test_a_git_dir_in_verify_s_environment_does_not_reach_the_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "test_clear.py").write_text(CLEAR_OF_GIT, encoding="utf-8")
+            hook = {"GIT_DIR": str(Path(folder, ".git")), "GIT_WORK_TREE": folder}
+            with mock.patch.dict(os.environ, hook):
+                env = verify.pins.environment()
+            with contextlib.redirect_stdout(io.StringIO()):
+                # The same tests run straight in that environment fail: the variables were there to drop.
+                self.assertNotEqual(verify._run(tooltest_on(Path(folder)), env), 0)
+            code, said = run_step(tooltest_on(Path(folder)), env)
+        self.assertEqual(code, 0, said)
+        self.assertIn("Ran 1 test", said)
 
     def test_a_python_whose_unittest_passes_an_empty_run_is_refused_before_it_runs(self) -> None:
         out = io.StringIO()
