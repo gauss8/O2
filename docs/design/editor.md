@@ -167,8 +167,9 @@ issue asks for, and every in-person check, are the dev's, listed in issue #228.
 
 ## 5. Tower Fall: the editor and a headless runner (Built in part; the rest Proposed)
 
-Built, in the engine crate (#199): the authored state, the live state, the file, Reset from the authored state, and the
-unit types. Proposed: the controls, the headless runner and the React side, below from "Play".
+Built, in the engine crate: the authored state, the live state, the file, Reset from the authored state, and the unit
+types (#199); the playback controls and the headless runner, on the engine side (#201). Proposed: what crosses into
+React and the editor's own controls, below from "Play", which wait on #213.
 
 Tower Fall (scene 1 of `physics-goal.md`): a brick tower, hit at the base by a heavy ball. Tyler should be able to move
 the ball, run the scene, step through the impact and reset to the edited starting position, and a headless run should
@@ -196,16 +197,37 @@ reproduce the same experiment.
   each value: `Kilograms`, `Metres`, `BodyMetres` (along a body's own axes, before its rotation), `WorldMetres` and
   `WorldMetresPerSecond` (in the world's coordinate frame, where +y is up), and `BodyToWorld` (a body's rotation). Each is
   a zero-cost wrapper with a public `.0`; the saved file holds the plain numbers.
-- **Play** makes the live state from the authored state, if none exists, and steps it each frame. **Pause** stops
-  stepping. **Step** advances exactly one fixed time step. **Reset** throws the live state away; the next Play makes it
-  again from the authored state, so moving the ball and pressing Reset returns the scene to the edited start. Editing
-  while live state exists changes the authored state only, and shows once Reset is pressed.
+- **Built (#201): playback.** `Playback` (`crates/engine/src/playback.rs`) plays one run. **Play** makes the run from the
+  authored state if none has started, then unpauses. **Pause** holds the run across frames. **Step** makes the run the
+  same way if none has started, pauses it, and advances it exactly one step. **Reset** throws the run away; the next
+  Play or Step makes it again from the authored state as it then is, so moving the ball and pressing Reset returns the
+  scene to the edited start. While a run exists, an edit reaches it only after Reset. A new `Playback` has no run started
+  and is paused, which is how the editor's edit mode reads it. The toolbar's buttons are still disabled placeholders:
+  wiring them to `Playback` is #213.
+- **Built (#201): steps and frames.** A step is one fixed advance of a run, `TIME_STEP` long: 1/60 s, 16 666 667 ns. It
+  is the one way a run moves. `Playback::frame(elapsed)` takes one step for each whole `TIME_STEP` of time carried, at
+  most `MAX_STEPS_PER_FRAME` (8); a frame owed more drops the whole steps past the cap and keeps the part-step remainder.
+  Paused or with no run started, a frame takes none and drops its elapsed time, so Play does not catch up on time spent
+  paused. The caller measures `elapsed`; the engine never reads the clock. The state after k steps is the same however
+  many frames were drawn on the way.
+- **Built (#201): what a step does.** The state at step k is the state after k steps, before step k's inputs apply;
+  step 0 is the start. A step applies its pending inputs in the order they were added to the script, so of two on one
+  target the later stands; then it moves each body by its velocity times `TIME_STEP`, leaving its rotation as it is; then
+  it counts the step. Until a solver family is chosen (#1), that is the whole motion: no gravity, forces, contact or
+  rotation change, so the ball crosses the tower without touching it. A run's equality compares its bodies, step count
+  and pending inputs, and nothing about frames or time. No run setting holds `TIME_STEP`; the authored state holds no run
+  settings yet.
+- **Built (#201): the headless runner.** `o2-run` (`crates/engine/src/bin/o2-run.rs`) writes Tower fall's authored state
+  as `tower-fall`, and runs a saved authored state, from a file or from stdin (`-`), for N steps, writing one JSON line
+  for each step K in a report list: `{"step":K,"bodies":[{"id","name","position","rotation","velocity"},...]}`, bodies in
+  the file's order. It reports each body's full state, not a resting position or a checksum. A bad argument, a file it
+  cannot read or load, or a report step past N writes a line to stderr and nothing to stdout, and exits 2; a failure to
+  write its output exits 1. From the repository root: `cargo run -p o2-engine --bin o2-run -- tower-fall > local/scene.json`,
+  then `cargo run -p o2-engine --bin o2-run -- run local/scene.json --steps 120 --report 0,60,120`.
 - What the editor and the headless runner share: the authored-state file, the code that makes live state from it, and
   the stepping code, with a fixed time step and a step count in place of the clock. The headless runner is that code
-  with no window: given the file and a step count, it steps and writes what it measured (for Tower Fall, each brick's
-  resting position, and a checksum of the state at chosen steps). The editor is the same code with a viewport and an
-  inspector over it. A run is repeatable when nothing in the stepping reads the clock, hash order or thread timing, as
-  `AGENTS.md`'s design principles already ask; the spike's scripted motion already advances by frame count, not by the
+  with no window. The editor is the same code with a viewport and an inspector over it. A run is repeatable when
+  nothing in the stepping reads the clock, hash order or thread timing, as `AGENTS.md`'s design principles already ask; the spike's scripted motion already advances by frame count, not by the
   clock.
 - What crosses into React: the authored fields of what is selected (for Tower Fall, the ball's fields and each brick's
   fields), the play state and step number, and a few summary numbers per second. Never a frame, never the live state of
@@ -219,16 +241,18 @@ reproduce the same experiment.
 - The issue's question: develop scene editing and repeatable experiments alongside the solver research, not after it.
   The lead's proposal: yes, because most of it does not depend on the solver choice.
 - What can proceed independently of #1 (the solver family): the authored-state format and its file, built under #199
-  (section 5); Play, Pause, Step and Reset over a stepping interface any solver can sit behind; the headless runner and its repeatability check; the
-  editor shell (Tauri, the viewport, the inspector) and its frame statistics; the camera and input.
-- What waits on #1: the live state's layout (what a body, a particle or a grain is), the contacts, and the stepping
-  itself.
+  (section 5); Play, Pause, Step and Reset over a stepping interface any solver can sit behind, built under #201 on the
+  engine side; the headless runner, built under #201, and its repeatability check; the editor shell (Tauri, the viewport,
+  the inspector) and its frame statistics; the camera and input.
+- What waits on #1: the live state's layout (what a body, a particle or a grain is), the contacts, and the stepping's
+  forces and contact. The stepping built under #201 moves each body in a straight line at its velocity, for now.
 - What the spike means for #46 (the GPU floor), to be weighed when #46 is designed: the renderer owns the window it
   draws to; one thread owns the window, the device and the scene's state; a resize recreates the swapchain behind a
   wait for the device, a stall the timings will show; and whether the card offers `VK_EXT_swapchain_maintenance1`
   decides how a retired swapchain is freed (the run prints which).
 - Proposed order: after #46, a scene-and-runner issue (the rest of the authored state, the four controls, the headless runner) before
-  the solver lands, so the physics experiments (#77 to #80) can run on it headless.
+  the solver lands, so the physics experiments (#77 to #80) can run on it headless. #201 built the engine side of the four
+  controls and the headless runner; the editor's wiring to them is #213.
 
 ## 7. What `verify` sees (Built)
 

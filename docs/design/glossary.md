@@ -299,6 +299,12 @@ The solver's own words arrive with its design and are added then.
   See `docs/design/editor.md`, section 5.
 - **live state** — what the simulation makes from the authored state: every body's position, velocity and contacts.
   It is never edited, only made again on Reset. `LiveState` in the engine crate.
+- **playback** — how one run is played: Play, Pause, Step and Reset, and what a frame does to the run. `Playback` in the
+  engine crate, which makes no run until Play or Step.
+- **pending input** — a scripted input of a run that no step has applied yet. Reset makes every input of the script
+  pending again, once each.
+- **step** — one fixed advance of a run, `TIME_STEP` long (1/60 s). The state after k steps is the run's state at step k.
+  Its own word, apart from frame: a frame may take none, one or several steps.
 - **coordinate frame** — the axes that a value's numbers are taken along: a body's own axes, or the world's, whose +y is
   up. Written in full: the word "frame" alone means one rendered image. The unit types that name each are in
   `crates/engine/src/units.rs`.

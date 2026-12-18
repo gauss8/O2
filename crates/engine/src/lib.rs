@@ -1,7 +1,7 @@
 //! The O2 engine: the crate a game links against.
 //!
-//! It holds the authored state, which an editor edits and a file keeps, and the live state a run makes from
-//! it. Their design is in `docs/design/editor.md`.
+//! It holds the authored state, which an editor edits and a file keeps, the live state a run makes from it,
+//! and the playback that steps a run as frames are drawn. Their design is in `docs/design/editor.md`.
 //!
 //! Edit Tower fall's ball, save the state, load it again and start a run from it:
 //!
@@ -35,13 +35,15 @@
 
 mod authored;
 mod live;
+mod playback;
 mod units;
 
 pub use authored::{
     Action, AuthoredState, Body, Field, Input, Invalid, LoadError, ObjectId, SaveError, Shape,
 };
 pub use glam::{Quat, Vec3};
-pub use live::{LiveBody, LiveState};
+pub use live::{LiveBody, LiveState, TIME_STEP};
+pub use playback::{MAX_STEPS_PER_FRAME, Playback};
 pub use units::{BodyMetres, BodyToWorld, Kilograms, Metres, WorldMetres, WorldMetresPerSecond};
 
 /// The engine's version, as set in the workspace manifest.
