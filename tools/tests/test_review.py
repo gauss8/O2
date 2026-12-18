@@ -785,6 +785,177 @@ def found_by(vendor: str) -> str:
     return FOUND.replace("area() takes the absolute value", claim_of(vendor))
 
 
+class MovedBase(Review):
+    """A review whose branch moved onto a newer origin/main is answered there, then read afresh (#239)."""
+
+    # A fix of tools/sample.py:3, the line FOUND names: area() keeps the sign.
+    FIX = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return w * h\n'}
+    # What main lands in a file the change does not touch.
+    LANDED = {"tools/landed.py": "LANDED = True\n"}
+    REASON = "the issue asks for the unsigned area"
+
+    def opened(self, change: dict[str, str] = AFTER, detached: bool = False) -> str:
+        """Commit `change` on the branch and read it, each reviewer giving a finding; return the review's id."""
+        self.put(change)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Issue #{NUMBER}: give area() a docstring")
+        if detached:
+            self.git("switch", "-q", "--detach")
+        self.change({})
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(found_by(vendor)))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no stamp: 2 finding(s) neither fixed nor dismissed", out)
+        return review.load()["id"]
+
+    def lands(self, files: dict[str, str]) -> str:
+        """Commit `files` on a branch from origin/main and return the commit; origin/main is not moved."""
+        self.git("switch", "-q", "--detach", "origin/main")
+        self.put(files)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", "Sample: main lands a change")
+        landed = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", BRANCH)
+        return landed
+
+    def moved(self, files: dict[str, str] = LANDED) -> str:
+        """Land `files` on origin/main and rebase the branch onto it; return main's new commit."""
+        landed = self.lands(files)
+        self.git("update-ref", "refs/remotes/origin/main", landed)
+        self.git("rebase", "-q", "origin/main")
+        self.change({})
+        return landed
+
+    def test_findings_are_answered_on_a_moved_base_and_a_restart_reads_the_change_from_there(self) -> None:
+        opened = self.opened()
+        landed = self.moved()
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("answer each finding still open with --fixed N or --dismiss N WHY, then --restart", out)
+        # The rebase moved the tree, and the change in it is the one that was read: nothing is fixed.
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"is what the branch's move on {review.MAIN} makes of the one", out)
+        self.assertIn("so finding 1 is not fixed", out)
+        self.change(self.FIX)
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("--restart reads the change from there", out)
+        code, out = self.main("--dismiss", "2", self.REASON)
+        self.assertEqual(code, 0, out)
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step("--restart")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"dropped review {opened}", out)
+        held = self.assert_stamped(out)
+        self.assertEqual(held["base"], review.key_of(landed))
+        self.assertNotEqual(held["review"], opened)
+        # The review log is the record that keeps the answers the restart dropped with the review.
+        answers = {
+            record["n"]: (record["outcome"], record["reason"])
+            for record in self.logged()
+            if record.get("review") == opened and record.get("kind") == "outcome"
+        }
+        self.assertEqual(answers, {1: ("fixed", ""), 2: ("dismissed", self.REASON)})
+
+    def test_no_finding_is_dropped_unanswered_on_either_base(self) -> None:
+        self.opened()
+        for move in (lambda: None, self.moved):
+            move()
+            code, out = self.step("--restart")
+            self.assertEqual(code, 1, out)
+            self.assertIn("drops no finding unanswered. Fix or dismiss each first: 1, 2", out)
+        self.assertEqual([found["outcome"] for found in review.load()["findings"]], ["open", "open"])
+
+    def test_a_fetch_that_moves_the_base_under_an_unchanged_tree_fixes_nothing(self) -> None:
+        # The branch already holds main's newer change, and this checkout's origin/main is behind it until a fetch.
+        self.git("merge", "-q", "--no-edit", self.lands(self.LANDED))
+        self.opened()
+        self.git("update-ref", "refs/remotes/origin/main", self.git("rev-parse", "HEAD~1"))
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"nothing outside {review.UNREVIEWED}/ has changed since", out)
+
+    def test_main_s_edit_far_from_the_change_in_the_same_file_fixes_nothing(self) -> None:
+        start = "def area(w, h):\n    return w * h\n" + "".join(f"\n\nN{n} = {n}\n" for n in range(10))
+        self.put({"tools/sample.py": start})
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", "Sample: a longer base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.opened({"tools/sample.py": start.replace("return w * h", "return abs(w * h)")})
+        ended = start + "\n\nLAST = True\n"
+        self.moved({"tools/sample.py": ended})
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("so finding 1 is not fixed", out)
+        self.change({"tools/sample.py": ended.replace("    return w * h", '    """Signed."""\n    return w * h')})
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+
+    def test_a_fix_that_moves_a_line_of_the_change_elsewhere_in_its_file_is_a_fix(self) -> None:
+        before = BEFORE["tools/sample.py"]
+        self.opened({"tools/sample.py": before + "SIGNED = False\n"})
+        self.moved()
+        self.change({"tools/sample.py": "SIGNED = False\n" + before})
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+
+    def test_a_part_of_the_change_that_main_lands_too_fixes_nothing(self) -> None:
+        self.opened({**AFTER, **self.LANDED})
+        self.moved({**self.LANDED, "tools/unrelated.py": "UNRELATED = True\n"})
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("so finding 1 is not fixed", out)
+
+    def test_a_conflict_resolved_to_the_side_that_was_read_fixes_nothing(self) -> None:
+        self.opened({**AFTER, "tools/landed.py": "LANDED = False\n"})
+        self.git("update-ref", "refs/remotes/origin/main", self.lands(self.LANDED))
+        self.git("merge", "-q", "--no-edit", "-X", "ours", "origin/main")
+        self.change({})
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("so finding 1 is not fixed", out)
+
+    def test_main_s_change_of_a_mode_beside_the_change_s_edit_fixes_nothing(self) -> None:
+        self.opened()
+        self.git("switch", "-q", "--detach", "origin/main")
+        self.git("update-index", "--chmod=+x", "tools/sample.py")
+        self.git("commit", "-q", "-m", "Sample: main makes the sample runnable")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", BRANCH)
+        self.git("rebase", "-q", "origin/main")
+        self.change({})
+        self.assertEqual(self.git("ls-files", "-s", "tools/sample.py").split()[0], "100755")
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("so finding 1 is not fixed", out)
+
+    def test_a_merge_git_cannot_run_is_never_a_fix(self) -> None:
+        sides = [("100644", digit * 40) for digit in "123"]
+        with self.assertRaises(subprocess.CalledProcessError):
+            review.carried_on(*sides)
+
+    def answered_elsewhere(self, detached: bool) -> None:
+        """Open a review on the branch, or on a detached HEAD, move the branch onto a newer main, check out another
+        branch or a detached HEAD there, and see that no finding is answered."""
+        self.opened(detached=detached)
+        self.git("switch", "-q", BRANCH)
+        self.moved()
+        self.git("switch", "-q", *(("--detach",) if detached else ("-c", "another")))
+        code, out = self.main("--dismiss", "1", self.REASON)
+        self.assertEqual(code, 1, out)
+        self.assertIn("that is not what is checked out now: check that out", out)
+        self.assertEqual(review.load()["findings"][0]["outcome"], "open")
+
+    def test_another_branch_answers_no_finding(self) -> None:
+        self.answered_elsewhere(detached=False)
+
+    def test_a_detached_head_names_no_branch_and_answers_no_finding_from_another_base(self) -> None:
+        self.answered_elsewhere(detached=True)
+
+
 class Preview(Review):
     """A report that counts so far is shown to the lead while another reviewer still reads, and to nobody else.
 

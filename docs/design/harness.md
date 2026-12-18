@@ -1651,7 +1651,9 @@ the gate was not tried.
 - **One change, read by both.** A fix is marked on the tree that holds it, and only a fix not yet read back
   lets the tree differ from the one last read. A tree that changed for any other reason, or before both
   reviewers had read it, is another change, and a restart reads it whole. A report on a tree that moved
-  while its reviewer read does not count. A restart drops no finding unanswered.
+  while its reviewer read does not count. A restart drops no finding unanswered. When the base has moved, the
+  lead answers each open finding by `--fixed N` or `--dismiss N WHY`, as "The stamp" below has it, and then runs
+  `--restart`.
 - **A vendor that cannot answer.** No stamp: a check that could not run has not passed. A run that failed
   is tried once more. Past that is Tyler's word alone, given as `--without`, and the stamp names the vendor
   that was waived.
@@ -1666,6 +1668,18 @@ the gate was not tried.
   A record with no base is no stamp, so a change stamped before this rule is reviewed again. With no base to
   measure from, no stamp stands. A review whose base moved while its readers read writes no stamp, since a
   fetch can move the base with the tree unchanged; `--restart` then reads the change from the new base.
+  What the lead does when the base moves: the bare step on a moved base says so. The lead answers
+  each finding still open with `--fixed N`, or with `--dismiss N WHY`, and then runs `--restart`. The restart
+  drops the answered review, printing its dismissals and keeping its answers as `outcome` records in the review
+  log; the new review's stamp does not name them. It then reads the change afresh from where the branch now
+  leaves `origin/main`. A restart still drops no finding unanswered. A `--fixed` on a moved base is judged by
+  `fixed_since()` in `tools/review.py`: each path of the tree is held to what the move makes of the tree its
+  reviewer read, by a three-way carry of mode and object, and by `git merge-file` for a file both changed. So a
+  rebase alone fixes nothing; a part of the change that `origin/main` also lands fixes nothing; and a
+  conflict resolved to the side the reviewer read fixes nothing. A change on another branch, or a detached
+  HEAD on another base, answers no finding. A rename on `origin/main` of a file the change edits is not
+  followed: each path is judged alone, so a `--fixed` there is taken on the lead's word, and the restart's
+  readers read the whole change again. The carry of a stamp across a moved base, below, is unchanged by this.
   The cost, which Tyler asked the design to state: a branch built on another branch's commits. When the
   first lands and the second takes in `main`, its tree is unchanged and its base has moved, so its stamp
   goes stale though both changes were read. A carry, below, does not reach that case.
