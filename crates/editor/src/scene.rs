@@ -692,6 +692,10 @@ fn offset(frame: u64) -> World {
     }
 }
 
+/// Property tests of what a frame draws, over generated surfaces and object rectangles.
+#[cfg(test)]
+mod props;
+
 #[cfg(test)]
 mod tests {
     use super::{

@@ -29,6 +29,11 @@ windows-sys = { version = "0.52.0", features = [
 [build-dependencies]
 tauri-build = "2.8.0"
 
+[dev-dependencies]
+# Generated, shrunk and seeded test cases. Default features are off: `fork` and `timeout` bring rusty-fork
+# and tempfile, and `bit-set` serves strategies for bit sets, collections and samples, which no test here uses.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
 # The workspace's rows, restated, since cargo takes no `[lints.rust]` table beside `[lints] workspace = true`.
 # Each row's reason is beside it in the root Cargo.toml. One row differs: `unsafe_code` is "deny", not "forbid",
 # so the two modules that talk to Vulkan and Win32 lift it with `#![expect]`. tools/check/lintrows.py holds that
