@@ -12,3 +12,5 @@ tracy-client = "profiling, through the Tracy profiler, named in the root AGENTS.
 tauri = "the editor's window and its webview, where a React inspector sits beside the native viewport (#170)"
 tauri-build = "the editor's build script, which tauri needs to compile its config and context (#170)"
 windows-sys = "the editor's Win32 calls winit does not make: SetFocus, GetFocus, SetWindowPos (#170)"
+serde = "the engine's authored state, saved and loaded through serde's derive on private wire types (#199)"
+serde_json = "the file format of the engine's authored state: JSON, which reports a refused file's line and column (#199)"

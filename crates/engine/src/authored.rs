@@ -1,0 +1,503 @@
+//! The authored state: what the editor edits and a file holds, and the one owner of a run's starting state.
+//!
+//! Its design is in `docs/design/editor.md`.
+
+mod file;
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use glam::{Quat, Vec3};
+
+use crate::units::{BodyMetres, BodyToWorld, Kilograms, Metres, WorldMetres, WorldMetresPerSecond};
+
+pub use file::{LoadError, SaveError};
+
+/// How far a rotation's length may be from 1 and still count as a unit quaternion.
+const UNIT_TOLERANCE: f32 = 1e-4;
+
+/// The name of one object in an [`AuthoredState`], and of its body in every run started from it.
+///
+/// An id is handed out once by [`AuthoredState::add`] and never reused, so an id held across edits names the
+/// same object or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ObjectId(pub u32);
+
+impl fmt::Display for ObjectId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A body's shape, centred on its position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// A sphere.
+    Ball {
+        /// Above zero.
+        radius: Metres,
+    },
+    /// A box.
+    Brick {
+        /// Half the box's size along each of the body's axes, each above zero.
+        half_extents: BodyMetres,
+    },
+}
+
+/// One object of the authored state, as it stands before a run starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Body {
+    /// Any text; two objects may share one.
+    pub name: String,
+    /// The body's shape.
+    pub shape: Shape,
+    /// Above zero.
+    pub mass: Kilograms,
+    /// The centre.
+    pub position: WorldMetres,
+    /// The body's rotation.
+    pub rotation: BodyToWorld,
+    /// The body's velocity.
+    pub velocity: WorldMetresPerSecond,
+}
+
+/// What a scripted input does to its target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    /// Sets the target's velocity, in metres per second.
+    SetVelocity(WorldMetresPerSecond),
+}
+
+/// One scripted input: at a step of the run, an action on one object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Input {
+    /// The step of the run the input applies at, counted from 0.
+    pub step: u64,
+    /// The object it acts on, which must exist.
+    pub target: ObjectId,
+    /// What it does.
+    pub action: Action,
+}
+
+/// A field of a [`Body`] that a refusal names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// A ball's radius.
+    Radius,
+    /// A brick's half extents.
+    HalfExtents,
+    /// [`Body::mass`].
+    Mass,
+    /// [`Body::position`].
+    Position,
+    /// [`Body::rotation`].
+    Rotation,
+    /// [`Body::velocity`].
+    Velocity,
+}
+
+impl fmt::Display for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Radius => "radius",
+            Self::HalfExtents => "half_extents",
+            Self::Mass => "mass",
+            Self::Position => "position",
+            Self::Rotation => "rotation",
+            Self::Velocity => "velocity",
+        })
+    }
+}
+
+/// Why an [`AuthoredState`] refused a change or a file.
+///
+/// [`Invalid::UnknownObject`] and [`Invalid::NoIdLeft`] refuse a change the state cannot make. Each other
+/// variant is a rule every state keeps, which the change or the file breaks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Invalid {
+    /// A field of an object holds a NaN or an infinity.
+    NotFinite {
+        /// The object.
+        id: ObjectId,
+        /// The object's name.
+        name: String,
+        /// The field.
+        field: Field,
+        /// The value found.
+        value: f32,
+    },
+    /// A radius, half extent or mass is not above zero.
+    NotPositive {
+        /// The object.
+        id: ObjectId,
+        /// The object's name.
+        name: String,
+        /// The field.
+        field: Field,
+        /// The value found.
+        value: f32,
+    },
+    /// A rotation's length is not 1, within 1e-4.
+    NotUnit {
+        /// The object.
+        id: ObjectId,
+        /// The object's name.
+        name: String,
+        /// The rotation's length.
+        length: f32,
+    },
+    /// An input's action holds a NaN or an infinity.
+    InputNotFinite {
+        /// The input's place in the script, from 0.
+        index: usize,
+        /// The value found.
+        value: f32,
+    },
+    /// The id names no object.
+    UnknownObject(ObjectId),
+    /// Two objects share the id.
+    RepeatedId(ObjectId),
+    /// An object's id is not below the state's next id.
+    IdNotBelowNext {
+        /// The object's id.
+        id: ObjectId,
+        /// The state's next id.
+        next_id: u32,
+    },
+    /// The next id is `u32::MAX`, so no object can be added: every object's id is below the next id, and no
+    /// `u32` is above `u32::MAX`.
+    NoIdLeft,
+    /// An input's target is not an object of the state.
+    MissingTarget {
+        /// The input's place in the script, from 0.
+        index: usize,
+        /// The target it names.
+        target: ObjectId,
+    },
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFinite {
+                id,
+                name,
+                field,
+                value,
+            } => {
+                write!(
+                    f,
+                    "object {id} ({name:?}): its {field} holds {value}, which is not finite"
+                )
+            }
+            Self::NotPositive {
+                id,
+                name,
+                field,
+                value,
+            } => {
+                write!(
+                    f,
+                    "object {id} ({name:?}): its {field} holds {value}, which is not above zero"
+                )
+            }
+            Self::NotUnit { id, name, length } => write!(
+                f,
+                "object {id} ({name:?}): its rotation has length {length}, which is not 1 within {UNIT_TOLERANCE}"
+            ),
+            Self::InputNotFinite { index, value } => {
+                write!(
+                    f,
+                    "input {index}: its action holds {value}, which is not finite"
+                )
+            }
+            Self::UnknownObject(id) => write!(f, "no object has id {id}"),
+            Self::RepeatedId(id) => {
+                write!(f, "two objects have id {id}, and an id names one object")
+            }
+            Self::IdNotBelowNext { id, next_id } => write!(
+                f,
+                "object {id} is not below the next id, {next_id}, so that id could be handed out again"
+            ),
+            Self::NoIdLeft => write!(
+                f,
+                "the next object id is {}, the largest there is, so no object can be added",
+                u32::MAX
+            ),
+            Self::MissingTarget { index, target } => {
+                write!(
+                    f,
+                    "input {index} targets object {target}, which does not exist"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for Invalid {}
+
+/// The starting state of a run: its objects and its scripted inputs.
+///
+/// It is the one owner of that state, and every value of it is valid: each change is checked, and a refused
+/// change leaves the state as it was. A run is made from it with [`AuthoredState::start`], and no
+/// change to a run reaches it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthoredState {
+    objects: Vec<(ObjectId, Body)>,
+    script: Vec<Input>,
+    /// Every object's id is below it. [`AuthoredState::add`] gives it to the object it adds, and refuses when
+    /// it is `u32::MAX`.
+    next_id: u32,
+}
+
+impl Default for AuthoredState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AuthoredState {
+    /// An empty state: no objects, no inputs.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            objects: Vec::new(),
+            script: Vec::new(),
+            next_id: 0,
+        }
+    }
+
+    /// Adds an object after the others and returns its id, one never handed out before.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::NoIdLeft`] when the next id is `u32::MAX`, or the rule of [`Invalid`] the body breaks. The
+    /// state is then unchanged.
+    pub fn add(&mut self, body: Body) -> Result<ObjectId, Invalid> {
+        let id = ObjectId(self.next_id);
+        let next_id = self.next_id.checked_add(1).ok_or(Invalid::NoIdLeft)?;
+        self.objects.push((id, body));
+        if let Err(refusal) = validate(&self.objects, &self.script, next_id) {
+            self.objects.pop();
+            return Err(refusal);
+        }
+        self.next_id = next_id;
+        Ok(id)
+    }
+
+    /// Replaces the body of one object whole. To change one field, clone the body, change it and set it back.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::UnknownObject`] when `id` names no object, or the rule of [`Invalid`] the body breaks. The
+    /// state is then unchanged.
+    pub fn set_body(&mut self, id: ObjectId, body: Body) -> Result<(), Invalid> {
+        let index = self
+            .objects
+            .iter()
+            .position(|(held, _)| *held == id)
+            .ok_or(Invalid::UnknownObject(id))?;
+        let old = std::mem::replace(&mut self.objects[index].1, body);
+        if let Err(refusal) = validate(&self.objects, &self.script, self.next_id) {
+            self.objects[index].1 = old;
+            return Err(refusal);
+        }
+        Ok(())
+    }
+
+    /// Adds an input after the others in the script.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::MissingTarget`] when its target is not an object of the state, or
+    /// [`Invalid::InputNotFinite`]. The state is then unchanged.
+    pub fn add_input(&mut self, input: Input) -> Result<(), Invalid> {
+        self.script.push(input);
+        if let Err(refusal) = validate(&self.objects, &self.script, self.next_id) {
+            self.script.pop();
+            return Err(refusal);
+        }
+        Ok(())
+    }
+
+    /// The body of the object `id` names, if one does.
+    #[must_use]
+    pub fn body(&self, id: ObjectId) -> Option<&Body> {
+        self.objects
+            .iter()
+            .find(|(held, _)| *held == id)
+            .map(|(_, body)| body)
+    }
+
+    /// Every object, in the state's order, which save and load keep.
+    #[must_use]
+    pub fn objects(&self) -> &[(ObjectId, Body)] {
+        &self.objects
+    }
+
+    /// The scripted inputs, in the order they were added.
+    #[must_use]
+    pub fn script(&self) -> &[Input] {
+        &self.script
+    }
+
+    /// Tower fall, the first scene of `docs/design/physics-goal.md`: a brick tower standing on the ground and
+    /// a heavy ball at rest beside it, whose scripted input sets its velocity toward the tower's base.
+    ///
+    /// The ground is the plane y = 0. The tower is 8 rows of 3 bricks laid along x, each 0.8 x 0.5 x 0.4 m
+    /// and 10 kg, every other row shifted half a brick along +x, the bottom row on the ground. The ball, id 0
+    /// and named `ball`, is 0.25 m in radius and 200 kg, resting on the ground in line with the tower's middle
+    /// in z, its centre 5 m from the tower's nearest face along -x. The script's one input sets the ball's
+    /// velocity at step 0 to 12 m/s along +x.
+    #[must_use]
+    pub fn tower_fall() -> Self {
+        const ROWS: u8 = 8;
+        const COLUMNS: u8 = 3;
+        const BRICK_HALF: Vec3 = Vec3::new(0.4, 0.25, 0.2);
+        const BRICK_MASS: f32 = 10.0;
+        const BALL_RADIUS: f32 = 0.25;
+        const BALL_MASS: f32 = 200.0;
+        const GAP: f32 = 5.0;
+        const BALL_SPEED: f32 = 12.0;
+
+        let brick_width = 2.0 * BRICK_HALF.x;
+        // The middle brick of an unshifted row sits at x = 0, so that row spans -1.5 to 1.5 bricks.
+        let nearest_face = -1.5 * brick_width;
+
+        let ball = ObjectId(0);
+        let mut objects = vec![(
+            ball,
+            Body {
+                name: "ball".to_owned(),
+                shape: Shape::Ball {
+                    radius: Metres(BALL_RADIUS),
+                },
+                mass: Kilograms(BALL_MASS),
+                position: WorldMetres(Vec3::new(nearest_face - GAP, BALL_RADIUS, 0.0)),
+                rotation: BodyToWorld(Quat::IDENTITY),
+                velocity: WorldMetresPerSecond(Vec3::ZERO),
+            },
+        )];
+        let mut next_id = 1;
+        for row in 0..ROWS {
+            let shift = if row % 2 == 1 { BRICK_HALF.x } else { 0.0 };
+            let y = BRICK_HALF.y * (2.0 * f32::from(row) + 1.0);
+            for column in 0..COLUMNS {
+                let x = (f32::from(column) - 1.0) * brick_width + shift;
+                objects.push((
+                    ObjectId(next_id),
+                    Body {
+                        name: format!("brick r{row} c{column}"),
+                        shape: Shape::Brick {
+                            half_extents: BodyMetres(BRICK_HALF),
+                        },
+                        mass: Kilograms(BRICK_MASS),
+                        position: WorldMetres(Vec3::new(x, y, 0.0)),
+                        rotation: BodyToWorld(Quat::IDENTITY),
+                        velocity: WorldMetresPerSecond(Vec3::ZERO),
+                    },
+                ));
+                next_id += 1;
+            }
+        }
+        let script = vec![Input {
+            step: 0,
+            target: ball,
+            action: Action::SetVelocity(WorldMetresPerSecond(Vec3::new(BALL_SPEED, 0.0, 0.0))),
+        }];
+        Self {
+            objects,
+            script,
+            next_id,
+        }
+    }
+}
+
+/// Checks every rule an [`AuthoredState`] keeps, over the parts of one. Each change and each load goes
+/// through it, so no rule has a second home.
+fn validate(objects: &[(ObjectId, Body)], script: &[Input], next_id: u32) -> Result<(), Invalid> {
+    let mut ids = BTreeSet::new();
+    for (id, body) in objects {
+        if id.0 >= next_id {
+            return Err(Invalid::IdNotBelowNext { id: *id, next_id });
+        }
+        if !ids.insert(*id) {
+            return Err(Invalid::RepeatedId(*id));
+        }
+        validate_body(*id, body)?;
+    }
+    for (index, input) in script.iter().enumerate() {
+        let Action::SetVelocity(WorldMetresPerSecond(velocity)) = input.action;
+        if let Some(value) = first_not_finite(&velocity.to_array()) {
+            return Err(Invalid::InputNotFinite { index, value });
+        }
+        if !ids.contains(&input.target) {
+            return Err(Invalid::MissingTarget {
+                index,
+                target: input.target,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_body(id: ObjectId, body: &Body) -> Result<(), Invalid> {
+    let not_finite = |field, value| Invalid::NotFinite {
+        id,
+        name: body.name.clone(),
+        field,
+        value,
+    };
+    let not_positive = |field, value| Invalid::NotPositive {
+        id,
+        name: body.name.clone(),
+        field,
+        value,
+    };
+    let positive = |field, values: &[f32]| match first_not_finite(values) {
+        Some(value) => Err(not_finite(field, value)),
+        None => match values.iter().find(|value| **value <= 0.0) {
+            Some(value) => Err(not_positive(field, *value)),
+            None => Ok(()),
+        },
+    };
+    let finite = |field, values: &[f32]| match first_not_finite(values) {
+        Some(value) => Err(not_finite(field, value)),
+        None => Ok(()),
+    };
+
+    match body.shape {
+        Shape::Ball { radius } => positive(Field::Radius, &[radius.0])?,
+        Shape::Brick { half_extents } => positive(Field::HalfExtents, &half_extents.0.to_array())?,
+    }
+    positive(Field::Mass, &[body.mass.0])?;
+    finite(Field::Position, &body.position.0.to_array())?;
+    finite(Field::Rotation, &body.rotation.0.to_array())?;
+    let length = body.rotation.0.length();
+    if (length - 1.0).abs() > UNIT_TOLERANCE {
+        return Err(Invalid::NotUnit {
+            id,
+            name: body.name.clone(),
+            length,
+        });
+    }
+    finite(Field::Velocity, &body.velocity.0.to_array())
+}
+
+fn first_not_finite(values: &[f32]) -> Option<f32> {
+    values.iter().copied().find(|value| !value.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AuthoredState, validate};
+
+    #[test]
+    fn tower_fall_keeps_every_rule() {
+        let state = AuthoredState::tower_fall();
+        assert_eq!(
+            validate(&state.objects, &state.script, state.next_id),
+            Ok(())
+        );
+    }
+}

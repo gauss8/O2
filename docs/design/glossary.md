@@ -288,7 +288,11 @@ The solver's own words arrive with its design and are added then.
 - **inspector** — the React and TypeScript panel beside the viewport, which shows and edits the square's fields.
 - **render thread** — the thread that owns the viewport's window, its Vulkan objects, the square's state and the
   viewport's input.
-- **authored state** — what the editor edits and a file holds: a recipe, a position, a run's settings. The live state
-  is made from it.
+- **authored state** — what the editor edits and a file holds: the scene's objects, each with its id and body, and its
+  script of inputs. The live state is made from it. It holds no run settings yet. `AuthoredState` in the engine crate.
+  See `docs/design/editor.md`, section 5.
 - **live state** — what the simulation makes from the authored state: every body's position, velocity and contacts.
-  It is never edited, only made again on Reset.
+  It is never edited, only made again on Reset. `LiveState` in the engine crate.
+- **coordinate frame** — the axes that a value's numbers are taken along: a body's own axes, or the world's, whose +y is
+  up. Written in full: the word "frame" alone means one rendered image. The unit types that name each are in
+  `crates/engine/src/units.rs`.

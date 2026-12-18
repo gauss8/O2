@@ -1,7 +1,48 @@
 //! The O2 engine: the crate a game links against.
 //!
-//! It holds only its version so far. It exists first so that the harness's checks have a crate to run
-//! over before any engine code is written.
+//! It holds the authored state, which an editor edits and a file keeps, and the live state a run makes from
+//! it. Their design is in `docs/design/editor.md`.
+//!
+//! Edit Tower fall's ball, save the state, load it again and start a run from it:
+//!
+//! ```
+//! use o2_engine::AuthoredState;
+//!
+//! let mut authored = AuthoredState::tower_fall();
+//! let (ball, mut body) = authored
+//!     .objects()
+//!     .iter()
+//!     .find(|(_, body)| body.name == "ball")
+//!     .map(|(id, body)| (*id, body.clone()))
+//!     .ok_or("Tower fall has no ball")?;
+//! body.position.0.z += 1.0;
+//! authored.set_body(ball, body)?;
+//!
+//! // The caller writes this text to a file, and reads it back.
+//! let text = authored.save()?;
+//! let loaded = AuthoredState::load(&text)?;
+//! assert_eq!(loaded, authored);
+//!
+//! let mut run = loaded.start();
+//! if let Some(live) = run.body_mut(ball) {
+//!     live.position.0.x += 2.0;
+//! }
+//! assert_ne!(run, loaded.start());
+//! run.reset(&loaded);
+//! assert_eq!(run, loaded.start());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod authored;
+mod live;
+mod units;
+
+pub use authored::{
+    Action, AuthoredState, Body, Field, Input, Invalid, LoadError, ObjectId, SaveError, Shape,
+};
+pub use glam::{Quat, Vec3};
+pub use live::{LiveBody, LiveState};
+pub use units::{BodyMetres, BodyToWorld, Kilograms, Metres, WorldMetres, WorldMetresPerSecond};
 
 /// The engine's version, as set in the workspace manifest.
 #[must_use]
