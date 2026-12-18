@@ -139,7 +139,7 @@ dev's ruling of 2026-12-16, issue #227). A plan has no rows.
                 even one answered with no tool call, so it ends the quiet; the end of a background task, --wait's
                 own among them, leaves none (tools/hook.py, issue #115)
     land first  --pending holds each worktree's change of an issue's to what its push needs: it holds the commit
-                origin's `main` is at, asked of origin; verify passed on its tree and its review stamp stands,
+                origin's `main` is at, asked of origin; focused checks passed on it and its review stamp stands,
                 each read by the worktree's own tools; its issue is ready work, `engine` or not; its newest build
                 report leaves nothing open and names every changed path; and one a period built changes no gate
                 file that period was not given (BUILT keeps them across periods). --land commits those paths alone and
@@ -1467,10 +1467,12 @@ def in_tree(folder: Path, *args: str, timeout: float = 600) -> subprocess.Comple
         return subprocess.CompletedProcess(list(args), 1, "", f"{type(error).__name__}: {error}")
 
 
-# Run in a worktree on that worktree's own tools/verify.py: the tree verify last passed there, and the tree now.
+# Run in a worktree on that worktree's own tools/verify.py: the checked tree and the tree now.
 VERIFIED = (
-    "import sys; sys.path.insert(0, 'tools'); import verify; held = verify.recorded(); "
-    "print(held[0] if held else '-'); print(verify.working_tree())"
+    "import sys; sys.path.insert(0, 'tools'); import verify; tree = verify.working_tree(); "
+    # Worktrees opened before focused checks have only the full record.
+    "held = verify.review_trees() if hasattr(verify, 'review_trees') else (verify.recorded() or ())[:1]; "
+    "print(tree if tree in held else '-'); print(tree)"
 )
 
 
@@ -1562,10 +1564,10 @@ def judged(entry: dict, head: str, means: Means) -> dict | None:
         if base.returncode != 0:
             return f"where it left {MAIN} is not known here"
         if git("merge-base", "--is-ancestor", head, "HEAD").returncode != 0:
-            return "it does not hold origin's `main`: main is merged in, then verify and the review run again"
+            return "it does not hold origin's `main`: main is merged in, then focused checks and the review run again"
         trees = in_tree(folder, sys.executable, "-c", VERIFIED).stdout.split()
         if len(trees) != 2 or trees[0] != trees[1]:
-            return "verify has not passed on this tree"
+            return "run python tools/verify.py --focused on this tree"
         if in_tree(folder, sys.executable, "tools/review.py", "--status").returncode != 0:
             return "the review stamp does not stand for this tree: `python tools/review.py --status` there says why"
         held, said, _ = asked_about(number, means.asked)
@@ -1836,7 +1838,7 @@ command to run and what to look for, then read the body back and see your box th
 too. The build report names the box as moved to #{CHECKS}. If #{CHECKS} is not open, such a box is a point for the dev.
 {builder}- A command that runs long, as `verify` and the review do, may be moved to the background: wait for it to end.
 - Otherwise, once step 8 is done, return: the build report's link, the branch and its worktree, each path to \
-commit, whether `python tools/verify.py` passes, and whether the review stamp stands. Every path to commit is named \
+commit, whether `python tools/verify.py --focused` passes, and whether the review stamp stands. Each path is named \
 in the build report: a change is landed only when it is."""
 
 

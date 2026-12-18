@@ -14,5 +14,5 @@ do steps 1 to 8 by it. Step 9 is the main agent's, so commit and push nothing.
 You have no question dialog. Unless your prompt says otherwise, return each question for Tyler to the main agent
 in the shape the skill gives, then stop: it asks him unchanged and sends his answer back to you.
 
-After step 8, return the build report's link, the worktree and branch, each path to commit, whether `verify`
+After step 8, return the build report's link, the worktree and branch, each path to commit, whether `verify --focused`
 passes and whether the review stamp stands. End with each fault you met in the run.

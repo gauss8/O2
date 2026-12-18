@@ -8,8 +8,8 @@ Usage, from the repo root:
     python tools/check --list           print every rule id, what enforces it, and the rule
 
 The first form never touches the network, so verify never does. A check that has to ask origin or GitHub is
-marked `at_push` and runs under --push alone, and so is the one that reads the review stamp, which no tree
-has when verify runs. Each reads, and changes nothing.
+marked `at_push` and runs under --push alone, and so is the one that reads the review stamp, which is issued
+after focused checks. Each reads, and changes nothing.
 
 A hit prints as `path:line  message`, grouped under its rule id, followed by `rule:` and the sentence that
 states the rule, which the check itself carries. Fix the code, or, if the code is right, fix the check and

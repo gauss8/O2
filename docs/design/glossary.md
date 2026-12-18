@@ -124,6 +124,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **the floor** — `verify` and the git hooks: the gates every CLI meets, whatever hooks of its own it has.
 - **Rust-owned** — said of a path that the Rust steps of `verify` depend on: a `.rs` file, a cargo or lint file, or
   a harness file that holds the steps' commands. A change with none of them skips those steps.
+- **focused checks** — `python tools/verify.py --focused` checks pins, Python lint and harness rules before review.
 - **recorded tree** — the tree `verify` last passed in this worktree, as its record names it. A later run measures
   from it, and a Rust step is skipped when no Rust-owned path differs from it.
 - **pre-push** — the git hook that runs before a push. It refuses a dirty tree, then runs the checks kept
@@ -199,7 +200,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **target folder** — the `target/` that cargo builds one checkout or worktree into. Each worktree has its own.
 - **compiler cache** — sccache, which the root `.cargo/config.toml` sets to wrap every rustc call (`rustc-wrapper`).
   It keeps compiled output in one local cache that every checkout on the machine shares.
-- **landing gate** — the review a change gets once `verify` has passed and before Tyler is asked for the
+- **landing gate** — the review a change gets once focused checks pass and before Tyler is asked for the
   commit.
 - **review** — every reading of one change, with the findings and what became of each.
 - **reviewer** — a worker that reads a change and reports findings.

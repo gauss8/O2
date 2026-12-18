@@ -189,6 +189,37 @@ class Scratch(unittest.TestCase):
 class Skips(Scratch):
     """verify's run on a scratch repository: which steps run, by name, and what it printed."""
 
+    def test_focused_pass_admits_review_but_push_still_runs_every_step(self) -> None:
+        self.put({"crates/a/src/lib.rs": "// changed\n"})
+        code, ran, said = self.verify(verify.FOCUSED)
+        self.assertEqual((code, ran), (0, ["pins", "tools", "harness"]), said)
+        self.assertIn("focused checks passed", self.console)
+        tree = verify.working_tree()
+        self.assertIn(tree, verify.review_trees())
+        self.assertIsNone(verify.recorded())
+        self.assertIsNone(verify.passed_output(tree))
+        self.assertIn("Deferred to pre-push", verify.passed_output(tree, verify.FOCUS_OUTPUT))
+        self.commit("the change")
+        with mock.patch.dict(os.environ, {gatelog.SOURCE: "pre-push"}):
+            with mock.patch.object(verify, "_commands", side_effect=lambda name, *_: int(name == verify.TOOLTEST)):
+                self.assertEqual(self.verify(verify.AGAIN)[0], 1)
+                self.assertIsNone(verify.recorded())
+            code, ran, said = self.verify(verify.AGAIN)
+        self.assertEqual((code, ran), (0, EVERY), said)
+        self.assertEqual(verify.recorded()[:2], (tree, self.git("rev-parse", "HEAD").strip()))
+
+    def test_focused_failure_or_edit_cannot_admit_a_new_tree_or_replace_a_full_pass(self) -> None:
+        self.assertEqual(self.verify()[0], 0)
+        full = verify.recorded()
+        self.put({"tools/sample.py": "A = 2\n"})
+        self.assertEqual(self.verify(verify.FOCUSED)[0], 0)
+        self.put({"tools/sample.py": "A = 3\n"})
+        with mock.patch.object(verify, "_commands", side_effect=self.steps(1)):
+            self.assertEqual(self.verify(verify.FOCUSED)[0], 1)
+        self.assertNotIn(verify.working_tree(), verify.review_trees())
+        self.assertIn("python tools/verify.py --focused", self.console)
+        self.assertEqual(verify.recorded(), full)
+
     def test_a_change_with_no_rust_owned_path_runs_no_rust_step(self) -> None:
         self.put({"tools/sample.py": "A = 2\n", "docs/a.md": "# A\n"})
         code, ran, said = self.verify()
@@ -431,7 +462,12 @@ class Evidence(Scratch):
         code, said = self.give("- `tools/sample.py`: sets A to 2\n\ndocs/a.md: says what A is\n")
         self.assertEqual(code, 1, said)
         self.assertIn("verify: has not passed on this tree", said)
-        self.assertIn("next: python tools/verify.py, then", said)
+        self.assertIn("next: python tools/verify.py --focused, then", said)
+        self.assertEqual(self.verify(verify.FOCUSED)[0], 0)
+        code, said = self.show()
+        self.assertEqual(code, 0, said)
+        self.assertIn("Full verification pending at pre-push", said)
+        self.assertNotIn("verify: passed", said)
         self.verify()
         code, said = self.show()
         self.assertEqual(code, 0, said)

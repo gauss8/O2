@@ -76,4 +76,4 @@ The report gives what was written and what could not be placed, a line an `AGENT
 that is written on Tyler's word alone. A file to move or delete is the lead's.
 
 Before the run, stage the build with `git add -A`. Done when `git status` then shows nothing unstaged
-outside `docs/`, and `python tools/verify.py` passes.
+outside `docs/`, and `python tools/verify.py --focused` passes.
