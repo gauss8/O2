@@ -1,12 +1,14 @@
-//! The O2 editor spike: a native Vulkan viewport beside a React and TypeScript inspector, in Tauri.
+//! The O2 editor: a native Vulkan viewport in a workspace of React and TypeScript panels, in Tauri.
 //!
 //! Tauri (Tao and Wry) owns the top-level window and the webview, and React the layout. A render thread
-//! owns the viewport's child window, its Vulkan objects, the scene and the viewport's input; the inspector
-//! reaches the scene only through Tauri commands that send it messages. With `--standalone` the same
-//! viewport runs in a top-level window on the main thread, with no Tauri, for comparison. Design:
-//! `docs/design/editor.md`.
+//! owns the viewport's child window, its Vulkan objects, the scene and the viewport's input. The panels
+//! reach the scene only through Tauri commands that send it messages; a command answers only whether it
+//! refused its arguments or could not reach the render thread, and what the scene holds comes back only in
+//! the events the render thread emits. With `--standalone` the same viewport runs in a top-level window on
+//! the main thread, with no Tauri, for comparison. Design: `docs/design/editor.md`.
 
 mod gpu;
+mod input;
 mod scene;
 mod stats;
 mod viewport;
@@ -16,15 +18,17 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
-use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use winit::raw_window_handle::Win32WindowHandle;
 
 use crate::gpu::{Options, PresentMode};
-use crate::scene::{Extent, PixelRect, Square, World};
-use crate::viewport::{Host, Message};
+use crate::scene::{Edit, EditNumber, Extent, Field, ObjectId, Outline, PixelRect, SelectionStep};
+use crate::viewport::{Host, Message, NoPanels, Panels, Undelivered};
 
 const USAGE: &str =
     "usage: o2-editor [--standalone] [--size WxH] [--present fifo|mailbox|immediate] [--validate]";
+/// The label `tauri.conf.json` gives the main window, and its webview.
+const MAIN: &str = "main";
 /// The standalone window's size where `--size` is not given, in physical pixels.
 const STANDALONE_SIZE: Extent = Extent {
     width: 1280,
@@ -99,13 +103,15 @@ fn main() -> ExitCode {
         }
     };
     match args.standalone {
-        Some(size) => match viewport::run(Host::Standalone { size }, args.options) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                stats::complain(format_args!("viewport: {error}"));
-                ExitCode::FAILURE
+        Some(size) => {
+            match viewport::run(Host::Standalone { size }, args.options, Box::new(NoPanels)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    stats::complain(format_args!("viewport: {error}"));
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         None => editor(args.options),
     }
 }
@@ -121,17 +127,46 @@ impl Inbox {
     }
 }
 
-/// Replaces the authored square: centre `x`, `y` and side `size` in world units, `hue` in degrees.
+/// Selects object `id`, or nothing for `null`.
 #[tauri::command]
-fn set_object(inbox: State<'_, Inbox>, x: f32, y: f32, size: f32, hue: f32) -> Result<(), String> {
-    let square = Square::new(World { x, y }, size, hue).ok_or("the size must be at least 0.01")?;
-    inbox.send(Message::SetSquare(square))
+fn select(inbox: State<'_, Inbox>, id: Option<ObjectId>) -> Result<(), String> {
+    inbox.send(Message::Select(id))
 }
 
-/// Turns the scripted motion on or off.
+/// Moves the selection one object along scene order: `step` is -1 for the previous, +1 for the next.
 #[tauri::command]
-fn set_animate(inbox: State<'_, Inbox>, animate: bool) -> Result<(), String> {
-    inbox.send(Message::SetAnimate(animate))
+fn move_selection(inbox: State<'_, Inbox>, step: i32) -> Result<(), String> {
+    let step = SelectionStep::from_offset(step).ok_or("the step must be -1 or 1")?;
+    inbox.send(Message::MoveSelection(step))
+}
+
+/// Sets one authored field of object `id`: its centre's `x` or `y`, its `width` or `height` in world units,
+/// or its `hue` in degrees. `number` is the edit's number, which the outline carries once the edit is
+/// applied. An unknown field is refused as Tauri reads the arguments.
+#[tauri::command]
+fn set_field(
+    inbox: State<'_, Inbox>,
+    id: ObjectId,
+    field: Field,
+    value: f32,
+    number: EditNumber,
+) -> Result<(), String> {
+    let edit = Edit::new(field, value).map_err(|error| error.to_string())?;
+    inbox.send(Message::Edit(id, edit, number))
+}
+
+/// Asks the render thread for the scene's outline and whether the viewport has the keyboard, which come back
+/// as a `scene` event and a `viewport-focus` event.
+#[tauri::command]
+fn request_scene(inbox: State<'_, Inbox>) -> Result<(), String> {
+    inbox.send(Message::RequestScene)
+}
+
+/// Turns the scripted motion on where it is off and off where it is on; the scene's outline, with its new
+/// state, comes back as a `scene` event.
+#[tauri::command]
+fn toggle_animate(inbox: State<'_, Inbox>) -> Result<(), String> {
+    inbox.send(Message::ToggleAnimate)
 }
 
 /// Places the viewport over this rectangle of the main window's client area, in physical pixels.
@@ -151,6 +186,51 @@ fn set_viewport_rect(
     }))
 }
 
+/// The editor's panels, reached through Tauri from the render thread: each notice is emitted from the app to
+/// every listener of its name, and the main webview is asked to take the keyboard. A failed notice is
+/// returned, for the viewport to send again; a failed hand-over is reported on stderr here and returned, for
+/// the viewport to take the keyboard back.
+struct TauriPanels(AppHandle);
+
+impl TauriPanels {
+    fn emit(&self, event: &str, payload: impl serde::Serialize + Clone) -> Result<(), Undelivered> {
+        self.0
+            .emit(event, payload)
+            .map_err(|error| Undelivered(format!("emitting {event}: {error}")))
+    }
+}
+
+impl Panels for TauriPanels {
+    fn scene(&mut self, outline: &Outline) -> Result<(), Undelivered> {
+        self.emit("scene", outline)
+    }
+
+    fn viewport_focus(&mut self, has_keyboard: bool) -> Result<(), Undelivered> {
+        self.emit("viewport-focus", has_keyboard)
+    }
+
+    fn takes_keyboard(&self) -> bool {
+        true
+    }
+
+    fn take_keyboard(&mut self) -> bool {
+        let Some(window) = self.0.get_webview_window(MAIN) else {
+            stats::complain(format_args!(
+                "handing the panels the keyboard: no main window"
+            ));
+            return false;
+        };
+        let webview: &tauri::Webview = window.as_ref();
+        match webview.set_focus() {
+            Ok(()) => true,
+            Err(error) => {
+                stats::complain(format_args!("handing the panels the keyboard: {error}"));
+                false
+            }
+        }
+    }
+}
+
 /// Runs the viewport for the editor, then ends the app with its outcome. The child window is dropped
 /// before `exit` is asked for, while the main thread still pumps the messages its destruction sends.
 fn render_thread(
@@ -159,7 +239,8 @@ fn render_thread(
     options: Options,
     app: &AppHandle,
 ) {
-    let code = match viewport::run(Host::Editor { parent, inbox }, options) {
+    let panels = Box::new(TauriPanels(app.clone()));
+    let code = match viewport::run(Host::Editor { parent, inbox }, options, panels) {
         Ok(()) => 0,
         Err(error) => {
             stats::complain(format_args!("viewport: {error}"));
@@ -185,13 +266,16 @@ fn editor(options: Options) -> ExitCode {
     let (started, start) = mpsc::channel::<JoinHandle<()>>();
     let built = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            set_object,
-            set_animate,
-            set_viewport_rect
+            select,
+            move_selection,
+            set_field,
+            toggle_animate,
+            set_viewport_rect,
+            request_scene
         ])
         .setup(move |app| {
             let window = app
-                .get_webview_window("main")
+                .get_webview_window(MAIN)
                 .ok_or("tauri.conf.json makes no window labelled main")?;
             let parent = win32::handle_of(&window)?;
             let (inbox, messages) = mpsc::channel();

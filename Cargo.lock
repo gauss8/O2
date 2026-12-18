@@ -2151,6 +2151,7 @@ name = "o2-editor"
 version = "0.0.0"
 dependencies = [
  "ash",
+ "serde",
  "tauri",
  "tauri-build",
  "windows-sys 0.52.0",

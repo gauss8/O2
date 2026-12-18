@@ -7,8 +7,8 @@
 //! instance, the loader, and last the window. Where a present fence does not signal, the renderer destroys
 //! none of what that fence may guard nor anything those objects depend on, as `Drop for Renderer` says.
 //!
-//! A frame clears the image and then the square's rectangle, with no pipeline and no shader. Two frames are
-//! in flight. Design: `docs/design/editor.md`.
+//! A frame clears the image and then each rectangle the scene draws, in its order, with no pipeline and no
+//! shader. Two frames are in flight. Design: `docs/design/editor.md`.
 #![expect(
     unsafe_code,
     reason = "Vulkan through ash; each call is one unsafe block behind the Renderer's safe API"
@@ -114,6 +114,15 @@ pub(crate) struct Frame<'a> {
     pub(crate) scene: &'a Scene,
     /// The clock the frame's CPU time is read from.
     pub(crate) clock: &'a Clock,
+}
+
+/// What `Renderer::draw` did with a frame.
+pub(crate) struct Drew {
+    /// What was measured since the last sample.
+    pub(crate) sample: Sample,
+    /// Whether the present was accepted: `false` where it was rejected as out of date, so the frame was
+    /// never shown.
+    pub(crate) shown: bool,
 }
 
 /// Why the renderer failed.
@@ -816,6 +825,15 @@ impl Renderer {
         &self.base.window
     }
 
+    /// The size of the swapchain's images, in physical pixels: what the last frame was drawn at, unless the
+    /// swapchain has been made anew since.
+    pub(crate) fn extent(&self) -> Extent {
+        Extent {
+            width: self.chain.extent.width,
+            height: self.chain.extent.height,
+        }
+    }
+
     /// Notes that the window's size changed, so the next frame makes the swapchain anew.
     pub(crate) fn resize(&mut self) {
         self.stale = true;
@@ -1031,16 +1049,12 @@ impl Renderer {
     }
 
     /// Draws the frame `begin` acquired an image for, presents it, and gives what was measured since the
-    /// last sample.
+    /// last sample and whether the present was accepted.
     ///
     /// # Errors
     ///
     /// When a Vulkan call fails, other than an out-of-date swapchain, which is made anew on the next frame.
-    pub(crate) fn draw(
-        &mut self,
-        acquired: Acquired,
-        frame: &Frame<'_>,
-    ) -> Result<Sample, GpuError> {
+    pub(crate) fn draw(&mut self, acquired: Acquired, frame: &Frame<'_>) -> Result<Drew, GpuError> {
         let index = self.slot;
         let slot = self.frames.slots[index];
         let Acquired { image, start } = acquired;
@@ -1104,28 +1118,31 @@ impl Renderer {
                     | vk::Result::ERROR_SURFACE_LOST_KHR)
         );
         self.frames.slots[index].present_pending = self.gpu.present_fences && queued;
-        match presented {
-            Ok(suboptimal) => self.stale |= suboptimal,
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.stale = true,
+        let shown = match presented {
+            Ok(suboptimal) => {
+                self.stale |= suboptimal;
+                true
+            }
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                self.stale = true;
+                false
+            }
             Err(result) => {
                 return Err(GpuError::Call {
                     call: "vkQueuePresentKHR",
                     result,
                 });
             }
-        }
+        };
         self.slot = (index + 1) % FRAMES;
-        let extent = self.chain.extent;
-        Ok(Sample {
+        let sample = Sample {
             cpu: frame.clock.now().saturating_sub(start),
             gpu: self.unread_gpu.take(),
             recreates: mem::take(&mut self.recreates),
-            extent: Extent {
-                width: extent.width,
-                height: extent.height,
-            },
+            extent: self.extent(),
             present: mode_name(self.present_mode),
-        })
+        };
+        Ok(Drew { sample, shown })
     }
 
     /// Hands `take` each GPU time not yet given in a sample, waiting for each slot's last submit to finish:
@@ -1173,7 +1190,7 @@ impl Renderer {
         }
     }
 
-    /// Records the slot's command buffer: the clear, the square, and a timestamp either side.
+    /// Records the slot's command buffer: the clear, the scene's rectangles, and a timestamp either side.
     fn record(&self, index: usize, image: usize, scene: &Scene) -> Result<(), GpuError> {
         let device = &self.gpu.device;
         let commands = self.frames.slots[index].commands;
@@ -1236,14 +1253,12 @@ impl Renderer {
             .color_attachments(&attachments);
         // SAFETY: recording; the view is the target image's, now in COLOR_ATTACHMENT_OPTIMAL.
         unsafe { device.cmd_begin_rendering(commands, &rendering) };
-        if let Some(rect) = scene.square_rect(Extent {
-            width: extent.width,
-            height: extent.height,
-        }) {
+        for drawn in scene.drawn(self.extent()) {
+            let rect = drawn.rect();
             let clear = [vk::ClearAttachment {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 color_attachment: 0,
-                clear_value: self.clear_color(scene.square_color()),
+                clear_value: self.clear_color(drawn.color()),
             }];
             let rects = [vk::ClearRect {
                 rect: vk::Rect2D {
@@ -1259,7 +1274,8 @@ impl Renderer {
                 base_array_layer: 0,
                 layer_count: 1,
             }];
-            // SAFETY: inside rendering; `square_rect` clips the rectangle to the render area.
+            // SAFETY: inside rendering; `drawn` clips each rectangle to the render area, which is the whole
+            // image, and leaves out one with no pixels.
             unsafe { device.cmd_clear_attachments(commands, &clear, &rects) };
         }
         // SAFETY: rendering began above.

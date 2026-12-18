@@ -281,13 +281,17 @@ The solver's own words arrive with its design and are added then.
 - **scene** — one of the eight fixed set-ups the goal is judged on, in `docs/design/physics-goal.md`. A
   benchmark scene is one timed against a frame-time budget.
 - **terrain** — the ground of the world: a volume that players dig through and break.
-- **editor** — the spike of #170, `crates/editor`: one Tauri window with an inspector beside a viewport, and its
-  standalone mode, which runs the viewport with no Tauri. See `docs/design/editor.md`.
-- **viewport** — the native Vulkan window, a child of the editor's window, placed over the inspector's empty element,
-  that draws the square.
-- **inspector** — the React and TypeScript panel beside the viewport, which shows and edits the square's fields.
-- **render thread** — the thread that owns the viewport's window, its Vulkan objects, the square's state and the
-  viewport's input.
+- **editor** — `crates/editor`, the workspace of #207 on the spike of #170: one Tauri window with a toolbar, an outliner
+  and an inspector beside a viewport, and its standalone mode, which runs the viewport with no Tauri. See
+  `docs/design/editor.md`.
+- **viewport** — the native Vulkan window, a child of the editor's window, placed over the workspace's empty element
+  between the outliner and the inspector, that draws the sample scene.
+- **outliner** — the React panel at the left of the editor, a listbox of the scene's objects, whose click or arrow keys
+  select one.
+- **inspector** — the React and TypeScript panel at the right of the editor, which shows and edits the selected object's
+  fields.
+- **render thread** — the thread that owns the viewport's window, its Vulkan objects, the scene and its selection, and
+  the viewport's input.
 - **authored state** — what the editor edits and a file holds: the scene's objects, each with its id and body, and its
   script of inputs. The live state is made from it. It holds no run settings yet. `AuthoredState` in the engine crate.
   See `docs/design/editor.md`, section 5.

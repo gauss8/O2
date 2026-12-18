@@ -1,4 +1,4 @@
-//! Frame statistics, the clock they are measured by, and the spike's console output.
+//! Frame statistics, the clock they are measured by, and the editor's console output.
 //!
 //! Three kinds of sample: the interval between the starts of two drawn frames, the CPU work of a drawn frame
 //! from acquire to present returning, and the GPU time between the two timestamps of a frame two frames back,
@@ -28,7 +28,7 @@ const STALL_FLOOR: Duration = Duration::from_millis(4);
 /// Writes one line to stdout.
 #[expect(
     clippy::print_stdout,
-    reason = "the spike reports its measurements on the console, through this one function"
+    reason = "the editor reports its measurements on the console, through this one function"
 )]
 pub(crate) fn say(line: fmt::Arguments<'_>) {
     println!("{line}");
@@ -37,7 +37,7 @@ pub(crate) fn say(line: fmt::Arguments<'_>) {
 /// Writes one line to stderr.
 #[expect(
     clippy::print_stderr,
-    reason = "the spike reports its failures on the console, through this one function"
+    reason = "the editor reports its failures on the console, through this one function"
 )]
 pub(crate) fn complain(line: fmt::Arguments<'_>) {
     eprintln!("{line}");

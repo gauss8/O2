@@ -1,29 +1,56 @@
 # The editor
 
 How the editor is, and what is ruled, planned or not yet checked about it. Each section says which of four
-kinds it holds: **Built** (how the spike is), **Ruled** (Tyler's, with the date), **Not checked** (built and never
+kinds it holds: **Built** (how the editor is), **Ruled** (Tyler's, with the date), **Not checked** (built and never
 run on the target card) or **Proposed** (the lead's proposals; nothing decided). The reasons for each ruling are in
 `docs/decisions/`.
 
 ## 1. What it is (Built)
 
-`crates/editor`, package `o2-editor`, a binary: the spike of #170. One Tauri window holds a React and TypeScript
-inspector beside a native Vulkan viewport. The content is one square, with an optional scripted circular motion. Rust
-owns the square's state, and the viewport is drawn by Vulkan into its own window: no frame passes through the webview.
-The square is drawn with a clear of a rectangle, not a pipeline, so no shader and no Slang build is needed; that is
-#46's. The same binary runs with `--standalone`: the same viewport code in a top-level winit window, with no Tauri,
-for the timing comparison.
+`crates/editor`, package `o2-editor`, a binary: the workspace of #207, built on the spike of #170. One Tauri window
+holds a toolbar, an outliner and an inspector, all React and TypeScript, with a native Vulkan viewport between the
+outliner and the inspector. The content is a sample scene of four named objects, Floor, Crate, Plank and Ball, with at
+least one pair overlapping, and an optional scripted circular motion that moves them all together. This sample is the
+editor's own stand-in, not yet the engine's authored state of section 5: joining the two is a later editor issue's. Rust owns the scene,
+its selection and the viewport's input, and the viewport is drawn by Vulkan into its own window: no frame passes
+through the webview. The same binary runs with `--standalone`: the same viewport code in a top-level winit window, with
+no Tauri, for the timing comparison.
 
-## 2. Who owns what (Built; the spike's answer for the `gpu` crate)
+## 2. Who owns what (Built; the answer for the `gpu` crate, from #170)
 
-- Tauri (Tao) owns the top-level window and the webview.
-- React owns the layout: the inspector panel, the divider and an empty element where the viewport goes. It reports
-  that element's rectangle in physical pixels (CSS pixels times `devicePixelRatio`) on a `ResizeObserver`, a window
-  resize and a change of `devicePixelRatio`.
+- Tauri (Tao) owns the top-level window and the webview. The window opens at 1280 by 800 and has a minimum of 800 by
+  500 (logical), so every control stays reachable; the toolbar wraps rather than clipping a control.
+- React owns the layout: the toolbar, the outliner panel, the inspector panel, the two dividers, the collapsed strips
+  and an empty element where the viewport goes. Each panel starts 240 CSS px wide and is kept between 180 CSS px and 35%
+  of the window's width; the viewport keeps at least 200 CSS px where the window allows, and where it does not the
+  panels shrink first. Each divider (6 CSS px) is dragged with the pointer, and is a focusable `role="separator"` that
+  ArrowLeft and ArrowRight move by 16 CSS px. Each panel's header has a collapse button; a collapsed panel is a 28 CSS px
+  strip holding only a restore button, its divider is hidden, and restoring brings back its width. React reports the
+  viewport element's rectangle in physical pixels (CSS pixels times `devicePixelRatio`) to Rust on a resize, a
+  display-scale change and after each layout change (a divider step, a collapse, a restore).
+- The outliner (`Outliner.tsx`) is a `role="listbox"` of the objects; a click selects a row, and ArrowUp and ArrowDown
+  step the selection in scene order, each press one step.
+- The inspector (`Inspector.tsx`) shows the selected object's X, Y, Width, Height and Hue. A value that is not finite,
+  or a width or height under 0.01, is refused with its reason in red under the fields, which stays until that field is
+  accepted or edited again. The fields are disabled while nothing is selected.
+- The toolbar holds Play, Pause, Step and Reset, present and disabled, each titled "<name>: playback is not built yet",
+  and #170's Animate toggle. Disabled controls are dimmed and take no focus.
 - winit owns the viewport: a child window (`WS_CHILD`) of Tauri's window, with no caption or border, made on the
-  render thread. That thread owns the child window, every Vulkan object, the square's state and the viewport's input.
-  `SetWindowPos` places it over the React element, above the webview.
-- Commands from the inspector reach the render thread over `std::sync::mpsc`; the render thread drains them each frame.
+  render thread. `SetWindowPos` places it over the React element, above the webview.
+- The render thread owns the child window, every Vulkan object, the scene and its selection, and the viewport's input.
+  The selection is one object or none, owned by the scene on that thread; the outline the panels show is the scene's,
+  and React only mirrors it.
+- Commands from React reach the render thread as Tauri commands that queue a message for it and never wait on it:
+  `select`, `move_selection`, `set_field`, `toggle_animate`, `set_viewport_rect` and `request_scene`. The render thread
+  drains its queue each frame.
+- Events from the render thread reach React as two Tauri events: `scene` (the outline, the selection and Animate's
+  state; sent on `request_scene`, after a selection change and after an accepted edit) and `viewport-focus` (whether the
+  viewport has the keyboard; sent when it changes, and on `request_scene`). Nothing is sent per frame. Until the first
+  `scene` event arrives, the panels send `request_scene` again once a second, since a queued request reports no failure
+  to deliver its answer.
+- Permissions: `crates/editor/capabilities/default.json` grants the window `main` only `core:event:default`, which
+  Tauri 2.13 needs before the webview may listen to an event. The app's own commands need no permission while the app
+  defines no ACL manifest.
 - The renderer holds its winit window inside `Base`, the object that also owns the Vulkan loader, the instance, the
   debug messenger and the surface, so the surface and its window share one owner. On drop the renderer waits until the
   device is idle and every pending present fence has signalled, then destroys, in this order: each swapchain (its
@@ -43,13 +70,32 @@ for the timing comparison.
 - Lifetime across threads: the main window's close is held off until the render thread has dropped the child window and
   ended; the main thread joins it at exit. The main thread never waits on the render thread while the child exists,
   since making and destroying a child window sends messages the parent's thread must pump.
-- What winit does not do for a child window, and the spike does through Win32 (`crates/editor/src/win32.rs`): give it
-  the keyboard (`SetFocus`, on a click in the viewport), tell it it lost the keyboard (winit sends a child no `Focused`
-  event, so the render thread asks `GetFocus` each frame), and place it (`SetWindowPos`).
-- Input: a left click gives the viewport the keyboard; then W, A, S and D move the camera. A right button held over the
-  viewport captures the mouse: the cursor hides and raw motion pans the camera; releasing the button, Escape or the
-  viewport losing the keyboard lets it go, and the cursor comes back where the button went down. The wheel zooms about
-  the viewport's centre. The webview's keys never reach the viewport, nor its keys the webview.
+- What winit does not do for a child window, and the viewport does through Win32 (`crates/editor/src/win32.rs`): give it
+  the keyboard (`SetFocus`, on a click in the viewport or a hand-over back), tell it it lost the keyboard (winit sends a
+  child no `Focused` event, so the render thread asks `GetFocus` each frame), let go of the mouse capture, and place it
+  (`SetWindowPos`).
+- Input (`crates/editor/src/input.rs`, `viewport.rs`): a left or right click in the viewport gives it the keyboard. A left
+  click also selects the topmost object whose drawn rectangle holds the cursor's pixel, using the projection and surface
+  extent of the last frame presented, so a hit stays aligned through a resize, a divider drag and a scale change; a
+  click on empty space clears the selection only when the viewport already had the keyboard before that click, so
+  returning to the viewport never empties the inspector. A left press while the right button pans picks nothing. Then W,
+  A, S and D move the camera, and the wheel zooms about the viewport's centre. Keys typed while the webview has the
+  keyboard never reach the viewport, nor its keys the webview.
+- Keyboard focus (Built): while the viewport has the keyboard, React draws a 2 CSS px highlight frame around its element.
+  Tab, pressed while the viewport has the keyboard, gives the keyboard back to the webview (Tauri's `Webview::set_focus`);
+  that request is only queued for the main thread, so if Win32 still names the viewport 500 ms after it
+  (`HAND_OVER_GRACE`), the hand-over is taken as failed and the viewport takes the keyboard back. Losing the keyboard, by
+  any path (Tab, a click in the webview, Alt-Tab), lets every held W, A, S and D key go and ends a right-button pan, so
+  movement stops; regaining it holds nothing until a key goes down again. A key press winit synthesizes when the viewport
+  gains the keyboard, and an auto-repeat press, are ignored, so a key held in the panels neither moves the camera nor
+  hands the keyboard back when the viewport is clicked; releases count.
+- Mouse capture (Built): winit 0.30.13 takes Win32's mouse capture for a window at a button's press and lets it go when
+  the last button comes up. When the viewport gives up or loses the keyboard (except a loss first noticed at a mouse
+  press, whose capture is that press's own), or a pan ends by Escape or a failed recentre, the viewport also lets go of
+  Win32's capture, so a press over the panels reaches them even with a button still down. A right-button pan ends at the
+  button's release, and once the viewport no longer holds Win32's capture (checked each frame and at each raw mouse
+  motion), so another window taking the mouse stops the panning. The cursor hides during a pan and comes back where the
+  button went down.
 - `unsafe` (Ruled, 2026-12-16): `crates/editor` alone holds it, in `src/gpu.rs` and `src/win32.rs`, each lifting the
   crate's `unsafe_code = "deny"` with `#![expect]`, behind a safe API, with one `// SAFETY:` comment for each block.
 
@@ -78,34 +124,37 @@ Each second: `frames N in 1.00s | interval p50 a p99 b max c ms | cpu p50 .. ms 
 recreates r | viewport WxH | present <mode>`. The interval is from one frame's start to the next; cpu is from acquiring
 the image to the present call returning; gpu is the two timestamps around a frame's commands, read two frames later; a
 stall is an interval over twice the second's p50 and over 4 ms; `frames` counts drawn frames, and `recreates` counts every
-swapchain rebuild since the last line (several between two drawn frames each count), each behind a wait for the device. Only drawn frames count: with a zero-width viewport the loop wakes every 50 ms, prints no frames, and
-the next drawn frame starts no interval. At exit: `run: frames N | interval ... | cpu ... | gpu ... | stalls k |
-recreates r`, its p50 and p99 to 10 microseconds, with the last frames' GPU times read at shutdown; with `--validate`,
+swapchain rebuild since the last line (several between two drawn frames each count), each behind a wait for the device.
+Only drawn frames count: with a zero-width viewport the loop wakes every 50 ms, prints no frames, and the next drawn
+frame starts no interval. At exit: `run: frames N | interval ... | cpu ... | gpu ... | stalls k | recreates r`, its
+p50 and p99 to 10 microseconds, with the last frames' GPU times read at shutdown; with `--validate`,
 `validation errors: N`. Failures go to stderr.
 
-The repeatable check, a step each, and what to look for:
+The repeatable check (Built, #207; running it is the dev's, in person, tracked in issue #228). Each step, and what to
+look for:
 
-1. **Divider.** Drag the divider across the window and back. The viewport's edge follows the divider with no strip of
-   webview showing and no overlap of the panel; the square stays centred and the same size in pixels; `viewport WxH`
-   follows; `recreates` rises, and `stalls` and the interval's max show what each resize's wait for the device costs.
-   Shrinking the window never hides the divider: the panel takes at most its share of the width.
-2. **Display scale.** Move the window to a monitor of another scale, or change the scale in Windows' settings. The
-   viewport still covers exactly its element; `viewport WxH` changes to the new size in physical pixels; the zoom is in
-   physical pixels, so the square keeps its size in physical pixels and looks smaller at a higher scale.
-3. **Mouse capture.** Hold the right button over the viewport: the cursor hides and the square follows the mouse (the
-   view moves the other way). Release it: the cursor comes back where the button went down. A right click also gives
-   the viewport the keyboard, so Escape releases a capture, and so does a click in the webview or Alt-Tab.
-4. **Keyboard.** Left-click the viewport, then hold W, A, S or D: W moves the view up, so the square moves down, and so
-   on. Clicking an inspector field stops the motion at once, since held keys are cleared when the viewport loses the
-   keyboard.
-5. **Typing.** Click a field and type "wasd" with the mouse over the viewport. The letters appear in the field, nothing
-   is sent (it is not a number), and the camera does not move. A value the square refuses, such as a size of 0, shows
-   its reason in red under the fields; that red line stays until that field is accepted or edited again, and later
-   edits of other fields still apply.
+1. **Resize.** Resize the window, larger and down to its minimum: the viewport follows its element with no strip of
+   webview and no overlap; every control stays reachable; the toolbar wraps.
+2. **Dividers.** Drag each divider across and back, and move each with the keyboard (focus it, ArrowLeft and
+   ArrowRight): the viewport's edges follow; `viewport WxH` follows.
+3. **Collapse.** Collapse each panel and restore it: the panel becomes a strip with a restore button, the viewport grows
+   to fill the space, and restoring brings back its width.
+4. **Display scale.** Move the window to a monitor of another scale, or change the scale in Windows' settings. The
+   viewport still covers exactly its element and `viewport WxH` changes to the new physical size.
+5. **Selection.** After each of steps 1 to 4, click each object in the viewport, an overlap included: the object under
+   the cursor is selected (the topmost where they overlap), the outliner and inspector show it, and a click on empty
+   space clears the selection when the viewport already had the keyboard before that click.
+6. **Focus and typing.** Click an inspector field and type "wasd" with the mouse over the viewport: the letters go into
+   the field and the camera stays still. Click the viewport and hold W, A, S or D: the view pans, and the highlight frame
+   shows. Press Tab: the keyboard returns to the panels, the frame goes, and movement stops. Hold the right button to
+   pan, then press Tab, click a field or Alt-Tab: the cursor reappears where the button went down and panning stops; with
+   the right button still held after Tab, a left click on an inspector field reaches the field.
+7. **Disabled controls.** Play, Pause, Step and Reset are dimmed, show their title on hover, and Tab skips them; the
+   inspector's fields are disabled with nothing selected.
 
 The timings: run the editor, note `viewport WxH`, then run the standalone window at that size, both with the same
 `--present`, and compare their interval, cpu and gpu lines. In the editor, watch `stalls`, `recreates` and the max
-while typing in a field, toggling Animate and dragging the divider. Under `--present immediate` the scripted motion
+while typing in a field, toggling Animate and dragging a divider. Under `--present immediate` the scripted motion
 advances one step a frame, 240 frames a turn, so it may look like a blur; under `fifo` it turns once every 240
 refreshes.
 
@@ -113,7 +162,8 @@ refreshes.
 
 Tyler's in-person results go here: the repeatable check's outcome for each step, and the timings on the target card
 (AMD Radeon RX 9070 XT), editor against standalone, at the same viewport size, with stalls during panel updates. None
-are recorded yet: the spike was built and passed `verify`, and no agent opened a window.
+are recorded yet: the workspace (#207) was built and passed `verify`, and no agent opened a window. The screenshot the
+issue asks for, and every in-person check, are the dev's, listed in issue #228.
 
 ## 5. Tower Fall: the editor and a headless runner (Built in part; the rest Proposed)
 
@@ -160,8 +210,9 @@ reproduce the same experiment.
 - What crosses into React: the authored fields of what is selected (for Tower Fall, the ball's fields and each brick's
   fields), the play state and step number, and a few summary numbers per second. Never a frame, never the live state of
   every body. At the scale of `physics-goal.md` a reservoir is edited as its authored fields (its bounds, fill level and
-  material), never as its particles, so editing it costs the same whatever its count. The spike already holds to this:
-  what crosses is the square's five fields and the viewport's rectangle.
+  material), never as its particles, so editing it costs the same whatever its count. The workspace already holds to
+  this: what crosses is the selected object's five fields, the outline of names, the selection and Animate's state, and
+  the viewport's rectangle.
 
 ## 6. The build order (Proposed)
 
@@ -173,7 +224,7 @@ reproduce the same experiment.
 - What waits on #1: the live state's layout (what a body, a particle or a grain is), the contacts, and the stepping
   itself.
 - What the spike means for #46 (the GPU floor), to be weighed when #46 is designed: the renderer owns the window it
-  draws to; one thread owns the window, the device and the square's state; a resize recreates the swapchain behind a
+  draws to; one thread owns the window, the device and the scene's state; a resize recreates the swapchain behind a
   wait for the device, a stall the timings will show; and whether the card offers `VK_EXT_swapchain_maintenance1`
   decides how a retired swapchain is freed (the run prints which).
 - Proposed order: after #46, a scene-and-runner issue (the rest of the authored state, the four controls, the headless runner) before
@@ -181,8 +232,11 @@ reproduce the same experiment.
 
 ## 7. What `verify` sees (Built)
 
-`verify` builds the crate without the UI (no `custom-protocol` feature) and runs its CPU tests: the square's geometry
-and clipping, the statistics, the argument parsing. No test opens a window, and no verify step builds the UI.
+`verify` builds the crate without the UI (no `custom-protocol` feature) and runs its CPU tests: the scene's sample
+objects, the selection and the pick for several extents, the edits by object and field, the viewport's input rules
+(the keyboard flag, the held keys, the right-button capture, the Tab hand-over and its grace, the focus poll), the
+statistics and the argument parsing. No test opens a window, and no verify step builds the UI. The Win32 paths are not
+reachable by a test.
 
 ## 8. Rulings in force (Ruled)
 
