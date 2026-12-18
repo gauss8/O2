@@ -1,5 +1,5 @@
-"""The tests of tools/dispatch.py's held runs, the Codex worker's profile, agy's saved conversation, and the usage
-report for one issue (`--issue NN`), read from logs written by hand.
+"""The tests of tools/dispatch.py's held runs, the line that tells a worker its limit, the Codex worker's profile,
+agy's saved conversation, and the usage report for one issue (`--issue NN`), read from logs written by hand.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -63,9 +63,9 @@ class Held(unittest.TestCase):
     def logged(self) -> list[dict]:
         return dispatch.entries()
 
-    def run_one(self, vendor: str, held: bool) -> dispatch.Run:
+    def run_one(self, vendor: str, held: bool, **more: object) -> dispatch.Run:
         name = next(iter(dispatch.models()[vendor]))
-        return dispatch.run(vendor, name, "the prompt", kind="review", tags={"review": "r1"}, held=held)
+        return dispatch.run(vendor, name, "the prompt", kind="review", tags={"review": "r1"}, held=held, **more)
 
     def test_a_held_run_reaches_the_log_only_when_released_and_its_stub_counts_at_once(self) -> None:
         done = self.run_one("chatgpt", held=True)
@@ -91,8 +91,32 @@ class Held(unittest.TestCase):
         self.run_one("chatgpt", held=False)
         held, free = self.logged()
         self.assertEqual(list(held), list(free))
-        for key in ("kind", "vendor", "model", "effort", "cli", "status", "tags", "usage", "prompt", "output", "error"):
+        for key in ("kind", "vendor", "model", "effort", "cli", "status", "tags", "usage", "told", "prompt", "output"):
             self.assertEqual(held[key], free[key], key)
+        self.assertEqual(held["error"], free["error"])
+
+    def test_the_record_keeps_what_the_worker_was_told_of_its_own_limit_beside_the_callers_prompt(self) -> None:
+        dispatch.release([self.run_one("chatgpt", held=True, timeout=123)])
+        self.run_one("gemini", held=False)
+        short, default = self.logged()
+        self.assertEqual(short["told"], dispatch.told(123))
+        self.assertIn(" 123 seconds ", short["told"])
+        self.assertIn(f" {dispatch.TIMEOUT} seconds ", default["told"])
+        self.assertEqual([short["prompt"], default["prompt"]], ["the prompt", "the prompt"])
+        # The stub keeps no more than it did: no prompt, and no line on the limit.
+        (stub,) = dispatch.records(sorted(self.logs.glob(dispatch.STUBS.format(month="*"))))
+        self.assertNotIn("told", stub)
+
+    def test_the_line_on_the_limit_fits_its_room_and_a_callers_prompt_gets_the_rest_of_the_cap(self) -> None:
+        self.assertLessEqual(len(dispatch.sent("", dispatch.TOLD_SECONDS)), dispatch.TOLD_MOST)
+        self.assertEqual(dispatch.MAX_PROMPT + dispatch.TOLD_MOST, dispatch.SENT_MOST)
+        whole = dispatch.sent("the prompt", 45)
+        self.assertEqual(whole, dispatch.told(45) + "\n\nthe prompt")
+        self.assertNotIn("\n", dispatch.told(45))
+        # What the worker was given, read back from its record; a record from before `told` was kept, its prompt.
+        record = {"told": dispatch.told(45), "prompt": "the prompt"}
+        self.assertEqual(dispatch.delivered(record), whole)
+        self.assertEqual(dispatch.delivered({"prompt": "the prompt"}), "the prompt")
 
     def test_a_record_goes_to_the_file_of_the_month_its_run_ended_in_and_a_log_that_fails_raises_nothing(self) -> None:
         done = self.run_one("chatgpt", held=True)
@@ -425,6 +449,23 @@ class Copy(unittest.TestCase):
         self.assertEqual(sorted(entry["i"] for entry in spooled), [0, 1])
         self.assertEqual({entry["dispatch_id"] for entry in spooled}, {done.dispatch_id})
 
+    def test_the_worker_is_given_its_limit_first_and_the_callers_prompt_whole_up_to_the_callers_cap(self) -> None:
+        name = next(iter(dispatch.models()["claude"]))
+        # The stand-in reads the carried file, so the prompt names it.
+        named = "Read `local/given.txt`. "
+        prompt = named + "p" * (dispatch.MAX_PROMPT - len(named))
+        done = dispatch.run("claude", name, prompt, kind="trial", timeout=77)
+        self.assertEqual(done.status, "ok", done.error)
+        self.assertEqual(json.loads(done.output)["prompt"], dispatch.sent(prompt, 77))
+        self.assertLessEqual(len(self.sent[0]), dispatch.SENT_MOST)
+        (record,) = dispatch.entries()
+        self.assertEqual((record["told"], record["prompt"]), (dispatch.told(77), prompt))
+        # One more character is the caller's prompt past its cap, and nothing is started.
+        longer = dispatch.run("claude", name, prompt + "p", kind="trial", timeout=77)
+        self.assertEqual(longer.status, "failed")
+        self.assertIn(f"the cap is {dispatch.MAX_PROMPT:,}", longer.error)
+        self.assertEqual(len(self.sent), 1)
+
     def test_a_copy_that_cannot_be_made_fails_the_run_and_a_worker_is_refused_before_one_is_tried(self) -> None:
         name = next(iter(dispatch.models()["claude"]))
         with mock.patch.object(dispatch, "clone_tree", side_effect=subprocess.CalledProcessError(128, "git")):
@@ -712,6 +753,16 @@ class IssueUsage(unittest.TestCase):
         )
         said = self.report()
         self.assertRegex(said, r"(?m)^review +bug-reviewer +gemini +claude-model +3 +1 +1  30$")
+
+    def test_a_run_again_under_another_limit_is_a_retry_of_the_same_prompt(self) -> None:
+        # The idle period's limit shrinks with its time left, so a retry there is told another number of seconds.
+        usage = {"total_tokens": 10}
+        self.write(
+            dispatch.NAME,
+            logged_run("a" * 32, 1, status="timeout", told=dispatch.told(600), usage=usage),
+            logged_run("b" * 32, 20, told=dispatch.told(240), usage=usage),
+        )
+        self.assertRegex(self.report(), r"(?m)^pull request +pr-text +claude +claude-model +2 +1 +1  ")
 
     def test_a_trial_across_the_whole_window_and_an_attempt_the_log_lacks_leave_it_partial(self) -> None:
         self.write(
