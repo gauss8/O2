@@ -48,7 +48,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
   idleq.py                 # the idle queue, read-only workers on a batch; the idle period, landings and builds
   notify.py                # a Windows pop-up for Tyler: built, landed, failed or question
-  look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows, a word's passages or the ranked passages of a few words (`cite`); only reads
+  look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows, a word's passages, the ranked passages of a few words (`cite`), or a pinned crate's source (`crate`); only reads
   names.py                 # where a Python or Rust name is defined and what may call it; writes the names folder
   readtrial.py             # the read trial: what each CLI's worker can read; model runs, on Tyler's word
   tests/                   # the tools' own tests, on the standard library's unittest; verify runs them
@@ -104,7 +104,7 @@ What a tool does, in its module docstring, its manual:
 - `tools/doctor.py` — what it looks at before work starts, and what its lines mean.
 - `tools/issue.py` — filing an issue from a draft, and the open and ready views.
   `.github/ISSUE_TEMPLATE/to-do.md` owns an issue's slots.
-- `tools/look.py`, `tools/names.py` — a worker's lookup, its `cite` verb and the passages index that `cite` reads, the name lookup and the names folder.
+- `tools/look.py`, `tools/names.py` — a worker's lookup, its `cite` verb and the passages index that `cite` reads, its `crate` verb that reads the source of a crate `Cargo.lock` pins, the name lookup and the names folder.
 - `tools/readtrial.py` — the read trial: its tasks, its rows and when a row is as expected.
 - `tools/council.py` — the council's steps. `tools/notify.py` — the pop-ups for Tyler.
 

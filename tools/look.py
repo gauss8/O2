@@ -1,6 +1,7 @@
 """look: a worker's lookup. It lists the repository's files, finds the lines that hold a word, finds where a
-Python name is defined and what may call it, prints what the harness's owners say about a word, or cites the
-passages of the owners and the docs that best fit a few words, and only reads.
+Python name is defined and what may call it, prints what the harness's owners say about a word, cites the
+passages of the owners and the docs that best fit a few words, or reads the source of a crate that Cargo.lock
+pins, and only reads.
 
 Usage, from the repo root:
     python tools/look.py list [FOLDER]         every file under FOLDER, or every file of the repository
@@ -12,6 +13,14 @@ Usage, from the repo root:
     python tools/look.py cite WORD [WORD ...]  the passages of the owners and of the docs that hold the WORDs,
                                                one to CITE_WORDS of them, the best first, each as `path:line:`,
                                                its kind and its heading, then its lines; at most CITE_LINES lines
+    python tools/look.py crate NAME list [FOLDER]
+                                               every file of the crate NAME as Cargo.lock pins it, or those
+                                               under FOLDER, each as a path from the crate's root
+    python tools/look.py crate NAME find WORD [FOLDER]
+                                               each line of that crate's source that holds WORD, as
+                                               `path:line: text`
+    python tools/look.py crate NAME read FILE [LINE]
+                                               FILE's lines from LINE, or from its first, each as `line: text`
 
 For a worker whose CLI has no tool of its own that lists a folder or searches. Antigravity's worker is the
 one today: in a headless run its CLI refuses every shell command that asks, and tools/dispatch.py allows it
@@ -104,6 +113,31 @@ with no SQLite, or a SQLite with no full-text search (FTS5), scans the same pass
 where its letters are, the order is by how many of the WORDs a passage holds, then how often, then path and line,
 and the last line says so.
 
+`crate` reads the source of a crate that Cargo.lock pins, where cargo unpacked it, which is outside the
+repository (#238): not every worker's own reads reach there, and one whose reads do has nothing to list or search
+it with. NAME is a package's `name` in the Cargo.lock at the repository root, `-` and `_` taken as the same,
+since Rust writes `tracy_client` for `tracy-client`. Where the lock pins a name more than once, `NAME:VERSION`
+names one, with the version's build part, a `+` and what follows it, left off or not. The package must be pinned
+from a registry: one with no `source` is a crate of this repository, a git source is kept elsewhere, and a name
+or a version of the lock that is not a plain word (SPELLED) names no crate, since the folder it gave could be any.
+The source is the folder `NAME-VERSION` under `registry/src` of cargo's home, which is CARGO_HOME, else `.cargo`
+in the user's home, inside the folder kept there for each registry. A folder's name does not say which registry
+the lock means, so a folder is held to the lock by the archive cargo unpacked it from: `NAME-VERSION.crate`, in
+the folder of the same name under `registry/cache`, must have the SHA-256 the lock gives as the package's
+`checksum`, and the first registry's folder, by name, whose archive has it is the one read. Cargo's guide says
+that layout may change; this is how cargo 1.100 lays it. When no folder holds the crate, cargo has not unpacked it
+on this machine; when one does and no archive has the checksum, or the crate's folder or its archive is reached
+through a link below cargo's home, it is not the pinned source for all this can show. Either way nothing is read,
+the last line says so, and the exit is 0. The archive is held to the lock; what cargo unpacked from it is taken
+as cargo left it. FOLDER and FILE are paths from the crate's root, refused when they leave it as a FOLDER of the
+repository is; a path reached
+through a link is named on the last line, never opened and never gone into, and so is a folder that could not be
+listed. `list` and `find` print as they do for the repository, their paths from the crate's root. `read` prints at
+most LIMIT lines a call and about MOST bytes, which is less than a Codex worker is shown of one command's output
+(tools/dispatch.py, CODEX_CUT), each line cut at WIDTH, and its last line says which lines those were, of how
+many, how many were cut, and the line to read on from. Each last line names the crate and its version. Nothing
+printed names cargo's home, whose path names the user.
+
 The last line is always the count: `3 paths`, `2 lines hold WORD`, or `4 passages hold WORD` and then how many
 of each kind. So a search that found nothing says `0 lines hold WORD`, or `0 passages hold WORD`, and exits 0,
 which is not a search that could not run. A file that could not be read is named on that line too, since a word
@@ -112,8 +146,9 @@ prints whole passages alone, so it stops before the one that would pass LIMIT. A
 characters. `cite` ends `3 passages hold each of WORD, WORD`, `hold one or more of WORD, WORD, and none holds
 each`, or `0 passages hold any of WORD, WORD`, and for one WORD as `about` does.
 
-Exit codes: 0 it listed, searched or looked, whatever it found; 2 usage, a FOLDER outside the repository, or a
-WORD of `cite` that holds no letter or digit.
+Exit codes: 0 it listed, searched or looked, whatever it found; 2 usage, a FOLDER outside the repository, a
+WORD of `cite` that holds no letter or digit, or for `crate` a NAME the lock does not pin once from a registry
+with a checksum, a path outside the crate, or a LINE that is no line's number.
 """
 
 from __future__ import annotations
@@ -126,10 +161,12 @@ import json
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 import textwrap
 import tokenize
+import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -151,7 +188,23 @@ SNIFF = 8192
 # The most words `cite` takes, the most lines it prints before its last, the most of one passage and of one caveat,
 # and how many of those are kept for the lines from the first that holds a word, when that one is further down.
 CITE_WORDS, CITE_LINES, PASSAGE_LINES, CAVEAT_LINES, KEPT_LINES = 8, 80, 12, 12, 4
-VERBS = {"list": (1, 2), "find": (2, 3), "name": (2, 3), "about": (2, 2), "cite": (2, 1 + CITE_WORDS)}
+VERBS = {
+    "list": (1, 2), "find": (2, 3), "name": (2, 3), "about": (2, 2), "cite": (2, 1 + CITE_WORDS), "crate": (3, 5),
+}  # fmt: skip
+# The forms of `crate`, each with the fewest and the most words that follow it.
+FORMS = {"list": (0, 1), "find": (1, 2), "read": (1, 2)}
+# The lock at the repo root, and what a package's row of it must hold to name a crate.
+LOCK, KEYS = "Cargo.lock", ("name", "version")
+# Under cargo's home: the folder that holds, for each registry, a folder of each crate cargo unpacked; and the one
+# that holds, for each registry under the same name, the archive each crate was unpacked from.
+UNPACKED, ARCHIVES = ("registry", "src"), ("registry", "cache")
+# How the lock's `source` starts for a crate that cargo unpacks there: a registry's, by either of its protocols.
+REGISTRIES = ("registry+", "sparse+")
+# A name or a version of the lock that names a folder and nothing else: no separator, and no `..`.
+SPELLED = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*")
+# About how many bytes of UTF-8 one `read` prints before its last line: under tools/dispatch.py's CODEX_CUT, so
+# that a Codex worker is shown a call's output whole. And the most digits a LINE may have.
+MOST, DIGITS = 30_000, 9
 # The owners `about` reads, in the order it prints them: each kind's name, and which of the repository's files are
 # its own. The check rules are the registry's, read by RULES.
 TOOLS, CHECKS = "tool docstrings", "check rules"
@@ -971,6 +1024,229 @@ def cut_to(lines: list[str], most: int, wanted: Callable[[str], bool]) -> list[s
     ]
 
 
+class Refused(Exception):
+    """Why `crate` reads nothing of what was asked: said on stderr, with exit 2."""
+
+
+def pinned(asked: str) -> tuple[str, str, str]:
+    """The name, the version and the checksum of the one package of the lock that `asked` names, each as the lock
+    spells it.
+
+    `asked` is a crate's name, `-` and `_` taken as the same, or `NAME:VERSION`, a version's build part after `+`
+    left off or not. Raises Refused for a lock that cannot be read, a crate it does not pin, a name it pins more than
+    once when no version tells them apart, a package cargo unpacks no registry source for, and one the lock gives
+    no checksum.
+    """
+    try:
+        with (ROOT / LOCK).open("rb") as file:
+            held = tomllib.load(file).get("package")
+    except (OSError, ValueError):
+        raise Refused(f"{LOCK} could not be read, so it pins no crate here") from None
+    rows = [row for row in held if isinstance(row, dict)] if isinstance(held, list) else []
+    # A name or a version that is not a plain word names no folder of the registry: it could name one outside it.
+    rows = [row for row in rows if all(isinstance(row.get(key), str) and SPELLED.fullmatch(row[key]) for key in KEYS)]
+    name, _, version = asked.partition(":")
+    named = [row for row in rows if row["name"].replace("_", "-") == name.replace("_", "-")]
+    if not named:
+        raise Refused(f"{LOCK} pins no crate {name}")
+    # Each version as a worker may type it: the build part holds a `+`, which no worker's rule lets through.
+    versions = ", ".join(sorted({row["version"].partition("+")[0] for row in named}))
+    if version:
+        named = [row for row in named if version in (row["version"], row["version"].partition("+")[0])]
+        if not named:
+            raise Refused(f"{LOCK} pins no {name} at {version}: it pins {versions}")
+    if len(named) > 1:
+        raise Refused(f"{LOCK} pins {name} {len(named)} times, at {versions}: name one, as {name}:VERSION")
+    name, version, source = named[0]["name"], named[0]["version"], named[0].get("source")
+    if not isinstance(source, str):
+        raise Refused(f"{name} {version} is a crate of this repository: {LOCK} names no source for it")
+    if not source.startswith(REGISTRIES):
+        raise Refused(f"{name} {version} is not pinned from a registry, so cargo unpacked no source of it there")
+    checksum = named[0].get("checksum")
+    if not isinstance(checksum, str) or not checksum:
+        raise Refused(f"{LOCK} gives no checksum for {name} {version}, so no folder of cargo's is held to it")
+    return name, version, checksum
+
+
+def checksum_of(path: Path) -> str:
+    """The SHA-256 of a file, as the lock writes a checksum: nothing for a file that could not be read."""
+    held = hashlib.sha256()
+    try:
+        with path.open("rb") as file:
+            while block := file.read(1 << 20):
+                held.update(block)
+    except OSError:
+        return ""
+    return held.hexdigest()
+
+
+def kind_of(path: Path) -> str:
+    """What is at a path of cargo's: `folder`, `file`, `none` when nothing is there to read, or `unread` when that
+    could not be told, as under a folder that may not be gone into."""
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "none"
+    except OSError:
+        return "unread"
+    return "folder" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "none"
+
+
+def unpacked(name: str, version: str, checksum: str) -> tuple[Path | None, str]:
+    """The folder cargo unpacked a pinned crate into, by where it really is; or None, and why nothing is read.
+
+    Cargo's home is CARGO_HOME, else `.cargo` in the user's home, and may itself be reached through a link, as one
+    kept on another drive is. Under it UNPACKED holds a folder for each registry, each with a folder `NAME-VERSION`
+    for each crate unpacked, and ARCHIVES a folder of the same name for each registry, with the archive
+    `NAME-VERSION.crate` each crate was unpacked from. A folder's name does not say which registry the lock means,
+    so the crate is read from the first registry's folder, by name, whose archive has the lock's checksum. Below
+    cargo's home neither that folder nor that archive is one reached through a link: a link there could pair one
+    registry's archive with another's source.
+    """
+    crate, what = f"{name}-{version}", f"{name} {version}"
+    try:
+        home = Path(os.path.realpath(os.environ.get("CARGO_HOME") or Path.home() / ".cargo"))
+        kept = sorted(each.name for each in home.joinpath(*UNPACKED).iterdir())
+    except (OSError, RuntimeError):
+        # No such folder, or no home to look in.
+        return None, f"the source of {what} is not in cargo's registry on this machine"
+    there = tied = unread = False
+    for registry in kept:
+        folder = home.joinpath(*UNPACKED, registry, crate)
+        archive = home.joinpath(*ARCHIVES, registry, f"{crate}.crate")
+        kind = kind_of(folder)
+        unread = unread or kind == "unread"
+        if kind != "folder":
+            continue
+        there = True
+        if linked(str(folder)) or linked(str(archive)):
+            tied = True
+        elif checksum_of(archive) == checksum.lower():
+            return folder, ""
+    if tied:
+        return None, f"{what} is reached through a link in cargo's registry, its folder or its archive, and is not read"
+    if there:
+        return None, f"cargo's cache holds no archive of {what} with the lock's checksum, so its source is not read"
+    if unread:
+        return None, f"a folder of cargo's registry could not be read, so the source of {what} was not found"
+    return None, f"the source of {what} is not in cargo's registry on this machine"
+
+
+def crate_files(home: Path, folder: str) -> tuple[list[str], list[str], list[str]]:
+    """Each file under `folder` of the crate unpacked at `home`, as a path from the crate's root; each path there
+    that is reached through a link, which is named, never gone into and never opened; and each folder there that
+    could not be listed. `folder` may be a file's path."""
+    start = home / folder
+    if linked(str(start)):
+        return [], [folder], []
+    kind = kind_of(start)
+    if kind != "folder":
+        # A file is its own listing, a path the crate has not holds nothing, and one that could not be told is named.
+        return ([folder] if kind == "file" else []), [], ([folder or "."] if kind == "unread" else [])
+    found: list[str] = []
+    links: list[str] = []
+    unlisted: list[str] = []
+
+    def failed(error: OSError) -> None:
+        # The folder os.walk could not list, which it would otherwise pass over in silence.
+        where = Path(error.filename or start)
+        unlisted.append(where.relative_to(home).as_posix() if where.is_relative_to(home) else where.name)
+
+    for top, folders, names in os.walk(start, onerror=failed):
+        base = Path(top).relative_to(home)
+        tied = [name for name in (*folders, *names) if linked(str(home / base / name))]
+        links += [(base / name).as_posix() for name in tied]
+        folders[:] = [name for name in folders if name not in tied]
+        found += [(base / name).as_posix() for name in names if name not in tied]
+    return sorted(found), sorted(links), sorted(unlisted)
+
+
+def crate_lines(home: Path, what: str, path: str, first: int) -> str:
+    """Print the lines of one file of a crate from line `first`, each as `number: text`, and return the last line:
+    which lines those were, and where to read on. At most LIMIT lines and about MOST bytes of UTF-8 a call."""
+    file = home / path
+    if path and linked(str(file)):
+        return f"0 lines: {path} of {what} is reached through a link, and is not opened"
+    kind = kind_of(file) if path else "folder"
+    if kind in ("folder", "none"):
+        return f"0 lines: {what} has no file {path or '.'}"
+    text = text_of(str(file)) if kind == "file" else None
+    if text is None:
+        return f"0 lines: {path} of {what} could not be read"
+    lines = text.splitlines()
+    if not lines:
+        return f"0 lines: {path} of {what} is empty, or is not text"
+    if first > len(lines):
+        return f"0 lines: {path} of {what} has {len(lines)} lines"
+    last, size, long = first - 1, 0, 0
+    for line in lines[first - 1 : first - 1 + LIMIT]:
+        shown = f"{last + 1}: {line.rstrip()[:WIDTH]}"
+        # In bytes as they are printed, which is what Codex counts. One line at the least, so that a call moves on.
+        width = len(shown.encode("utf-8", errors="replace"))
+        if last >= first and size + width > MOST:
+            break
+        print(shown)
+        last, size, long = last + 1, size + width + 1, long + (len(line.rstrip()) > WIDTH)
+    more = f"; read on from line {last + 1}" if last < len(lines) else ""
+    cut = f"; {long} of them longer than {WIDTH} characters, cut there" if long else ""
+    return f"lines {first} to {last} of {len(lines)} of {what} {path}{more}{cut}"
+
+
+def crate(argv: list[str]) -> int:
+    """`crate NAME FORM ...`: list, search or print the source of one crate the lock pins. Returns the exit code."""
+    asked, form, rest = argv[0], argv[1], argv[2:]
+    least, most = FORMS.get(form, (1, 0))
+    if not least <= len(rest) <= most:
+        print(__doc__, file=sys.stderr)
+        return 2
+    # The path: FILE for `read`, else the FOLDER when one is given, which is the last word.
+    given = rest[0] if form == "read" else rest[-1] if len(rest) == most else ""
+    path = within(given)
+    line = rest[1] if form == "read" and len(rest) == 2 else "1"
+    try:
+        if path is None:
+            raise Refused(f"{given} is not a path inside the crate")
+        # Digits few enough for Python to read as a number: it refuses a string of thousands of them.
+        if not (line.isascii() and line.isdigit() and len(line) <= DIGITS and int(line) > 0):
+            raise Refused(f"{line[:DIGITS]}{'...' if len(line) > DIGITS else ''} is not a line's number")
+        name, version, checksum = pinned(asked)
+    except Refused as why:
+        print(f"look: {why}", file=sys.stderr)
+        return 2
+    what = f"{name} {version}"
+    home, why = unpacked(name, version, checksum)
+    if home is None:
+        print(f"0 {'paths' if form == 'list' else 'lines'}: {why}")
+        return 0
+    if form == "read":
+        print(crate_lines(home, what, path, int(line)))
+        return 0
+    paths, links, unlisted = crate_files(home, path)
+    where = f" under {path}" if path else ""
+    missed = f"; not opened, being reached through a link: {', '.join(links)}" if links else ""
+    missed += f"; not listed, since the folder could not be read: {', '.join(unlisted)}" if unlisted else ""
+    if form == "list":
+        for each in paths[:LIMIT]:
+            print(each)
+        cut = f"; the first {LIMIT} are shown, so name a folder to see fewer" if len(paths) > LIMIT else ""
+        print(f"{len(paths)} paths of {what}{where}{cut}{missed}")
+        return 0
+    word = rest[0]
+    found: list[tuple[str, int, str]] = []
+    unread: list[str] = []
+    for each in paths:
+        lines = lines_with(word, str(home / each))
+        if lines is None:
+            unread.append(each)
+        found += [(each, number, text) for number, text in lines or []]
+    for each, number, text in found[:LIMIT]:
+        print(f"{each}:{number}: {text.strip()[:WIDTH]}")
+    cut = f"; the first {LIMIT} are shown, so name a folder to see fewer" if len(found) > LIMIT else ""
+    missed = (f"; not searched, since it could not be read: {', '.join(unread)}" if unread else "") + missed
+    print(f"{len(found)} lines of {what} hold {word}{where}{cut}{missed}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     least, most = VERBS.get(argv[0] if argv else "", (1, 0))
     if not least <= len(argv) <= most:
@@ -989,6 +1265,8 @@ def main(argv: list[str]) -> int:
         sys.dont_write_bytecode = True
         cite(argv[1:])
         return 0
+    if argv[0] == "crate":
+        return crate(argv[1:])
     given = argv[-1] if len(argv) == most else ""
     folder = within(given)
     if folder is None:

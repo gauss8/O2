@@ -552,6 +552,22 @@ class Report(Review):
         house = [row for row in held["reviewers"] if row["brief"] == review.HOUSE]
         self.assertEqual([(row["vendor"], row["readings"][-1]["unread"]) for row in house], [(AUTHOR, SAID_READ[0])])
 
+    def test_a_house_reviewer_is_told_its_reads_and_given_no_list(self) -> None:
+        self.change({**AFTER, **HOUSED})
+        for vendor in (*OTHERS, AUTHOR):
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        (house,) = [call for call in self.runs.calls if call["brief"] == review.HOUSE]
+        # Its CLI's line, which names the lookup's `crate` verb: how it reads the pinned source of a crate (#238).
+        self.assertIn(f"\nYour reads: {dispatch.READS[AUTHOR]}\n", house["prompt"])
+        self.assertNotIn("The file list:", house["prompt"])
+        self.assertNotIn("The names list:", house["prompt"])
+        for call in self.runs.calls:
+            if call["brief"] == review.BUG:
+                self.assertIn(f"\nYour reads: {dispatch.READS[call['vendor']]}\n", call["prompt"])
+                self.assertIn("\nThe file list: `", call["prompt"])
+
     def test_a_report_on_a_tree_that_moved_while_it_was_read_earns_no_stamp(self) -> None:
         self.change(AFTER)
         for vendor in OTHERS:

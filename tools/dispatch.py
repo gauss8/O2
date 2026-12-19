@@ -25,12 +25,13 @@ Every run of a vendor's model by a harness tool goes through `run()`, so one log
 model did. tools/council.py is its first caller.
 
 Every worker may do one set of things, whatever its CLI: read a file, list a folder, search what files hold,
-and run tools/look.py's five verbs (`list`, `find`, `name`, `about`, `cite`), which do the same for a CLI that
-has no tool of its own for one, and print what the harness's owners and the docs say about a word. Each CLI,
-unmodified and signed in with its own plan, holds that set with its own rules:
+and run tools/look.py's six verbs (`list`, `find`, `name`, `about`, `cite`, `crate`), which do the same for a
+CLI that has no tool of its own for one, print what the harness's owners and the docs say about a word, and read
+the source of a crate that Cargo.lock pins. Each CLI, unmodified and signed in with its own plan, holds that set
+with its own rules:
     claude    claude -p     the prompt on stdin. Its Read, Glob and Grep tools, and the Bash tool, are the
                             only tools it has (`--tools`); allow rules (`--allowedTools`) let through
-                            the lookup's five verbs and no other command; with `--permission-prompts
+                            the lookup's six verbs and no other command; with `--permission-prompts
                             none` a call no rule allows is refused, the worker is told not to retry, and
                             the run goes on. Claude Code runs its own short list of commands that only
                             read, inside the working folder, without a rule; no flag takes that away.
@@ -58,6 +59,20 @@ unmodified and signed in with its own plan, holds that set with its own rules:
                             a deny rule on every file write, and on Windows one allow rule, which lets
                             through the one command LOOKUP matches: the lookup of the run's copy, by its
                             whole path
+The source of a crate (#238): a worker reads it through the lookup's `crate` verb, and only of a crate that the
+copy's Cargo.lock pins from a registry, at the version it pins. tools/look.py finds it where cargo unpacked it,
+under cargo's home, which is outside the copy, and its docstring has what it reads and what it refuses. No CLI's
+own rules were widened for it: Claude has no Read rule and no folder added to its own, Codex's profile and agy's
+rules are as they were, and each rule that lets the lookup through takes the one verb more. So a read outside the
+copy that a CLI refused before, it refuses still. What each CLI's own reads reach of those sources was tried once,
+on one file of a pinned crate named by its whole path, at the medium tier and low effort (2026-12-19; Claude Code
+2.1.352, codex-cli 0.179.0, agy 1.6.1): a Claude worker's Read, Grep and Glob were each refused, as outside its
+working folder; a Codex worker printed the file with a shell command, since its profile reads every folder but
+`_unread()`'s; and an Antigravity worker's `read_file` opened it, a file under the user's home and outside its
+copy, where it has no call that lists or searches. The verb gives all three the same list, search and read:
+tried once on each CLI the same day, as a `house-reviewer` on a planted change under crates/ whose comments made
+claims about winit, on that brief's tier at each vendor's default effort, each worker ran the verb's `find` and
+`read`, none of those calls was refused, and each reported the planted false claim against winit's pinned source.
 A worker changes nothing it is not given. Each run starts in a throwaway copy of this checkout's working tree,
 as it stands when the run starts (`_copy()`), and the copy is deleted when the run ends: a write that a CLI's
 rules let through lands in the copy, and `Run.changed`, with the record's `changed`, names each file the run
@@ -75,8 +90,9 @@ A worker is signed out of gh as well: GH_CONFIG_DIR names an empty folder for it
 reaches it, so a worker that has a shell still cannot write to GitHub as the dev; nor do git's variables that
 name a repository, so its git reads the copy. `worker_env()` makes that environment. READS says what each CLI
 reads with under those flags, for a prompt to tell its worker, and tools/readtrial.py tries each line of it on
-the CLIs themselves. harness/models.toml names the models and each vendor's default effort; a caller may ask
-for another of EFFORTS. It also says which model a brief's tier means for a vendor: `tier()`.
+the CLIs themselves, but the lookup's `cite` and `crate`, for which it has no task. harness/models.toml names
+the models and each vendor's default effort; a caller may ask for another of EFFORTS. It also says which model a
+brief's tier means for a vendor: `tier()`.
 
 A reviewer's try (#102) is code a model wrote and no model run: `sandboxed()` runs it in a clone of its own under
 Codex's sandbox, which may write that clone alone, and is not logged here. Its docstring has how.
@@ -327,12 +343,13 @@ LOOK = (ROOT / "tools" / "look.py").as_posix()
 
 def lookup(look: str) -> str:
     """The one shell command a worker's rule allows, as a regular expression: the lookup at `look` with one of its
-    five verbs, each of which only reads, and arguments that are plain words: for `cite`, as many as the lookup
-    takes."""
+    six verbs, each of which only reads, and arguments that are plain words: for `cite`, as many as the lookup
+    takes, and for `crate`, the crate's name and then one of its three forms."""
     more = lookup_module.CITE_WORDS - 1
+    crate = rf"crate {PLAIN} (list( {PLAIN})?|(find|read) {PLAIN}( {PLAIN})?)"
     return (
         rf"python {re.escape(look)} "
-        rf"(list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?|about {PLAIN}|cite {PLAIN}( {PLAIN}){{0,{more}}})"
+        rf"(list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?|about {PLAIN}|cite {PLAIN}( {PLAIN}){{0,{more}}}|{crate})"
     )
 
 
@@ -353,7 +370,7 @@ WHOLE_LINE = sys.platform == "win32" and PLAIN_PATHS
 # `--dangerously-bypass-hook-trust` runs them unreviewed. What that flag reaches in a worker's run is these
 # calls and no other hook: the user's config is not loaded, and the project's stays unread.
 CODEX_HOOKS = ("SessionStart", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "SessionEnd")
-# The lookup's five verbs, as READS gives them to a worker that runs them by a rule.
+# The lookup's six verbs, as READS gives them to a worker that runs them by a rule.
 LOOK_VERBS = (
     f"`python {LOOK} list FOLDER` prints the files under a folder of this repository, `python {LOOK} find WORD "
     f"FOLDER` prints `path:line: text` for each line that holds WORD, `python {LOOK} name NAME FOLDER` prints "
@@ -363,7 +380,14 @@ LOOK_VERBS = (
     f"WORD WORD` prints the passages of those and of every Markdown file under docs/ that hold each of one to "
     f"{lookup_module.CITE_WORDS} WORDs, the best first, each with its kind, its heading and, for research, what "
     "its file says of how far it was checked. FOLDER is a path from the repository root and optional in the "
-    "first three; `about` takes WORD alone. FOLDER, WORD and NAME are letters, digits and `_ . / : -` alone."
+    "first three; `about` takes WORD alone. The source of a crate that this repository's Cargo.lock pins is "
+    "outside the repository, where cargo unpacked it; read it with the lookup's `crate`: "
+    f"`python {LOOK} crate NAME list FOLDER` prints the crate's files, `python {LOOK} crate NAME find WORD FOLDER` "
+    f"each line of them that holds WORD, and `python {LOOK} crate NAME read FILE LINE` the lines of FILE from LINE, "
+    f"each with its number, at most {lookup_module.LIMIT} a call, its last line saying where to read on. There "
+    "NAME is the crate's name, or `NAME:VERSION` where the lock pins it more than once, FOLDER and FILE are paths "
+    "from the crate's root, as `src/lib.rs`, and FOLDER and LINE are optional. FOLDER, FILE, WORD and NAME are "
+    "letters, digits and `_ . / : -` alone."
 )
 # How many bytes of one command's output a Codex worker is shown before the middle is cut: about 10,000 tokens,
 # Codex counting a token as about 4 bytes. The module's docstring has how it was measured, and on which model.
@@ -941,7 +965,8 @@ def worker_env(vendor: str, folder: Path, dispatch_id: str) -> dict[str, str]:
     a shell opened before it was installed.
 
     `folder` is the run's own, and gh's config folder for the worker is made empty inside it. The worker's hooks
-    write to this checkout's logs, and no Python it starts leaves a compiled file in its copy.
+    write to this checkout's logs, and no Python it starts leaves a compiled file in its copy. A CARGO_HOME that
+    is a relative path is given as this checkout's folder, by its whole path.
     """
     dropped = {*LEAD_SESSION, *GH_TOKENS, *git_locals()}
     env = {key: value for key, value in pins.environment().items() if key not in dropped}
@@ -951,6 +976,11 @@ def worker_env(vendor: str, folder: Path, dispatch_id: str) -> dict[str, str]:
     signed_out.mkdir(exist_ok=True)
     env |= {INSIDE: "1", "O2_AGENT": vendor, "GH_CONFIG_DIR": str(signed_out), "PYTHONDONTWRITEBYTECODE": "1"}
     env |= {gatelog.DISPATCH_ID: dispatch_id, gatelog.LOGS: str(gatelog.log_dir())}
+    # A relative CARGO_HOME is a folder of this checkout, where tools/verify.py runs cargo: the worker runs in its
+    # copy, where that path names nothing, and the lookup's `crate` would find no crate unpacked.
+    home = env.get("CARGO_HOME")
+    if home and not Path(home).is_absolute():
+        env["CARGO_HOME"] = str((ROOT / home).resolve())
     return env
 
 
@@ -984,7 +1014,7 @@ def _command(
         if PLAIN_PATHS and re.fullmatch(PLAIN, look):
             # A trailing ` *` matches the bare verb too. Claude Code holds a rule to each command of a chain, and a
             # redirect to where it may write: a write outside the working folder asks, and here nobody can answer.
-            verbs = [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name", "about", "cite")]
+            verbs = [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name", "about", "cite", "crate")]
             tools = ["--tools", "Read,Glob,Grep,Bash", "--allowedTools", *verbs, *tools[2:]]
         ask = ["-p", "--model", model, "--effort", effort, "--output-format", "json", "--no-session-persistence"]
         return [*ask, *tools, "--permission-prompts", "none"], prompt
