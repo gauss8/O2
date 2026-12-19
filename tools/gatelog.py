@@ -4,8 +4,9 @@ Usage, from the repo root:
     python tools/gatelog.py              tally: each rule's runs beside its fires, verify per step and per
                                          tool, and how many records name no tool
     python tools/gatelog.py --sessions   tally of the session log: per tool, its sessions by model, skill
-                                         loads by skill, subagent runs by type, and tool calls by name with
-                                         how many failed
+                                         loads by skill, subagent runs by type, tool calls by name with
+                                         how many failed, and what the guard of tools/hook.py refused, by
+                                         rule, or could not place, by the call's name
     python tools/gatelog.py --path       print where this month's log is kept
 
 The log is JSON lines in the git common directory (shared by every worktree, never committed), a new file
@@ -647,6 +648,9 @@ def sessions() -> int:
         every = {**open_ended, **ended}
         failed = Counter(e["name"] for e in every.values() if e["phase"] == "start" or e.get("result") == "failed")
         _counts("call", Counter(entry["name"] for entry in every.values()), failed)
+        # What tools/hook.py's guard said of a call before it ran: `gate` is its word, and a refusal names its rule.
+        said = [entry for entry in calls if entry.get("gate")]
+        _counts("guard", Counter(f"{entry['gate']}: {entry.get('rule') or entry.get('name', '')}" for entry in said))
     return 0
 
 

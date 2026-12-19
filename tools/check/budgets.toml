@@ -13,4 +13,7 @@ slack = 50
 ".agents/skills/house-review/SKILL.md" = 610
 ".agents/skills/keep-docs/SKILL.md" = 780
 ".agents/skills/work-issue/SKILL.md" = 750
+".claude/agents/builder.md" = 80
+".claude/agents/doc-keeper.md" = 80
 ".claude/agents/lead.md" = 160
+".claude/agents/reader.md" = 110

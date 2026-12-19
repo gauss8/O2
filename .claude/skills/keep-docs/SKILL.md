@@ -61,7 +61,7 @@ decision is made in the file it changes.
 
 ## Handing over
 
-In Claude Code the lead starts the `doc-keeper` as a native subagent, on the model `harness/models.toml`
+In Claude Code the lead starts the `doc-keeper` as a native subagent of type `doc-keeper`, on the model `harness/models.toml`
 gives Claude for its brief's tier. The prompt is the brief, `harness/agents/doc-keeper.md`, then:
 
 - **What changed**: what `python tools/verify.py --evidence FILE` prints.

@@ -96,8 +96,8 @@ What a tool does, in its module docstring, its manual:
   clean-up, what it leaves alone.
 - `tools/dispatch.py` — a model run: each CLI's flags, a worker's reads, its copy and its limit, the run
   log, held runs, reads by model run (`--reads`), the reads index (`--index`), the passages index (`--passages`, with `--rebuild`) and the usage report for one issue (`--issue`).
-- `tools/hook.py` — the hook adapter: what each CLI's event becomes in the session log.
-  `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` are the wiring.
+- `tools/hook.py` — the hook adapter: what each CLI's event becomes in the session log; and in Claude Code the
+  guard on what a worker a lead starts may change. `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` are the wiring.
 - `tools/gatelog.py` — the gate log, the one log reader, where the logs are kept, and the tally.
 - `tools/idleq.py` — the idle queue and the idle period: plans, limits, the pick, landings, the files it
   keeps.
@@ -130,7 +130,9 @@ What a session or a worker follows:
 - `harness/agents/<name>.md` — one brief each, with what its worker is given, does, never does and reports:
   `bug-reviewer`, `house-reviewer`, `design-reviewer`, `request-reader`, `builder`, `doc-keeper`,
   `issue-drafter`, `pr-writer`, `tracer`.
-- `.claude/agents/lead.md` — the lead's agent definition in Claude Code.
+- `.claude/agents/lead.md` — the lead's agent definition in Claude Code. `.claude/agents/builder.md`,
+  `.claude/agents/doc-keeper.md` and `.claude/agents/reader.md` — each a worker's agent type, which the guard
+  holds the worker by.
 - `harness/models.toml` — each vendor's models, each tier's row, and each vendor's default effort.
 
 What was ruled, studied and planned:
@@ -169,8 +171,7 @@ later build leaves untried is in its build report, under "Not tried".
 - The correction rule in a live build with a correction from Tyler; during review or after the docs hand-over;
   with a worker still running.
 - A builder's `Decision` raised and answered; a build that fills a native subagent's context; a fresh builder in
-  place of one the lead cannot reach; a builder that writes outside `crates/` or into a gate file, which only the
-  brief and the lead's reading of `git status` stop.
+  place of one the lead cannot reach.
 - No builder has built from a design that records invariants (#243): the builder's steps 4 and 5 and the lead's
   matching to `Tests:` entries are unrun on an `engine` issue.
 - The `doc-keeper` on a ruling that replaces an earlier one, and on a hand-over that names two words for one

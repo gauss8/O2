@@ -1,0 +1,209 @@
+{"agent": "reader-10", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && git log origin/main --oneline | head -80 && git status --short | head"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/look.py list 2>&1 | head -150"}
+{"agent": "reader-2", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && git status --short | head -20; git log --oneline | head -3; python tools/check --list"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/check --list 2>&1 | head -200"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/look.py about squash | head -80"}
+{"agent": "reader-6", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 217,315p tools/gatelog.py && sed -n 505,635p tools/gatelog.py"}
+{"agent": "reader-2", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n .agents/skills/work-issue/SKILL.md"}
+{"agent": "reader-10", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/gatelog.py 2>&1 | head -120"}
+{"agent": "reader-8", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && grep -nE \"^(def |class |[A-Z_]+ = |[A-Z_]+: )\" tools/review.py | head -250"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n tools/check/layout.py | sed -n 9,74p; echo ======; cat -n tools/AGENTS.md"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n tools/pins.py | sed -n 14,109p; echo =====; cat -n tools/pins.toml"}
+{"agent": "reader-2", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n docs/design/glossary.md"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/look.py about ElyteLab 2>&1 | head -120"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n docs/decisions/2026-12-06.md"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n .agents/skills/work-issue/SKILL.md"}
+{"agent": "reader-10", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 1,140p docs/design/editor.md | cut -c1-260"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n docs/decisions/2026-12-06.md | sed -n 30,200p"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n docs/decisions/2026-12-07.md"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && wc -l docs/decisions/*.md && grep -n '^## \\|^### \\|^# ' docs/decisions/*.md"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n docs/decisions/2026-12-13.md"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && for f in 14 15 16 17 18; do echo \"=== $f\"; cat -n docs/decisions/2026-12-$f.md; done"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n .agents/skills/keep-docs/SKILL.md; echo ====; cat -n docs/design/glossary.md"}
+{"agent": "reader-9", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/look.py about declined 2>&1 | cut -c1-260 | head -70"}
+{"agent": "reader-6", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && grep -n \"^def \\|^class \\|^[A-Z_]* = \\|^[A-Z_]*: \" tools/dispatch.py"}
+{"agent": "reader-2", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cut -c1-900 docs/decisions/2026-12-09.md | cat -n"}
+{"agent": "reader-6", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 1420,1490p tools/dispatch.py && sed -n 1573,1780p tools/dispatch.py"}
+{"agent": "reader-2", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cut -c1-1200 docs/decisions/2026-12-10.md | cat -n"}
+{"agent": "reader-6", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 1780,2138p tools/dispatch.py"}
+{"agent": "reader-8", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n '45,53p;160,172p;194,246p' docs/design/glossary.md | cut -c1-400"}
+{"agent": "reader-10", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo && ls local/wt 2>&1; ls local/wt/*/local/ 2>&1 | head -40; ls local 2>&1 | head -40"}
+{"agent": "reader-2", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cut -c1-700 docs/decisions/2026-12-06.md | cat -n"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 160,200p tools/land.py; sed -n 354,372p tools/land.py"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n docs/decisions/2026-12-06.md | cut -c1-1500"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n .agents/skills/keep-docs/SKILL.md; cat -n .agents/skills/work-issue/handover.md"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/look.py about handover 2>&1 | head -60"}
+{"agent": "reader-3", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n '218,345p' tools/dispatch.py"}
+{"agent": "reader-3", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n '476,500p;600,780p' tools/dispatch.py"}
+{"agent": "reader-3", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n '866,1010p' tools/dispatch.py"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/check --list 2>&1 | cut -c1-600"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/look.py about -- --pending | head -90"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && grep -n 'def \\|^[A-Z_]* = \\|\"\"\"\\|# ' tools/doctor.py | sed -n 1,260p | cut -c1-220"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 171,340p tools/doctor.py"}
+{"agent": "reader-3", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n '455,462p;563,600p;912,1064p;1234,1262p;1551,1600p' tools/review.py"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 134,160p tools/idleq.py"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && grep -n '^[A-Z_]* = \\|^# \\|^def \\|^    \"\"\"' tools/issue.py | cut -c1-230 | head -90"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 178,330p tools/idleq.py | cut -c1-240"}
+{"agent": "reader-9", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/gatelog.py 2>/dev/null | sed -n 38,140p"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 1636,1760p tools/idleq.py | cut -c1-240"}
+{"agent": "reader-10", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && grep -n -i -E 'evidence|lead.s lines' tools/land.py | cut -c1-220 | head -50"}
+{"agent": "reader-9", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && grep -n -i \"read trial\" docs/design/harness.md | cut -c1-160 | head -30"}
+{"agent": "reader-9", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 1545,1632p docs/design/harness.md | cut -c1-700"}
+{"agent": "reader-8", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && grep -rnE \"#18\\b|refuses|notif|approval\" docs/decisions/ | cut -c1-320 | head -30"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n .agents/skills/keep-docs/SKILL.md | cut -c1-330"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 1,30p docs/decisions/2026-12-06.md; cat tools/pins.toml | head -80"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && cat -n Cargo.toml | sed -n 1,80p; echo ------; cat -n tools/check/crates.toml"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 38,149p tools/check/launch.py"}
+{"agent": "reader-5", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 462,635p tools/gatelog.py"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 49,140p tools/notify.py"}
+{"agent": "reader-8", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 600,700p tools/land.py"}
+{"agent": "reader-9", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 836,858p docs/design/harness.md | cut -c1-900"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && python tools/look.py about \"focused\" 2>&1 | cut -c1-330 | head -150"}
+{"agent": "reader-7", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 1,60p docs/decisions/2026-12-08.md | cut -c1-900"}
+{"agent": "reader-8", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 857,870p tools/review.py; sed -n 3447,3453p tools/review.py"}
+{"agent": "reader-4", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n 2428,2442p docs/design/harness.md; grep -n 'rule tier\\|lowest' AGENTS.md | head"}
+{"agent": "reader-1", "was": "general-purpose", "as": "reader", "name": "Bash", "command": "cd /repo/local/wt/157 && sed -n '25p;29p;32p;429p' crates/editor/src/scene/props.rs; git status --short | head"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Write", "inside": "local/handover.md"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Agent", "starts": "general-purpose", "starts_as": "builder"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && git status --short && git rev-parse --abbrev-ref HEAD && git write-tree"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Write", "inside": "crates/engine/tests/remove_place_duplicate.rs"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "rm $TMP/scene_mid.rs && echo removed"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Write", "inside": "crates/editor/src/scene_tests.part"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Write", "inside": "crates/editor/ui/src/scene.ts"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Write", "inside": "crates/editor/ui/src/Outliner.tsx"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && git diff -- crates/editor/src/viewport.rs | head -260"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && sed -n 1,60p crates/editor/src/scene.rs && sed -n 136,260p crates/editor/src/scene.rs"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && git diff -- crates/editor/src/scene/props.rs | grep \"^[+-]\" | head -120"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && sed -n 1,80p tools/AGENTS.md | head -80; python tools/verify.py --help 2>&1 | head -40"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && git diff -- crates/engine/src/authored.rs | grep \"^[+-]\" | head -150"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && sed -n 262,330p crates/editor/src/scene.rs"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && git status --short | head -20; tasklist 2>/dev/null | grep -i -c \"cargo\\|rustc\" "}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && sed -n 55,125p crates/engine/tests/scratch_checkout.rs"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && sed -n 330,420p crates/engine/tests/scratch_checkout.rs"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "builder", "was": "general-purpose", "as": "builder", "name": "Bash", "command": "cd /repo/local/wt/209 && cat target/verify-focused.txt | head -60; sed -n 1,75p tools/verify.py"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Agent", "starts": "general-purpose", "starts_as": "doc-keeper"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/decisions/2026-12-18.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Write", "inside": "docs/decisions/2026-12-19.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/release.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/glossary.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/glossary.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/glossary.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "doc-keeper", "was": "general-purpose", "as": "doc-keeper", "name": "Edit", "inside": "docs/design/editor.md"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
+{"agent": "lead", "was": "lead", "as": "lead", "name": "Bash"}
