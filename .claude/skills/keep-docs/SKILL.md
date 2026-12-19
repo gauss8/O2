@@ -40,12 +40,11 @@ decision is made in the file it changes.
 
 ## A design file follows the ruling
 
-- Find the file that owns the thing, then the section: `harness.md` for rules, gates, briefs, skills,
-  tools and the workflow; `physics-goal.md` for what the engine is for; `glossary.md` for a word. A new
-  file is for a topic no file owns.
-- State how it is now. `(Tyler, YYYY-MM-DD)` beside a line is all the history it carries.
+- A built change is stated in its owner, which `harness.md` lists: a tool's docstring, a rule, a skill or
+  a brief, in the build; `glossary.md` for a word; a design file for its topic.
+- `harness.md` changes only with the layout or an owner.
+- State how it is now. `(Tyler, YYYY-MM-DD)` is all the history a line carries.
 - What is not built is a plan: the line says so and names its issue.
-- What was built and never tried goes under "Not checked".
 
 ## The glossary
 

@@ -13,7 +13,11 @@ What it looks at:
     checkout   the branch, what is not committed, how far it is from origin/main and from its upstream, and
                any tracked file that .gitignore names
     hooks      git is pointed at tools/hooks, and each hook there can run on any clone
-    branches   local branches and worktrees that origin/main already holds, or whose upstream is gone
+    branches   local branches and worktrees that origin/main already holds, or whose upstream is gone. The main
+               worktree is never listed. A branch origin/main holds that a worktree has checked out is not
+               listed apart: that worktree's line speaks for it. A worktree origin/main holds that has
+               uncommitted changes is a `--` line, since they may be another lead's work; a clean one reads
+               that it is locked, or else that it can go, unless a lead has just started
     sessions   each other session, a worker aside, whose hooks reported in the last ten minutes: its CLI, its
                model, each worktree its records of those minutes name, the newest first, and how long ago.
                The session log (tools/gatelog.py) is one for every worktree, so a session shows wherever
@@ -21,7 +25,12 @@ What it looks at:
                aimed at (tools/hook.py); which worktree a shell command changed is not known, so the line
                is a lead everywhere. A session that has ended and not started again is not named, and
                a worktree it named only before that end is left out. Antigravity has no hook for an end,
-               and a session that was killed reports none: each shows until its ten minutes are up
+               and a session that was killed reports none: each shows until its ten minutes are up. So
+               does a Codex session until Tyler has reviewed the `SessionEnd` entry of `.codex/hooks.json`
+               in Codex's `/hooks` screen. A worktree is named "this worktree", "the main worktree", or by
+               its path under the main worktree; a session whose records name none is live "in this
+               repository". With no other live session, a fact line says that none is live. Run from a
+               terminal that names no CLI, doctor leaves no session out
     tools      every pinned tool (tools/pins.py); with the network, that gh is signed in; each vendor's CLI
     verify     whether the tree as it stands is the one verify last passed
     review     whether the tree as it stands is the one the review last stamped, or needs no review

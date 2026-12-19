@@ -262,6 +262,24 @@ objects, the selection and the pick for several extents, the edits by object and
 statistics and the argument parsing. No test opens a window, and no verify step builds the UI. The Win32 paths are not
 reachable by a test.
 
+`crates/editor/src/scene/props.rs` holds property tests of what `Scene::drawn` yields (issue #246), written with
+proptest 1.12.0, a dev-dependency of `crates/editor` alone (its row is in the approved list). They run in verify's
+`test` step and have no step of their own.
+
+- **Repeatable**: every property runs under one config: a fixed seed (0x5eed, 24301), 512 cases, proptest's ChaCha
+  generator named, and failure persistence off, so a run writes no `proptest-regressions` file. The config refuses
+  an environment that would set the case count to 0 or change the generator, so a property run alone refuses it
+  too.
+- **Replay**: `PROPTEST_RNG_SEED` and `PROPTEST_CASES` replace the seed and the count for one run. The default is
+  `PROPTEST_RNG_SEED=24301 PROPTEST_CASES=512 cargo test -p o2-editor --locked props`; in PowerShell, set the two
+  `$env:` variables first. Another seed or count is another run of the same properties.
+- **Keeping a failure**: a failing run prints its shrunk input as `minimal failing input`. That input is kept as a
+  plain `#[test]` beside the properties, its input written as literals and its expected result written out
+  independently, so it runs on every seed. Each kept case was seen to fail with its planted fault and to pass
+  without it.
+- **Bounds**: generated edges stay within 2^14 pixels of the surface's corner and surfaces within 4096 pixels a
+  side. Past that, the pixel-to-f32 round trip is no longer exact, and a generator would report false failures.
+
 ## 8. Rulings in force (Ruled)
 
 - The lint rows of `crates/editor` are held by the `lint-rows` check, `tools/check/lintrows.py`, whose list

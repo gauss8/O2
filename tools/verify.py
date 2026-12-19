@@ -47,10 +47,27 @@ same.
 
 The tools' tests are found, not listed: `python -m unittest discover -s tools/tests`, from the repo root, runs
 every TestCase in a file there named `test*.py` and ends `Ran N tests`. A run that finds none fails, as unittest
-has had it since Python 3.12 (exit 5); the step refuses an older Python, whose unittest passes such a run. A test
+has had it since Python 3.12 (exit 5), and verify adds a line that says no test was found and where unittest
+looks; the step refuses an older Python, whose unittest passes such a run. A test
 that is skipped is found: a run whose every test is skipped passes, with its skips counted on its last line. The
 tests run without the variables git names a repository's parts by, GIT_DIR among them (dispatch.git_locals()), which
 git sets for the pre-push hook: left in, a test's throwaway repository would be the pushed worktree (#255).
+
+A case tried once in a scratch clone becomes a kept test: a method in the tool's `test_<tool>.py`, or in a new file
+named `test*.py`, where nothing else is edited. The test calls the tool's own functions or its `main()`, never a
+copy of its logic. `gh`, a model run (`dispatch.run`), the clock and the network are replaced by `unittest.mock`
+stand-ins, and the files and git repositories it needs are made in `tempfile.TemporaryDirectory`, never in the
+checkout. Before it is kept the case is tripped: the tool is broken in a scratch copy as the reproduction broke it,
+the test is seen to fail and to name itself in verify's output, and the break is undone and the test is seen to
+pass. One file runs alone with `python -m unittest discover -s tools/tests -p test_<tool>.py`.
+tools/tests/test_review.py alone runs its tests side by side, through unittest's `load_tests` hook: each test in a
+process of its own, one process per CPU core, since git's process start-up was nearly all of that file's time. A
+test file that does the same needs a reason. One of its tests run alone with `python -m unittest <id>` runs
+in-process.
+
+cargo shear honours its own ignore list, `ignored = [...]` under `[package.metadata.cargo-shear]` or
+`[workspace.metadata.cargo-shear]`: a crate listed there passes the shear step, and the step's failure output
+advises that list. No gate refuses the list yet.
 
 What it prints (#167). Every line a step prints, its commands' own output included, goes to the full output
 file, `local/out/verify.txt` in this checkout, written anew by each run and growing as the steps print, so a long
@@ -81,7 +98,10 @@ gives the text only for the tree its first line names, so a copy of another tree
 tools/review.py hands it to each bug-reviewer of that tree.
 
 The evidence record (#130) is what the docs hand-over, the build report and the pull request each read of one
-change, so that none of them works the change out again. It runs no step and writes nothing to the full output
+change, so that none of them works the change out again. Each fact the three repeat has one of three sources. The
+change and its review are read from git, from verify's record and from the review's record, so no agent states
+them from memory. The lead's judgement is written by the lead, once. Tyler's word is his message or the choice he
+picked, kept as he gave it. It runs no step and writes nothing to the full output
 file or the gate log. It is `o2-evidence.json`, beside the record: the issue, from the branch's name; the base,
 where the branch left origin/main; and the lead's line for each path the change holds, with the blob of that path
 as it stood when the line was given. The change is the diff from the base to the working tree as `tree` hashes

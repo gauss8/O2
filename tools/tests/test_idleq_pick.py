@@ -191,7 +191,7 @@ class Engine(unittest.TestCase):
         built = idleq.lead_prompt(170, "Editor: a viewport", kept, engine=True)
         for said in (
             "`builder`",
-            '"A builder" in `docs/design/harness.md`',
+            '"A builder" in `.agents/skills/work-issue/build.md`',
             "`harness/agents/builder.md`",
             "`general-purpose`",
             f"#{idleq.CHECKS}",
@@ -245,7 +245,7 @@ class Engine(unittest.TestCase):
         code, said, asked, _ = self.next_issue(engine())
         self.assertEqual(code, 0)
         prompt = said.split(idleq.PROMPT_OPEN, 1)[1].split(idleq.PROMPT_CLOSE, 1)[0]
-        self.assertIn('"A builder" in `docs/design/harness.md`', prompt)
+        self.assertIn('"A builder" in `.agents/skills/work-issue/build.md`', prompt)
         self.assertIn(f"Move it to #{idleq.CHECKS}", prompt)
         self.assertEqual(asked, [idleq.BUILD_RUNS, idleq.ENGINE_RUNS])
         code, said, asked, _ = self.next_issue(held("A harness change."))

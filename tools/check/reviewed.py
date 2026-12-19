@@ -10,6 +10,9 @@ compares them for this check, for tools/doctor.py and for `review.py --status` a
 asks review.unmoved() whether the stamp carries: the change from the new base is the one that was read, apart
 from what origin/main changed since, and the new tree passed at least the focused checks.
 
+What the check does not hold: the stamp is a file in the git directory, local as verify's record is, so nothing
+on GitHub checks it, and a push with --no-verify skips the pre-push hook, and this check with it.
+
 The stamp is required at push. The same harness rules run before review, when there is no stamp yet.
 The pre-push hook names the commit git
 gave it in `O2_PUSHED`, and that commit is what is read here, not whatever is checked out when this runs.

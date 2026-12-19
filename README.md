@@ -14,7 +14,7 @@ the basis of its physics is not chosen ([#1](https://github.com/gauss8/O2/issues
 | `crates/` | The engine. |
 | `tools/` | The harness's Python. `verify.py` is the one check; `check/` holds the rules it runs. |
 | `harness/` | The sources each CLI's own files are generated from. |
-| `docs/design/` | How things are and are meant to be, kept current. Start with `harness.md` and `physics-goal.md`; `glossary.md` has what each working word means. |
+| `docs/design/` | How things are and are meant to be, kept current. Start with `harness.md`, which says where each thing is held, and `physics-goal.md`; `glossary.md` has what each working word means. |
 | `docs/decisions/` | The rulings behind the design and what was built on them, one file per day. |
 | `docs/research/` | Dated studies. Each file's header says how far its claims were checked. |
 | `AGENTS.md` | The instructions every model reads before it works here. |

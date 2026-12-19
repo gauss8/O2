@@ -41,8 +41,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   review, through `local/handover.md`: filled from the template beside the `work-issue` skill and held by
   `python tools/check --handover FILE`. It is not the hand-over of the docs at step 7 of the `work-issue` skill, which
   gives the docs to the `doc-keeper`.
-- **worker** — a model run that the lead or a tool starts under a brief, and that reports back. Not:
-  subagent.
+- **worker** — a model run that the lead or a tool starts under a brief, and that reports back. Work goes to
+  one when its output would flood the lead's context, when a reader needs a fresh context that holds the code
+  and not the author's view of it, or when independent pieces run side by side. Not: subagent.
 - **native subagent** — what a CLI starts by its own means, and not through `tools/dispatch.py`. It is a
   worker, except the lead in Claude Code, which is a native subagent and no worker.
 - **model run** — one call of a vendor's CLI through `tools/dispatch.py`, recorded in the run log.
@@ -60,12 +61,15 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **usage report** — `python tools/dispatch.py --issue NN`: one issue's model runs, tokens and other work, by stage,
   role, vendor and model, from the logs. Counts alone.
 - **brief** — the file under `harness/agents/` that defines a worker: its class, its tier, its tool calls
-  and its report template.
+  and its report template. The tool calls are an allow list: a deny list still loads every definition into
+  each spawn.
 - **class** — what a brief's worker may change: read-only, builder or writer.
 - **tier** — the size of model a brief asks for: small, medium or large. `harness/models.toml` gives each
-  vendor's model for it. The other two tiers are always named in full: the rule tier and the slow tier.
-- **skill** — a `SKILL.md` that a session loads when its work needs it: a procedure in steps, or a
-  rulebook.
+  vendor's model for it. Small is for mechanical lookups and for writers that fill slots, medium for holding a
+  change to a rulebook, and large for open-ended judgement, subtle defects and engine, GPU and physics work.
+  The other two tiers are always named in full: the rule tier and the slow tier.
+- **skill** — a `SKILL.md` that a session loads when its work needs it: a procedure in steps, each ending on
+  a "Done when", or a rulebook.
 - **rulebook** — a skill that holds rules and no procedure, as `house-review` does.
 - **council** — three seats, one per vendor, that answer one question of Tyler's, answer each other and
   vote: nine model runs, convened only when he asks.
@@ -74,7 +78,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **tracer** — the worker under `harness/agents/tracer.md`: read-only, on the large tier, run by the idle queue.
 - **assignment** — the one thing a `tracer` does in a run: `callers`, `boundary` or `decision`.
 - **design-reviewer** — the worker under `harness/agents/design-reviewer.md`: read-only, on the large tier. The
-  lead starts it before a build that meets a case of "Before the build" in `harness.md`, with the issue, the tree
+  lead starts it before a build that meets a case of "Before the build" in the `work-issue` skill's `build.md`, with the issue, the tree
   and the proposal; it reports each case where the proposal would fail, and changes nothing.
 - **request-reader** — the worker under `harness/agents/request-reader.md`: read-only, on the large tier. The lead
   starts two apart, before any proposal, only for an ambiguity it names, with the issue and the tree; each reports
@@ -139,9 +143,14 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   of them goes through it; the tool still chooses its files and filters the records.
 - **slow tier** — the gates too slow for every push, run on request and never by `pre-push`.
 - **in-person check** — Tyler's own look at how a scene looks and feels, at his machine. It is no gate.
+  RenderDoc and the Radeon Developer Tools are his to run by hand as well.
 
 ## Docs and instructions
 
+- **owner** — the one place that says a thing, and the only one that is edited when it changes: a tool's module
+  docstring for what the tool does, a check's rule for what is checked, a skill for a procedure, a brief for what its
+  worker does, an `AGENTS.md` for what a session is told, the glossary for a word, `docs/decisions/` for a ruling, and an
+  issue for a plan. `harness.md` lists them; `python tools/look.py about WORD` prints what they say of a word.
 - **kept current** — said of a file that states how things are, and is edited when they change: the
   instruction files, `docs/design/`, the skills, the briefs and `README.md`.
 - **instruction file** — an `AGENTS.md`, which a CLI loads as standing instructions.
@@ -156,7 +165,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **decisions log** — the files under `docs/decisions/`, one a day, added to and never rewritten. Not:
   decision log.
 - **entry** — one dated block of the decisions log: a ruling, the course it beat, why, and what holds it.
-- **register** — the table of the rulings that stand, one row each. A plan in `docs/design/harness.md`.
+- **register** — the table of the rulings that stand, one row each. A plan: issue #27.
 - **report** — what a worker returns, ending in its brief's template. It gives findings and no verdict.
 - **evidence record** — what `python tools/verify.py --evidence FILE` prints and keeps: the issue, the base, and the lead's line for each changed path, each kept against that path's blob. The hand-over's "What changed", the build report's "What was built" and the `pr-writer`'s lines are read from it. A path whose line is missing, stale or not in the change is marked `!!`, and no line is used for it.
 - **build report** — the lead's account of one build, posted as a comment on its issue: what was built,
@@ -190,7 +199,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **batch** — the rows of one plan, as the idle queue runs and keeps them.
 - **plan** — the text file under `local/` that names a batch: its two limits and a row for each issue. A period's
   plan holds its two limits, the optional `Names:` and `Engine:` lines, and no rows, since the lead picks the issues.
-- **build order** — the numbered steps the harness is built in, in `docs/design/harness.md`.
+- **build order** — the numbered steps the harness is built in, each a parent issue: #43 to #48.
 - **change** — what a branch holds that `origin/main` does not: the unit that is verified, reviewed and
   landed.
 - **base** — where a branch left `origin/main`: the commit its change is measured from. A stamp names the tree of
@@ -233,7 +242,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   with `docs/` left out, and naming the base its review measured from. `pre-push` refuses a tree that has
   none, or one stamped for it from another base that does not carry to it.
 - **carry** — said of a stamp that stands for its tree from a base `origin/main` has since moved away from, when
-  the four conditions of "The landing gate" in `docs/design/harness.md` hold. It is found by `review.standing()`.
+  the four conditions in the docstring of `tools/review.py` hold. It is found by `review.standing()`.
 - **push agent** — `tools/land.py`, as git's `reference-transaction` hook starts it. It is a script and
   not a model: it opens the pull request, posts the review, merges and clears.
 - **land** — a change lands when its pull request is merged into `main` by squash.

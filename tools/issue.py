@@ -10,6 +10,8 @@ Usage, from the repo root:
 counted. An account that cannot write to the repository is not the dev's, and is shown none. The first
 sentence is the one under the template's first slot, or the body's own when it has no such slot. It asks
 GitHub once, for the newest 100. --ready asks for as many as GitHub's search gives, where gh alone stops at 30.
+--ready's search has no sub-issue filter, so a parent issue that nothing blocks is listed beside the work that can
+start. GitHub holds the only copy of the issues; an export through gh is the backup if Tyler wants one.
 
 A draft is a text file: four header lines, then every slot of .github/ISSUE_TEMPLATE/to-do.md under its
 `## ` heading, in the template's order. The template owns the slots; this script reads them from it.
@@ -34,7 +36,11 @@ What is refused, each with its rule printed and the hit appended to the gate log
 
 The draft is checked whole before anything is sent, so a refused draft files nothing. Checking labels and
 numbers reads from GitHub, and so does --dry-run. After filing, the issue is read back; a label or a
-relation GitHub does not show is reported and sets the exit code.
+relation GitHub does not show is reported and sets the exit code. A relation is set only on the issue this
+script files: on an issue that already exists the lead sets it with `gh issue edit`, by `--add-sub-issue` or
+`--add-blocked-by`. `engine` is for a piece that writes under `crates/`, so that a `builder` builds it; a
+build-order step is a parent issue labelled `harness`, and a piece of it that is not yet an issue is a *Done when*
+box in that parent, filed as its sub-issue when the step is designed.
 
 Why not `gh issue create --template`: gh 2.106.0 takes that flag only at a prompt. Without a terminal it
 refuses a call that has no body, and it refuses the flag beside a body.

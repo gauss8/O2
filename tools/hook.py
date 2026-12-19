@@ -5,6 +5,12 @@ Usage, by a tool's hook wiring and never by hand, with the event's JSON on stdin
 
 The wiring is each tool's own file and holds nothing but this call: .claude/settings.json,
 .codex/hooks.json and .agents/hooks.json. What an event means is decided here, once for all three.
+Claude Code's and Codex's wiring run it in the background (`async`) for every event but a session's end, so a
+call there waits for nothing. Antigravity has no background hook and sends two events a call, so a call there
+waits for both. A session's end is not run in the background: Claude Code kills a background hook that is still
+running when a `claude -p` run is torn down, and gives the hooks of `SessionEnd` 1.5 seconds between them, so
+its entry runs in the foreground; Codex always runs `SessionEnd` to its end, with 1 second by default and 3 at
+most, so .codex/hooks.json sets 3, and so does the flag tools/dispatch.py gives a worker.
 
 A record goes to the session log, which tools/gatelog.py owns and tallies: `python tools/gatelog.py
 --sessions`. One event makes these records:
@@ -21,6 +27,14 @@ A record goes to the session log, which tools/gatelog.py owns and tallies: `pyth
                `<task-notification>` blocks; a prompt made of those alone is no message and makes no record,
                so the end of `tools/idleq.py --wait` does not end the quiet it waited for
 
+A session's start and its end keep why, as `why`: Claude Code's and Codex's own word for it, its `source` at a start
+and its `reason` at an end, and the constant `startup` at Antigravity's start, whose event gives none. Claude Code's
+end gives `clear`, `resume`, `logout`, `prompt_input_exit` or `other`; Codex's gives `other` today. A background
+task is a background shell command, or a native subagent run in the background as it reports back. A prompt that
+holds a message beside a notice is a message, and makes a record. A skill that Claude Code loads through a native
+subagent's `skills:` field makes no skill record, since none of the three happens: the `lead` agent's load of
+`work-issue` is not counted, and its records give its type instead.
+
 A target is a path, the start of a command, or a name. A relative path is taken from the working folder the
 event names, or from the root of this checkout when the event names none, and is kept as the repo names it
 when it lies inside the repo, or else as the full path it was taken to be. A search given a path as well as
@@ -29,8 +43,29 @@ shortened as a target is and marked by `pattern_cut`. A file's content and a com
 kept. `target_cut` marks a target shortened here. `requested` holds numeric read or search bounds;
 `returned` holds counts and truncation flags from the response, using the CLI's field names. A text
 response contributes its length in characters (`chars`). These measure what reached the hook, not tokens
-or what the model saw. Missing measurements are unknown. What each tool cannot report is listed in
-docs/design/harness.md, "What is recorded".
+or what the model saw. Missing measurements are unknown. No hook reports tokens: the end of a Claude Code
+`Agent` call keeps no count of them among its sizes.
+
+What each tool's hooks give, and what each cannot:
+
+    claude     The model at a session's start, when given; a headless start gave none. A session's end, with
+               its reason. A tool call's end alone, failed or not, with its seconds. A skill by the `Skill`
+               call or the command typed. A native subagent's start and its end. A message that reaches the
+               session, by `UserPromptSubmit`
+    chatgpt    A worker gets the same six calls as .codex/hooks.json makes, as flags from tools/dispatch.py.
+               The model in every event. A session's end for the main thread alone, its reason always `other`
+               today. A tool call's start and its end: no exit status, and no end for a call that errors. A
+               skill by a command that reads its SKILL.md. A native subagent's start and its end. No message:
+               not wired
+    gemini     The model in every event. No session's end: its `Stop` fires when a turn's loop ends. A tool
+               call's start and its end, with an error or an exit code. A skill by a read of its SKILL.md. A
+               native subagent by the call that starts it, and by its own stop. No message: not wired
+
+Where no hook reports a thing, nothing stands in for it: no vendor's transcript is read, since each has its own
+format and its vendor calls it unstable (Tyler, 2026-12-09). So a skill that Codex or Antigravity uses with no
+read of its SKILL.md and no command that names that file is not recorded, nor is a skill typed as a command in
+Codex. A Codex command is taken for a load by its text alone: one whose text holds `skills/NAME/SKILL.md` makes
+a skill record whether or not it read the file, and one that reads the file by another path makes none.
 
 Every record carries `worktree`: the root of the worktree of this repository that the session runs in,
 which is the one that holds its working folder as the tool's event gives it. It is "" when that folder

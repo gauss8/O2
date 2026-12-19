@@ -18,7 +18,9 @@ It answers one question by trying: under the flags tools/dispatch.py gives a CLI
 folder, find a caller the prompt does not name, read a number only the file holds and run the lookup; and is
 a write refused, and another command, with the run still ending in an answer, and gh signed out. A Codex
 worker is also tried at searching with `rg` and at reading a file longer than Codex's cut. Run it when a
-CLI's version moves or dispatch.py's flags do, on Tyler's word: each run is a model run on his plan.
+CLI's version moves or dispatch.py's flags do, on Tyler's word: each run is a model run on his plan. With no
+--vendor it runs all three, and with no --tier and no --effort the medium tier at low effort: twenty-six model
+runs a pass.
 
 A row is one vendor and one task. --vendor and --task, each repeatable, run every vendor named with every task
 named that it runs (OWN); --row, repeatable, runs the rows it names and no others. A re-run after a fix runs only

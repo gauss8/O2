@@ -45,13 +45,13 @@ Done when doctor shows that branch.
 
 ## 4. Build
 
-- Before the first edit, sort the issue by "Before the build" in `docs/design/harness.md`.
+- Before the first edit, sort the issue by "Before the build" in this skill's `build.md`.
 - An `engine` issue's code under `crates/` is a `builder`'s: start it and read its report by "A builder" in
-  `docs/design/harness.md`.
+  `build.md`.
 - A new gate is tripped once, in a scratch clone.
 - An `AGENTS.md` line waits on Tyler, with its cost against the budget.
 - Keep a list: what was tripped, what was not tried, readers not run and why, each choice he did not rule on.
-- On a correction, follow "A correction" in `docs/design/harness.md`.
+- On a correction, follow "A correction" in `build.md`.
 
 Done when each box that a file can show is met.
 

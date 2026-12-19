@@ -56,7 +56,9 @@ rules let through lands in the copy, and `Run.changed`, with the record's `chang
 added, changed or removed there. That holds a write to a path inside the tree; a write that names a path outside
 it by its whole path is held by the CLI's rules alone. The copy shares this repository's objects and holds
 each file under `local/` that the prompt names, the files a caller writes for its worker, unless the caller runs it
-with `carry` false, as tools/land.py does for the pr-writer. In the prompt as sent,
+with `carry` false, as tools/land.py does for the pr-writer. A caller names no tree: Tyler chose the copy made at
+the run's start over a copy of a tree hash that each caller names, which would have changed idleq, review, land
+and council and given review's reviewers no docs/ (2026-12-14, #159). In the prompt as sent,
 this checkout's whole path is the copy's, so the lookup READS names is the copy's; in the answer and the
 error, the copy's whole path is this checkout's again. The record keeps the prompt as its caller gave it. The
 worker's hooks run the copy's tools/hook.py and write to this checkout's logs (gatelog.LOGS), so `--reads` and
@@ -87,7 +89,7 @@ the caller's tags, the token counts the CLI reported, what the worker was told o
 the output and the error. A status is `ok`, `failed`, `timeout`, `missing` (the CLI is not installed), `refused`
 or `stopped` (the caller's `stop` said to end the run, and its CLI was killed).
 Each run also has a `dispatch_id` of its own, put in its worker's environment, and tools/gatelog.py writes
-it on that worker's hook and gate records.
+it on that worker's hook and gate records. The id is 32 hex characters, made when the run starts.
 
 A worker is told the time its run is held to: `told()` makes one paragraph from the `timeout` that ends the run,
 and every prompt is sent with it first, then a blank line, then the caller's prompt. It names the seconds, says
@@ -129,15 +131,16 @@ What it leaves unknown, and says so in place of a count: the reads of a run whos
 since two workers of one vendor can run at once and the time alone does not say whose a read was; the
 reads of a run none of whose hooks reported; what a shell command read, which is every read of a Codex
 worker; the end of a call whose hook sent none; and whether a session lost context to compaction, which no hook
-reports. `--expect FILE` adds a person's judgement in a part of its own. FILE is TOML with two lists of
+reports. One run's view also counts, each on a line of its own, the targets and the search patterns the hook
+shortened. `--expect FILE` adds a person's judgement in a part of its own. FILE is TOML with two lists of
 paths, `required` and `unrelated`, and each path is shown with the calls aimed at it. Whether a file
 mattered is the reader's to say: a read is no proof it was used, and no read observed is no proof it was
 not known.
 
 `--issue NN` reads the run log, the session log, the gate log and the review log, and starts no model. It prints
 counts, kinds, briefs, vendors and models, never a prompt, an answer, a path or a search pattern. Which records
-are the issue's follows "Which issue a record belongs to" in docs/design/harness.md: each rule gives a record a
-set of issues, and a record is NN's when that set is NN alone.
+are the issue's follows the rules below: each rule gives a record a set of issues, and a record is NN's when
+that set is NN alone.
 
     a model run    its tags (`idleq`: `issue`; `pr-text`: `branch`; `review`: the issue the review log gives
                    its review id, or for an older review that names none, the issues its runs' worktrees
@@ -172,8 +175,19 @@ log lacks is an attempt whose count is unknown, and no failure. Tokens are the o
 (ONE_TOTAL): never a cache read, and a cache write once, inside it. A run that did not report each field of it is
 unknown: it adds nothing, and the row and every total over it say `partial`. Beside it, each field each vendor gives
 apart (APART), `not given` for one it does not, and the total with cache reads (WITH_READS), which is never added to
-the first. Native subagents and sessions carry no tokens, so they are counted as agents and tool calls, and verify
-as runs, a focused run apart from a full one, and the issue's total says `partial` while any did work. Within the
+the first. What each field holds: Claude's `input_tokens` holds no token read from or written to a cache, and its
+`output_tokens` holds the reasoning, not given apart. Gemini's `input_tokens` holds no token read from a cache, its
+`thinking_tokens` is a part of its `output_tokens`, and its `total_tokens` is those two added. Codex's
+`total_tokens`, read from the line `tokens used` it prints on stderr, is its input not read from a cache plus its
+output over the whole run, the reasoning and the cache writes inside it: Codex's blended total, not the field Codex
+itself calls `total_tokens`, which also holds the cache reads. A part is never added to the count that holds it:
+Gemini's `thinking_tokens` to its `output_tokens`, or either to its `total_tokens`. Not checked: whether `claude -p`
+and `agy -p` report a whole run's tokens or its last call's alone; Codex's count is the whole run's.
+Native subagents and sessions carry no tokens, so they are counted as agents and tool calls, and verify
+as runs, a focused run apart from a full one, and the issue's total says `partial` while any did work. Each row of
+that work gives its agents, its tool calls and how many of them failed. Verify is given per stage as runs and
+passes, on a line `verify:` for full runs and a line `focused checks: N run(s), M passed` for focused ones, each
+printed only when it has a run. Within the
 window, from the issue's first record to the later of its last and its landing, every record that no rule ties to
 one issue is counted and not added, since it may be this issue's: a model run that ran at any time inside it, a
 native subagent's or a session's record, a worker's hook record joined to no run in the log, and a verify run on no
@@ -2005,7 +2019,7 @@ def issue_usage(argv: list[str]) -> int:
     times += [_moment(record.get("at")) for record in (*gates, *checks, *readings)]
     times = [moment for moment in times if moment is not None]
     if not times:
-        print(f'issue #{number}: no record is this issue\'s by "Which issue a record belongs to"')
+        print(f"issue #{number}: no record is this issue's by the rules of --issue in this tool's docstring")
         return 0
     start, end = min(times), max([*times, *([landed_at] if landed_at is not None else [])])
 
