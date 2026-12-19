@@ -154,7 +154,7 @@ class Held(unittest.TestCase):
         with contextlib.redirect_stderr(said):
             counted = [entry["dispatch_id"] for entry in dispatch.ended()]
         self.assertEqual(counted, [first.dispatch_id, second.dispatch_id])
-        self.assertIn("passed over 1 line(s) of o2-held-1999-01.jsonl", said.getvalue())
+        self.assertIn(f"passed over 1 line(s) of {self.logs / 'o2-held-1999-01.jsonl'} ", said.getvalue())
 
 
 class Forget(unittest.TestCase):
@@ -969,6 +969,55 @@ class IssueUsage(unittest.TestCase):
     def test_no_record_of_the_issue_says_so(self) -> None:
         self.write(dispatch.NAME, logged_run("a" * 32, 1, tags={"branch": "8-other"}, worktree=THERE))
         self.assertIn("no record is this issue's", self.report())
+
+    def test_a_held_runs_record_replaces_its_stub_and_a_stub_alone_is_a_run_with_no_count(self) -> None:
+        usage = {"input_tokens": 10, "cache_creation_input_tokens": 0, "output_tokens": 20}
+        released = logged_run("a" * 32, 5, usage=usage)
+        stub = {key: value for key, value in released.items() if key in dispatch.STUB_KEYS}
+        still_held = {**stub, "dispatch_id": "b" * 32, "at": at(6)}
+        self.write(dispatch.STUBS, stub, still_held)
+        self.write(dispatch.NAME, released)
+        said = self.report()
+        # Two runs, not three: the released run is counted once, from its record and its tokens.
+        self.assertRegex(said, r"(?m)^pull request +pr-text +claude +claude-model +2 +0 +0  30, partial: 1 run")
+        self.assertNotIn("carry the id of a run counted above", said)
+
+
+class Reads(unittest.TestCase):
+    """`--reads` over logs written by hand: each run beside the hook records that carry its id."""
+
+    def setUp(self) -> None:
+        self.logs = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        self.enterContext(mock.patch.object(gatelog, "log_dir", return_value=self.logs))
+        self.enterContext(mock.patch.object(gatelog, "_sweep"))
+
+    def write(self, name: str, *records: dict) -> None:
+        with (self.logs / name.format(month="2026-06")).open("a", encoding="utf-8") as log:
+            log.writelines(json.dumps(record) + "\n" for record in records)
+
+    def test_two_workers_of_one_session_stay_apart_by_their_ids_and_a_record_with_none_joins_no_run(self) -> None:
+        self.write(dispatch.NAME, logged_run("a" * 32, 1, kind="review"), logged_run("b" * 32, 1, kind="review"))
+
+        def worker(made: str, target: str, minute: int = 2, **more: object) -> dict:
+            # Both in session s1, at the same time: only the id tells them apart.
+            return hooked(minute, "", ROOT, worker=True, dispatch_id=made, target=target, call=target) | more
+
+        self.write(
+            gatelog.SESSIONS,
+            worker("a" * 32, "tools/gatelog.py"),
+            worker("a" * 32, "tools/gatelog.py", call="again"),
+            worker("b" * 32, "tools/dispatch.py"),
+            worker("b" * 32, "docs", name="Grep"),
+            # A worker's record with no id, at the same time and in the same session, is counted under no run.
+            hooked(2, "", ROOT, worker=True, target="tools/land.py"),
+        )
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(dispatch.reads([]), 0)
+        rows = {line[:8]: line.split()[-4:] for line in said.getvalue().splitlines() if line[:8] in ("a" * 8, "b" * 8)}
+        # reads, files, again, other
+        self.assertEqual(rows, {"a" * 8: ["2", "1", "1", "0"], "b" * 8: ["1", "1", "0", "1"]})
+        self.assertIn("1 worker session(s) left hook records with no run's id", said.getvalue())
 
 
 class Sandbox(unittest.TestCase):

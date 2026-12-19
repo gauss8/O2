@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import json
 import math
 import shutil
 import subprocess
@@ -249,41 +248,38 @@ def recent(now: float) -> dict[tuple[str, str], tuple[float, str, list[str]]]:
     where: dict[tuple[str, str], dict[str, float]] = {}
     models: dict[tuple[str, str], tuple[float, str]] = {}
     for path in spools + logs:
+        # A file that is not there is passed over by the reader: no spool waits, or this month has no log yet.
         try:
-            log = path.open(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
-            continue  # no spool waits, or this month has no log yet
+            read = gatelog.read([path], "doctor")
         except OSError:
             if path in logs:
                 raise
             continue  # a spool that cannot be read hides what waits in it, and nothing the log holds
-        with log:
-            for line in log:
-                try:
-                    entry = json.loads(line)
-                    at, key = float(entry["t"]), (str(entry["tool"]), str(entry["session"]))
-                    worker, own = entry.get("worker"), not entry.get("agent")
-                    model = str(entry.get("model") or "")
-                    phase = entry.get("phase") if entry.get("kind") == "session" and own else None
-                    folders = [entry.get(name) for name in ("worktree", "target_worktree")]
-                except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
-                    continue  # a line cut short, a gate's record in a spool, or a time that is no number
-                if worker or not math.isfinite(at):
-                    continue
-                # A CLI may name its model at a session's start alone, so the newest record that has one
-                # gives it: a record of the session itself, since a native subagent's names its own model.
-                if model and own and at >= models.get(key, (at, ""))[0]:
-                    models[key] = (at, model)
-                if phase == "end":
-                    ended[key] = max(ended.get(key, at), at)
-                elif phase == "start":
-                    starts.setdefault(key, []).append(at)
-                if now - at <= LIVE:
-                    last[key] = max(last.get(key, at), at)
-                    named = where.setdefault(key, {})
-                    for folder in folders:
-                        if folder and isinstance(folder, str):
-                            named[folder] = max(named.get(folder, at), at)
+        for entry in read:
+            try:
+                at, key = float(entry["t"]), (str(entry["tool"]), str(entry["session"]))
+                worker, own = entry.get("worker"), not entry.get("agent")
+                model = str(entry.get("model") or "")
+                phase = entry.get("phase") if entry.get("kind") == "session" and own else None
+                folders = [entry.get(name) for name in ("worktree", "target_worktree")]
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                continue  # a gate's record in a spool, or a time that is no number
+            if worker or not math.isfinite(at):
+                continue
+            # A CLI may name its model at a session's start alone, so the newest record that has one
+            # gives it: a record of the session itself, since a native subagent's names its own model.
+            if model and own and at >= models.get(key, (at, ""))[0]:
+                models[key] = (at, model)
+            if phase == "end":
+                ended[key] = max(ended.get(key, at), at)
+            elif phase == "start":
+                starts.setdefault(key, []).append(at)
+            if now - at <= LIVE:
+                last[key] = max(last.get(key, at), at)
+                named = where.setdefault(key, {})
+                for folder in folders:
+                    if folder and isinstance(folder, str):
+                        named[folder] = max(named.get(folder, at), at)
     found = {}
     for key, at in last.items():
         since = -math.inf

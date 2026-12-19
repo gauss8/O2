@@ -45,6 +45,14 @@ Each append is one write that the system puts at the end of the file, so records
 append at once each land whole on a line of their own. A line that is no record, as one cut short before
 that was, is passed over by `entries()`, which says on stderr how many it passed over and in which file.
 
+`read()` is the one reader of the harness's JSON lines logs: this module's, the run log, the held runs' stubs,
+the review log and land.py's record of what it posted, and the spools doctor.py reads. `parsed()` holds how a
+file's bytes become records. The callers choose their files, move or read the spools, and filter the records.
+
+The records are joined by their ids, never by their times: `by_run()` groups the session log by the
+`dispatch_id` of the model run a worker's record carries, and `links()` joins a hit to the check run its `run`
+names and a check to the verify run its `parent` names, naming each link that is missing or ambiguous.
+
 Gates call `Run`, and `record()` for hits alone. Neither raises: a gate's verdict must not depend on
 whether it was logged. A rule that has never fired is not proven useless; models may simply be following
 it. The tally is a lead for Tyler's ruling on a rule, never a verdict.
@@ -62,6 +70,7 @@ import os
 import sys
 import time
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from types import ModuleType
 
@@ -151,27 +160,156 @@ def entries(name: str = NAME) -> list[dict]:
         _sweep()
     except Exception:  # noqa: BLE001 - the spools wait for a run that can write here
         pass
+    return read(sorted(log_dir().glob(name.format(month="*"))), "gatelog")
+
+
+def parsed(data: bytes) -> tuple[list[dict], int]:
+    """The JSON objects of one log file's bytes, a line each and in order, and how many lines were no record.
+
+    A line is no record when it is not UTF-8, is not JSON, nests past the decoder's depth, is JSON that is no
+    object, or is blank. NaN and Infinity, which Python's decoder takes and JSON has not, make a line no JSON.
+    What follows the last LF is a line only when it is not empty.
+    """
+    # Split as bytes, at LF alone: str.splitlines() would also split at a separator such as U+2028 inside a
+    # record's string, and bytes.splitlines() at a bare CR, which JSON allows between tokens. The CR of a CRLF
+    # end is whitespace to the decoder.
+    lines = data.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    found, rejected = [], 0
+    for line in lines:
+        try:
+            entry = json.loads(line.decode("utf-8"), parse_constant=_no_constant)
+        except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested past the decoder's depth
+            entry = None
+        if isinstance(entry, dict):
+            found.append(entry)
+        else:
+            rejected += 1
+    return found, rejected
+
+
+def _no_constant(name: str) -> None:
+    """Refuse `NaN`, `Infinity` and `-Infinity`, which are no JSON."""
+    raise ValueError(f"{name} is no JSON")
+
+
+def read(paths: Iterable[Path], reader: str) -> list[dict]:
+    """The records of the log files at `paths`, file by file in the order given, each file's in its own order.
+
+    A file that does not exist is passed over; any other failure to read one is raised for the caller to decide.
+    For each file with a line that is no record, `reader` says on stderr how many and in which file, and never
+    what a line held: a log holds prompts and answers.
+    """
     found = []
-    for path in sorted(log_dir().glob(name.format(month="*"))):
-        passed = 0
-        # Split as bytes, at LF alone: str.splitlines() would also split at a separator such as U+2028 inside a
-        # record's string, and bytes.splitlines() at a bare CR, which JSON allows between tokens. The CR of a
-        # CRLF end is whitespace to the decoder.
-        lines = path.read_bytes().split(b"\n")
-        if lines[-1] == b"":
-            lines.pop()  # what follows the last line end
-        for line in lines:
-            try:
-                entry = json.loads(line.decode("utf-8"))
-            except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested past the decoder's depth
-                entry = None
-            if isinstance(entry, dict):
-                found.append(entry)
-            else:
-                passed += 1
-        if passed:
-            print(f"gatelog: passed over {passed} line(s) of {path} that are no record", file=sys.stderr)
+    for path in paths:
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        records, rejected = parsed(data)
+        found += records
+        if rejected:
+            print(f"{reader}: passed over {rejected} line(s) of {path} that are no record", file=sys.stderr)
     return found
+
+
+def by_run(records: Iterable[dict]) -> tuple[dict[str, list[dict]], list[dict], list[dict]]:
+    """Session records grouped by the model run that made them, by `dispatch_id` alone, never by time.
+
+    Gives each run's records under its id, in log order; a worker's records that carry no id, which join no run;
+    and every other record. Two workers of one session stay apart by their ids.
+    """
+    by_id: dict[str, list[dict]] = {}
+    orphans, rest = [], []
+    for record in records:
+        made = record.get("dispatch_id")
+        if made and isinstance(made, str):
+            by_id.setdefault(made, []).append(record)
+        elif record.get("worker"):
+            orphans.append(record)
+        else:
+            rest.append(record)
+    return by_id, orphans, rest
+
+
+# Why a link between two records was not made: the record names no id, no record has the id it names, or two
+# records that differ have it.
+NO_ID, NO_RECORD, TWO_RECORDS = "names none", "no record", "two records"
+
+
+class Links:
+    """The gate log's records joined by their ids, as `links()` makes them.
+
+    `checks` holds every check run once, in log order, a passing one with no hit among them. For the check at each
+    place, `hits_of` holds the hits that name its run and `verify_of` the verify run its `parent` names, or None
+    with why in `unparented`. `short` names the place of each check whose record counts more hits, or fewer, than
+    link to it. `unlinked` holds each hit whose check was not found, with why.
+    """
+
+    # A plain class, not a dataclass: tools/hook.py loads this module on every hook event.
+    def __init__(self, checks: list[dict]) -> None:
+        self.checks = checks
+        self.hits_of: list[list[dict]] = [[] for _ in checks]
+        self.verify_of: list[dict | None] = []
+        self.unparented: list[str] = []
+        self.short: list[int] = []
+        self.unlinked: list[tuple[dict, str]] = []
+
+
+def _once(records: Iterable[dict]) -> list[dict]:
+    """The records with each one copied field for field kept once: a run's record that a sweep moved in twice is one
+    record (Tyler, 2026-12-18). Records that differ are all kept, whatever id they share."""
+    seen: set[str] = set()
+    kept = []
+    for record in records:
+        key = json.dumps(record, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            kept.append(record)
+    return kept
+
+
+def _named(table: dict[str, list[dict]], key: object) -> tuple[dict | None, str]:
+    """The one record of `table` that `key` names, or None and why there is none."""
+    if not key or not isinstance(key, str):
+        return None, NO_ID
+    found = table.get(key, [])
+    if len(found) == 1:
+        return found[0], ""
+    return None, NO_RECORD if not found else TWO_RECORDS
+
+
+def links(records: Iterable[dict]) -> Links:
+    """The gate log's records joined by their ids alone: each hit to the check run its `run` names, and each check
+    to the verify run its `parent` names. Never by time."""
+    # Only runs are kept once: two hits of one rule on one line of one run are two hits, whose records match.
+    records = list(records)
+    runs = _once(entry for entry in records if entry.get("kind") in ("check", "verify"))
+    by_kind: dict[str, dict[str, list[dict]]] = {"check": {}, "verify": {}}
+    for entry in runs:
+        if isinstance(entry.get("run"), str) and entry["run"]:
+            by_kind[entry["kind"]].setdefault(entry["run"], []).append(entry)
+    joined = Links([entry for entry in runs if entry["kind"] == "check"])
+    places = {id(entry): place for place, entry in enumerate(joined.checks)}
+    for entry in joined.checks:
+        verify, why = _named(by_kind["verify"], entry.get("parent"))
+        joined.verify_of.append(verify)
+        joined.unparented.append(why)
+    # A line with no kind is from the file that held hits alone.
+    for hit in (entry for entry in records if entry.get("kind", "hit") == "hit"):
+        check, why = _named(by_kind["check"], hit.get("run"))
+        if check is None:
+            joined.unlinked.append((hit, why))
+        else:
+            joined.hits_of[places[id(check)]].append(hit)
+    # A check whose run id two records share has no hits of its own to count: its hits are unlinked.
+    for place, entry in enumerate(joined.checks):
+        counted = entry.get("hits")
+        alone = len(by_kind["check"].get(entry.get("run"), [])) == 1 if isinstance(entry.get("run"), str) else True
+        if alone and type(counted) is int and counted != len(joined.hits_of[place]):
+            joined.short.append(place)
+    return joined
 
 
 def _worker() -> dict:
@@ -383,6 +521,22 @@ def _rules(checks: list[dict], hits: list[dict]) -> None:
         print(f"{loose} hit(s) name no run: logged before runs were, or by a tool that logs its hits alone.")
 
 
+def _links(joined: Links) -> None:
+    """Print each kind of link between the gate log's records that could not be made, when there is one."""
+    unlinked = Counter(why for _, why in joined.unlinked)
+    unparented = Counter(why for why in joined.unparented)
+    said = [
+        (unlinked[NO_RECORD], "hit(s) name a check run that no record has"),
+        (unlinked[TWO_RECORDS], "hit(s) name a check run that two different records have"),
+        (len(joined.short), "check run(s) count a number of hits other than the hits that name them"),
+        (unparented[NO_RECORD], "check run(s) name a verify run that no record has"),
+        (unparented[TWO_RECORDS], "check run(s) name a verify run that two different records have"),
+    ]
+    for count, what in said:
+        if count:
+            print(f"{count} {what}.")
+
+
 def _attempts(verifies: list[dict]) -> dict[str, list[int]]:
     """Per tool, the failures in each attempt, as the docstring counts one; an attempt still open is last."""
     passed: set[str] = set()
@@ -458,8 +612,11 @@ def tally() -> int:
         return 0
     # A line with no kind is from the file that held hits alone, and names its tool under `agent`.
     hits = [entry for entry in records if entry.get("kind", "hit") == "hit"]
-    _rules([entry for entry in records if entry.get("kind") == "check"], hits)
-    verifies = [entry for entry in records if entry.get("kind") == "verify"]
+    # A run's record copied field for field is one run in the rules' and verify's counts (Tyler, 2026-12-18).
+    kept = _once(entry for entry in records if entry.get("kind") in ("check", "verify"))
+    _rules([entry for entry in kept if entry["kind"] == "check"], hits)
+    _links(links(records))
+    verifies = [entry for entry in kept if entry["kind"] == "verify"]
     for focused in (False, True):
         runs = [entry for entry in verifies if bool(entry.get("focused")) == focused]
         if runs:

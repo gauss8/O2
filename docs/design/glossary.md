@@ -135,6 +135,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **hook adapter** — `tools/hook.py`, the one script that every CLI's own hooks call.
 - **gate log** — the record of every run of a gate and every hit, kept in the git directory.
   `tools/gatelog.py` tallies it.
+- **log reader** — `gatelog.read()`, the one reader of the harness's JSON lines logs. Every tool that reads one
+  of them goes through it; the tool still chooses its files and filters the records.
 - **slow tier** — the gates too slow for every push, run on request and never by `pre-push`.
 - **in-person check** — Tyler's own look at how a scene looks and feels, at his machine. It is no gate.
 

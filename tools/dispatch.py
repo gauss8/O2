@@ -465,31 +465,12 @@ def ended() -> list[dict]:
 
 
 def records(paths: list[Path]) -> list[dict]:
-    """The JSON objects of the files at `paths` that exist, a line each, in order.
+    """The JSON objects of the files at `paths` that exist, a line each, in order, read by `gatelog.read()`.
 
     A line that is no JSON object, a record cut short for one, is passed over, and how many in which file is
     said on stderr: one such line must not stop every reader of a log. tools/review.py reads its log so too.
     """
-    found = []
-    for path in paths:
-        if not path.exists():
-            continue
-        bad = 0
-        # Line by line from the bytes: one line that is not UTF-8 costs that line alone.
-        for line in path.read_bytes().splitlines():
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line.decode("utf-8"))
-            except ValueError:
-                record = None
-            if isinstance(record, dict):
-                found.append(record)
-            else:
-                bad += 1
-        if bad:
-            print(f"dispatch: passed over {bad} line(s) of {path.name} that are no record", file=sys.stderr)
-    return found
+    return gatelog.read(paths, "dispatch")
 
 
 def run(
@@ -1572,13 +1553,8 @@ def reads(argv: list[str]) -> int:
         print(f"dispatch: {expect} could not be read as two lists of paths ({lists})")
         return 2
     runs = entries()
-    by_id: dict[str, list[dict]] = {}
-    loose: set[tuple[str, str]] = set()
-    for record in gatelog.entries(gatelog.SESSIONS):
-        if record.get("dispatch_id"):
-            by_id.setdefault(record["dispatch_id"], []).append(record)
-        elif record.get("worker"):
-            loose.add((record.get("tool", ""), record.get("session", "")))
+    by_id, orphans, _ = gatelog.by_run(gatelog.entries(gatelog.SESSIONS))
+    loose = {(record.get("tool", ""), record.get("session", "")) for record in orphans}
     if not argv:
         return _summary(runs, by_id, len(loose))
     found = [run for run in runs if run.get("dispatch_id", "").startswith(argv[0])]
@@ -1814,20 +1790,16 @@ def issue_usage(argv: list[str]) -> int:
 
     logged = ended()
     copies = Counter(run["dispatch_id"] for run in logged if run.get("dispatch_id"))
-    hooks: dict[str, list[dict]] = {}
+    # A worker's record with no run's id, among the orphans, is joined to no run.
+    hooks, orphans, rest = gatelog.by_run(gatelog.entries(gatelog.SESSIONS))
     agents: dict[tuple, list[dict]] = {}
     own: list[dict] = []
-    orphans: list[dict] = []
     # Each session's model as its records give it over time, and the worktree each session began in.
     switched: dict[tuple, list[tuple[float, str]]] = {}
     began_in: dict[tuple, str] = {}
-    for record in gatelog.entries(gatelog.SESSIONS):
+    for record in rest:
         session = (record.get("tool"), record.get("session"))
-        if record.get("dispatch_id"):
-            hooks.setdefault(record["dispatch_id"], []).append(record)
-        elif record.get("worker"):
-            orphans.append(record)  # a worker's record with no run's id is joined to no run
-        elif record.get("agent"):
+        if record.get("agent"):
             agents.setdefault((*session, record["agent"]), []).append(record)
         else:
             own.append(record)

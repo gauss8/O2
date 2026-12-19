@@ -407,7 +407,7 @@ class Time(Tally):
         # ... shared attempts failed worker s elapsed s
         self.assertEqual(row[-4:], ["4", "1", "29", "22"])
         self.assertIn("1 run(s) of the run log are not review work, and are in no column: council 1", out)
-        self.assertIn("passed over 1 line(s) of o2-runs-2026-06.jsonl", out)
+        self.assertIn(f"passed over 1 line(s) of {self.logs / 'o2-runs-2026-06.jsonl'} ", out)
 
     def test_an_attempt_missing_from_the_run_log_makes_the_time_unknown(self) -> None:
         self.write([reading("T", "gemini", runs=["gone", "d"])], [run("T", "gemini", 0, 10, dispatch_id="d")])
