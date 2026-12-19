@@ -1,7 +1,8 @@
 """The tests of tools/verify.py: the tooltest step finds the tools' tests by name, not by a list, and a run that
 finds none fails verify; the six Rust steps are skipped when no Rust-owned path changed; --if-changed checks
-a tree the record holds no further than its commits; and a run ends with its counts or what failed, then the state
-line and the full output file's path.
+a tree the record holds no further than its commits; a focused pass's touched step runs the test files that reach
+what the change touches; and a run ends with its counts or what failed, then the state line and the full output
+file's path.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -457,6 +458,124 @@ class Skips(Scratch):
         code, ran, _ = self.verify("--all")
         self.assertEqual((code, ran), (2, []))
         self.assertIn("usage:", self.console)
+
+
+REAL_COMMANDS = verify._commands
+# Tools and their tests for the touched step: beta reaches alpha through an import inside a function, a script in a
+# string imports alpha, and a data file is named in quotes.
+TOOLS_AND_TESTS = {
+    # A test file run for real leaves its bytecode, which the repository ignores as this one does.
+    ".gitignore": "/local/\n__pycache__/\n",
+    "tools/alpha.py": "A = 1\n",
+    "tools/check/beta.py": "def b() -> int:\n    import alpha\n\n    return alpha.A\n",
+    "tools/tests/calls.jsonl": "{}\n",
+    "tools/tests/test_alpha.py": "import alpha\n",
+    "tools/tests/test_beta.py": "import os, beta as b\n",
+    "tools/tests/test_script.py": 'SCRIPT = """\nimport sys\nfrom alpha import A\n"""\n',
+    "tools/tests/test_data.py": 'CALLS = "calls.jsonl"\n',
+    "tools/tests/test_other.py": "import os\n",
+    # A dotted import, a module imported by a `from` line over lines, a tool that quotes a data file a test reaches
+    # through it, and an entry point a test loads by its quoted path, which imports beta.
+    "tools/tests/test_dotted.py": "from tools.alpha import A\n",
+    "tools/tests/test_from.py": "from check import (\n    os,\n    beta,\n)\n",
+    "tools/check/__main__.py": "import beta\n",
+    "tools/tests/test_entry.py": 'ENTRY = "tools/check/__main__.py"\n',
+    "tools/gamma.py": 'FILE = "tools/hooks/pre-push"\n',
+    "tools/hooks/pre-push": "#!/bin/sh\n",
+    "tools/tests/test_gamma.py": "import gamma\n",
+}
+# A test file that the touched step selects for a change to alpha, by a script in a string, and that runs alone.
+PASSING = '''import unittest
+
+SCRIPT = """
+import alpha
+"""
+
+
+class A(unittest.TestCase):
+    def test_a(self) -> None:
+        pass
+'''
+
+
+class Touched(Scratch):
+    """The focused pass's touched step: which test files a change selects, and how they run (#299)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put(TOOLS_AND_TESTS)
+        self.commit("the tools")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def selected(self, files: dict[str, str]) -> list[str] | None:
+        self.put(files)
+        return verify.touched_tests(verify.working_tree())
+
+    def test_a_change_selects_the_tests_that_reach_it_and_no_other(self) -> None:
+        cases = {
+            "a tool": (
+                {"tools/alpha.py": "A = 2\n"},
+                ["test_alpha.py", "test_beta.py", "test_dotted.py", "test_entry.py", "test_from.py", "test_script.py"],
+            ),
+            "a test file": ({"tools/tests/test_other.py": "import sys\n"}, ["test_other.py"]),
+            "a file named in quotes": ({"tools/tests/calls.jsonl": "[]\n"}, ["test_data.py"]),
+            "a file a tool quotes": ({"tools/hooks/pre-push": "#!/bin/sh\nexit 1\n"}, ["test_gamma.py"]),
+            "an entry point's import": (
+                {"tools/check/beta.py": "B = 1\n"},
+                ["test_beta.py", "test_entry.py", "test_from.py"],
+            ),
+            "outside tools": ({"docs/a.md": "# A\n", "crates/a/src/lib.rs": "// a\n"}, []),
+        }
+        for case, (files, expected) in cases.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.selected(files), expected)
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-qfd", "--", "docs", "crates")
+
+    def test_with_no_remote_tracking_ref_every_file_runs_and_no_local_branch_stands_in(self) -> None:
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.git("branch", "refs/remotes/origin/main", "HEAD")
+        self.assertIsNone(self.selected({"docs/a.md": "# A\n"}))
+        self.assertEqual(verify._touched_commands(None), dict(verify.STEPS)[verify.TOOLTEST])
+
+    def test_each_selected_file_runs_and_a_failing_one_fails_the_run_by_its_name(self) -> None:
+        def step(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
+            self.ran.append(name)
+            return REAL_COMMANDS(name, commands, env) if name == verify.TOUCHED else 0
+
+        failing = PASSING.replace("pass\n", "self.fail('alpha broke')\n")
+        self.put({"tools/alpha.py": "A = 2\n", "tools/tests/test_alpha.py": failing})
+        self.put({f"tools/tests/test_{name}.py": PASSING for name in ("beta", "dotted", "entry", "from")})
+        with mock.patch.object(verify, "_commands", side_effect=step):
+            code, ran, full = self.verify(verify.FOCUSED)
+            self.assertEqual((code, ran), (1, ["pins", "tools", verify.TOUCHED]), self.console)
+            self.assertIn("FAILED: touched (exit 1): test_alpha.py, test_script.py\n", self.console)
+            self.assertIn("alpha broke", self.console)
+            # test_beta.py ran after test_alpha.py failed, and passed; test_script.py finds no test.
+            self.assertIn("-- touched: test_beta.py\n", full)
+            self.assertIn("it found no test", self.console)
+            self.assertNotIn(verify.working_tree(), verify.review_trees())
+            self.put({"tools/tests/test_alpha.py": PASSING, "tools/tests/test_script.py": PASSING})
+            code, ran, _ = self.verify(verify.FOCUSED)
+        self.assertEqual((code, ran), (0, ["pins", "tools", verify.TOUCHED, verify.HARNESS]), self.console)
+        self.assertRegex(self.console.splitlines()[0], r"^focused checks passed: 5 steps \(pins, tools, touched, "
+                         r"harness, record\), .*, 6 tests, \d+ s$")
+
+    def test_nothing_selected_skips_the_step_and_says_so(self) -> None:
+        self.put({"docs/a.md": "# A\n"})
+        code, ran, full = self.verify(verify.FOCUSED)
+        self.assertEqual((code, ran), (0, ["pins", "tools", "harness"]), full)
+        self.assertIn("== touched skipped: no tool the change touches has a test file", full)
+        self.assertIn("touched)", self.console.splitlines()[0])
+
+    def test_a_python_whose_unittest_passes_an_empty_run_runs_no_touched_file(self) -> None:
+        with (
+            mock.patch.object(verify, "FINDS_NONE", (sys.version_info.major + 1, 0)),
+            mock.patch.object(verify, "_run") as run,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(REAL_COMMANDS(verify.TOUCHED, verify._touched_commands(["test_alpha.py"]), {}), 1)
+        run.assert_not_called()
 
 
 class Evidence(Scratch):

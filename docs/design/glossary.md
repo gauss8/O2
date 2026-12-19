@@ -134,7 +134,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **the floor** — `verify` and the git hooks: the gates every CLI meets, whatever hooks of its own it has.
 - **Rust-owned** — said of a path that the Rust steps of `verify` depend on: a `.rs` file, a cargo or lint file, or
   a harness file that holds the steps' commands. A change with none of them skips those steps.
-- **focused checks** — `python tools/verify.py --focused` checks pins, Python lint and harness rules before review.
+- **focused checks** — `python tools/verify.py --focused` checks pins, Python lint and harness rules, and runs the
+  test files that the change reaches, before review. The whole test suite runs only in the full check.
 - **recorded tree** — the tree `verify` last passed in this worktree, as its record names it. A later run measures
   from it, and a Rust step is skipped when no Rust-owned path differs from it.
 - **pre-push** — the git hook that runs before a push. It refuses a dirty tree, then runs the checks kept

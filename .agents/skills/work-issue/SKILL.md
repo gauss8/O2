@@ -57,7 +57,7 @@ Done when each box that a file can show is met.
 
 ## 5. Check
 
-Test affected code. Run `python tools/verify.py --focused` before review and after batches of fixes.
+Run `python tools/verify.py --focused` before review and after batches of fixes.
 Read its `state:` line.
 
 Done when it passes.
@@ -80,11 +80,10 @@ Done when no question waits and "Handing over" in `keep-docs` is done.
 
 ## 8. Report the build
 
-Write the build report under `local/`, to the public bar; run `gh issue comment NN --body-file FILE`
-and `python tools/notify.py built NN`. Its slots:
+After the full check, by "The full check" in `build.md`, write the build report under `local/`, to the public
+bar; run `gh issue comment NN --body-file FILE` and `python tools/notify.py built NN`. Its slots:
 
 - **What was built**: `python tools/verify.py --evidence` at exit 0; each box and what shows it, or why not.
-  Report full verification pending until pre-push.
 - **Tripped once**, **Not tried**, **Readers** and **The lead's own choices**: the list from step 4.
 - **The review**: the counts, and each dismissal's reason.
 - **Asked of the dev**: each question, with his ruling or its issue.
