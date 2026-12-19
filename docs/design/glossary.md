@@ -110,11 +110,11 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   brief's `tools` line lists the ones its worker may make.
 - **search pattern** — what a search tool call is given to find, kept in its record as `pattern`: its first 120
   characters, with `pattern_cut` set when it was longer. Kept only when the search also names a path.
-- **lookup** — `tools/look.py`, a worker's own way to list the repository's files, find a word in them, by its `name` verb print where a Python or Rust name is defined and used, and by its `about` verb print each passage that holds a word. It only reads.
+- **lookup** — `tools/look.py`, a worker's own way to list the repository's files, find a word in them, by its `name` verb print where a Python or Rust name is defined and used, by its `about` verb print each passage that holds a word, and by its `cite` verb print the passages of the owners and of the docs that hold one to eight words, ranked by full-text search. It only reads.
 - **name lookup** — `tools/names.py`, which prints where a Python or Rust name of the working tree is defined and each place a Python or Rust file may use it, traced where it can be. The `name` verb of the lookup prints the same rows.
 - **names record** — `local/names/facts.json`, what the name lookup keeps of each Python or Rust file's definitions and uses, by the hash of the file's content. It is never committed.
 - **names folder** — `local/names/<tree>/`, written for one tree, by `python tools/names.py --folder` or by `tools/review.py` for the tree a reading reads: a file `NAME.txt` for each Python or Rust name the tree defines, holding what the name lookup prints for it, and `all-names.txt`, which lists the names. A worker with no shell opens a name's file by its path.
-- **passage** — what the lookup's `about` verb prints for a word: a block of lines, with its `path:line`, of a file that states the harness (a tool's docstring, a check rule, a skill, a brief, an `AGENTS.md`, the glossary or a ruling) that holds the word.
+- **passage** — what the lookup's `about` verb prints for a word: a block of lines, with its `path:line`, of a file that states the harness (a tool's docstring, a check rule, a skill, a brief, an `AGENTS.md`, the glossary or a ruling) that holds the word. The `cite` verb prints passages too, of those files and of every Markdown file under `docs/`, each with the heading it is under.
 - **read trial** — `tools/readtrial.py`, which tries what each CLI's worker can read, in a scratch clone and by model runs, on Tyler's word.
 - **trial row** — one vendor and one task of the read trial, one model run each: what `--row VENDOR:TASK` names.
 - **pinned tool** — a program from outside whose version `tools/pins.toml` or `rust-toolchain.toml` fixes.
@@ -145,6 +145,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   the run log and the session log, so that `--reads ID` opens those alone. A cache that can be deleted, never the
   history. Built by the first `--reads ID`, or by `python tools/dispatch.py --index`. See
   `docs/research/2026-12-19-reads-index.md`.
+- **passages index** — `o2-passages.sqlite`, the SQLite file beside the logs that holds, for each checkout that built one, a full-text table of its passages. A cache that may be deleted at any time. Written only by `python tools/dispatch.py --passages`, and read by the lookup's `cite` verb, which answers from the files when the index has no snapshot of them.
+- **snapshot** — the passages of one checkout's files, kept in the passages index under a manifest.
+- **manifest** — the digest of everything a snapshot's passages are made from: each source's path, kind and bytes; the files under `tools/` that the check registry is loaded from; the paths a link keeps unopened; and the versions of Python and SQLite.
+- **caveat** — what `cite` prints under a study's passage of what the study says of itself: its provenance block, its status block and, for an archived study, the passage that says what replaced it.
 - **slow tier** — the gates too slow for every push, run on request and never by `pre-push`.
 - **in-person check** — Tyler's own look at how a scene looks and feels, at his machine. It is no gate.
   RenderDoc and the Radeon Developer Tools are his to run by hand as well.

@@ -48,7 +48,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   review.py                # the landing gate: runs the reviewers on a change and stamps the tree
   idleq.py                 # the idle queue, read-only workers on a batch; the idle period, landings and builds
   notify.py                # a Windows pop-up for Tyler: built, landed, failed or question
-  look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows or a word's passages; only reads
+  look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows, a word's passages or the ranked passages of a few words (`cite`); only reads
   names.py                 # where a Python or Rust name is defined and what may call it; writes the names folder
   readtrial.py             # the read trial: what each CLI's worker can read; model runs, on Tyler's word
   tests/                   # the tools' own tests, on the standard library's unittest; verify runs them
@@ -95,7 +95,7 @@ What a tool does, in its module docstring, its manual:
 - `tools/land.py` — the push agent: the pull request, the review's comments, the squash merge, the
   clean-up, what it leaves alone.
 - `tools/dispatch.py` — a model run: each CLI's flags, a worker's reads, its copy and its limit, the run
-  log, held runs, reads by model run (`--reads`), the reads index (`--index`) and the usage report for one issue (`--issue`).
+  log, held runs, reads by model run (`--reads`), the reads index (`--index`), the passages index (`--passages`, with `--rebuild`) and the usage report for one issue (`--issue`).
 - `tools/hook.py` — the hook adapter: what each CLI's event becomes in the session log.
   `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` are the wiring.
 - `tools/gatelog.py` — the gate log, the one log reader, where the logs are kept, and the tally.
@@ -104,7 +104,7 @@ What a tool does, in its module docstring, its manual:
 - `tools/doctor.py` — what it looks at before work starts, and what its lines mean.
 - `tools/issue.py` — filing an issue from a draft, and the open and ready views.
   `.github/ISSUE_TEMPLATE/to-do.md` owns an issue's slots.
-- `tools/look.py`, `tools/names.py` — a worker's lookup, the name lookup and the names folder.
+- `tools/look.py`, `tools/names.py` — a worker's lookup, its `cite` verb and the passages index that `cite` reads, the name lookup and the names folder.
 - `tools/readtrial.py` — the read trial: its tasks, its rows and when a row is as expected.
 - `tools/council.py` — the council's steps. `tools/notify.py` — the pop-ups for Tyler.
 
@@ -138,8 +138,9 @@ What was ruled, studied and planned:
 - `docs/decisions/` — each ruling of Tyler's, with the course it beat and why.
 - `docs/research/` — dated studies. For the harness: `2026-12-06-three-vendor-orchestrator.md`,
   `2026-12-06-ai-rust-tendencies.md`, `2026-12-06-rust-stack-facts.md`, `2026-12-15-reviewer-tries.md`,
-  `2026-12-18-harness-cut.md`, and `2026-12-19-reads-index.md`, the reads index's cost by a scan and through it
-  (#270). `2026-12-18-harness-cut.md` holds what this file held on that day that no owner does: what each build
+  `2026-12-18-harness-cut.md`, `2026-12-19-reads-index.md`, the reads index's cost by a scan and through it
+  (#270), and `2026-12-19-passage-lookup.md`, the `cite` verb beside `about` and `find` on ten questions, and its
+  cost (#271). `2026-12-18-harness-cut.md` holds what this file held on that day that no owner does: what each build
   tried, measured and saw; the plans and their reasons, among them the audit toolset, the slow tier, the two
   axes of tier and vendor, the build order as it stood and the crates the layout assumes; and "Not checked" as
   it stood.
