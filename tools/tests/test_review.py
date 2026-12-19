@@ -725,6 +725,11 @@ class Finding(Review):
         "tools/extra.py": "SIGNED = True\n",
     }
 
+    def setUp(self) -> None:
+        super().setUp()
+        # The change here is three lines, and what is tested is the second reading: the size rule is switched off.
+        self.enterContext(mock.patch.object(review, "SMALL", 0))
+
     def test_a_dismissed_finding_lets_the_stamp_through_and_the_stamp_counts_it(self) -> None:
         self.change(AFTER)
         self.runs.script(OTHERS[0], scripted(FOUND))
@@ -1336,6 +1341,15 @@ def edited(*lines: int, more: dict[str, str] | None = None) -> dict[str, str]:
     return {"tools/sample.py": "\n".join(text) + "\n", **(more or {})}
 
 
+def sized(many: int, fixed: bool = False, more: dict[str, str] | None = None) -> dict[str, str]:
+    """The first `many` lines of LONG, a change of `many` lines to the file of BEFORE; its line 3 changed when
+    `fixed`, and the files of `more` beside it."""
+    text = [f"{line}  # fixed" if fixed and number == 3 else line for number, line in enumerate(LONG[:many], 1)]
+    return {"tools/sample.py": "\n".join(text) + "\n", **(more or {})}
+
+
+# The size under which a change's fixes are not read back, whatever a test stands in for it.
+SMALL = review.SMALL
 # A file of numbered lines, and a skill: as it starts, as its fix leaves it, and the line a finding names in it.
 BODY = "".join(f"line {number}\n" for number in range(1, 46))
 SKILL = "".join(f"step {number}\n" for number in range(1, 46))
@@ -1427,6 +1441,31 @@ class OneReading(Review):
 
     def test_forty_nine_lines_of_fixes_at_the_line_named_are_read_by_nobody(self) -> None:
         self.once(added(49), NAMED)
+
+    def test_a_fix_no_finding_names_is_read_by_nobody_in_a_change_one_line_under_the_size(self) -> None:
+        # With the fix, a line in a file no finding names, the change is one line short of SMALL (#283).
+        extra = {"tools/extra.py": "SIGNED = True\n"}
+        out = self.fixed(sized(SMALL - 2, True, extra), {OTHERS[0]: (NAMED,)}, start=sized(SMALL - 2))
+        why = f"the change adds and removes {SMALL - 1} line(s), fewer than {SMALL}"
+        self.assertIn(f"{OTHERS[0]} does not read again, and the stamp names its fixes as not read back: {why}", out)
+        self.assertEqual([found["n"] for found in self.stamp()["unread_back"]], [1])
+
+    def test_a_fix_no_finding_names_is_read_a_second_time_in_a_change_of_the_size(self) -> None:
+        extra = {"tools/extra.py": "SIGNED = True\n"}
+        self.twice(sized(SMALL - 1, True, extra), "they change tools/extra.py, which no", start=sized(SMALL - 1))
+
+    def test_fixes_that_cut_a_change_read_at_the_size_to_under_it_are_read_a_second_time(self) -> None:
+        # The lines taken out lie past the reach of the line named: a change read as a small one would spare them.
+        far = 3 + review.FIX_REACH + 1
+        why = f"they change tools/sample.py:{far}, more than {review.FIX_REACH} lines"
+        cut = sized(SMALL - 12, True)
+        out = self.fixed(cut, {OTHERS[0]: (NAMED,)}, second=(OTHERS[0],), start=sized(SMALL + 8))
+        self.assertIn(f"{OTHERS[0]} reads the fixes since it read: {why}", out)
+        # The line that says which review it is promises no more than the step does.
+        self.assertIn("a code review, read by ", out)
+        self.assertIn(f"a reviewer read it at {SMALL} lines or more", out)
+        self.assertNotIn("a small code review", out)
+        self.assertEqual(self.stamp()["unread_back"], [])
 
     def test_a_fix_inside_the_lines_a_finding_names_is_read_by_nobody(self) -> None:
         # The fix is past the reach of the range's first line, so only its last line holds it.
@@ -1697,6 +1736,456 @@ class OneReading(Review):
         self.assertEqual((held["fixed"], held["dismissed"]), (1, 1))
         self.assertEqual([found["n"] for found in held["unread_back"]], [1])
         self.assertEqual(len(self.runs.calls), len(OTHERS))
+
+
+# tools/sample.py of BEFORE with a docstring and a comment and no statement changed, and a later wording of it.
+WORDED = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    # w by h\n    return w * h\n'}
+REWORDED = {"tools/sample.py": 'def area(w, h):\n    """A rectangle\'s area."""\n    # w times h\n    return w * h\n'}
+# A Rust file with a string that holds `//`, a raw string, a quote as a character, a lifetime and a nested comment.
+RUST = """\
+//! A sample crate.
+
+/// Adds one.
+///
+/// More of it.
+pub fn inc<'a>(x: &'a u32) -> u32 {
+    // the sum
+    let _url = "http://example.invalid"; /* a /* nested */ note */
+    let _raw = r#"a "quoted" // word"#;
+    let _quote = '"';
+    let _escaped = '\\'';
+    *x + 1 // one more
+}
+"""
+BLOCK_DOC = RUST.replace("/// Adds one.", "/** Adds 1. */")
+# RUST with a doc test, as a fence and as an indented line.
+FENCED = RUST.replace("/// More of it.", "/// ```\n/// assert_eq!(inc(&1), 2);\n/// ```")
+INDENTED = RUST.replace("/// More of it.", "///     assert_eq!(inc(&1), 2);")
+# A macro that gives back what a doc comment says, which it is handed as an attribute's literal.
+TAGGED = """\
+macro_rules! tag {
+    (#[$key:ident = $said:literal]) => { $said };
+}
+pub const TAG: &str = tag!(
+    /// one
+);
+"""
+STARRED_DOC = TAGGED.replace("/// one", "///*one")
+# A macro that counts what it is given, in which a doc comment is two tokens and a comment none.
+COUNTED = """\
+macro_rules! count {
+    () => { 0usize };
+    ($head:tt $($tail:tt)*) => { 1usize + count!($($tail)*) };
+}
+pub const N: usize = count!(
+    // a
+    x
+);
+"""
+# A raw byte string that ends in a backslash, before a string that holds a comment's mark.
+RAW_BYTES = 'const A: &[u8] = br"\\";\nconst B: &str = "//"; pub fn f() -> u32 { 1 }\n'
+PYTHON = (
+    '"""A sample."""\n\nimport os  # noqa: F401\n\n\n'
+    'def area(w, h):\n    """The area."""\n    # w by h\n    return w * h\n'
+)
+# PYTHON with a comment that steers a tool at the end of a docstring's line.
+NOTED = PYTHON.replace('"""The area."""', '"""The area."""  # noqa: D400')
+MOVED = PYTHON.replace("  # noqa: F401", "").replace("* h", "* h  # noqa: F401")
+# PYTHON with a main() that prints its docstring as its usage, and one that gives it to a parser.
+PRINTS = PYTHON + "\n\ndef main():\n    print(__doc__)\n"
+PARSES = PYTHON + "\n\ndef main(parser):\n    return parser(usage=__doc__)\n"
+# A file whose first line says how it is encoded, and holds a letter that the line decides the reading of.
+CODING = b"# coding: latin-1\n"
+ENCODED = CODING + "# a sample\n# of an encoding\nNAME = 'é'\n".encode()
+
+
+def same_python(old: str, new: str) -> bool:
+    """review.same_python() of two sources given as text."""
+    return review.same_python(old.encode(), new.encode())
+
+
+class TextAlone(unittest.TestCase):
+    """What shows a Python or a Rust file to differ in text alone (#283): same_python() and same_rust()."""
+
+    def test_a_python_file_that_changes_only_a_docstring_or_a_comment_is_text(self) -> None:
+        for case, new in {
+            "a docstring": PYTHON.replace("The area.", "The area of a rectangle,\n    in its units."),
+            "the module's docstring": PYTHON.replace("A sample.", "A sample of the tools."),
+            "a docstring taken out": PYTHON.replace('    """The area."""\n', ""),
+            "a comment": PYTHON.replace("# w by h", "# the width by the height\n    # in one line"),
+            "a comment added after a statement": PYTHON.replace("return w * h", "return w * h  # the area"),
+            "a comment added above one that steers a tool": PYTHON.replace("import os", "# the system\nimport os"),
+            "the layout": PYTHON.replace("return w * h", "return w * h\n\n\n# the end"),
+        }.items():
+            with self.subTest(case=case):
+                self.assertNotEqual(new, PYTHON)
+                self.assertTrue(same_python(PYTHON, new))
+
+    def test_a_python_file_that_changes_a_statement_is_code(self) -> None:
+        for case, new in {
+            "a statement": PYTHON.replace("w * h", "abs(w * h)"),
+            "a comment made a statement": PYTHON.replace("# w by h", "w = abs(w)"),
+            "a statement made a comment": PYTHON.replace("import os", "# import os"),
+            "a string that is no docstring": PYTHON.replace("return w * h", 'return "w * h"'),
+            "a docstring made a value": PYTHON.replace('"""The area."""', 'name = """The area."""'),
+            "a comment that steers a tool, taken out": PYTHON.replace("  # noqa: F401", ""),
+            "a comment that steers a tool, changed": PYTHON.replace("F401", "F811"),
+            "a comment that steers a tool, moved": MOVED,
+            "a comment that steers a tool, put on a line of its own": PYTHON.replace("  # noqa", "\n# noqa"),
+            "a type comment": PYTHON.replace("# w by h", "# type: ignore"),
+            "a file that does not parse": PYTHON.replace("def area(w, h):", "def area(w, h:"),
+        }.items():
+            with self.subTest(case=case):
+                self.assertFalse(same_python(PYTHON, new))
+        # One that does not parse on either side shows nothing, though the two be the same.
+        self.assertFalse(same_python("def area(:\n", "def area(:\n"))
+
+    def test_a_comment_that_steers_a_tool_stays_where_it_is(self) -> None:
+        held_off = PYTHON.replace("# w by h", "# fmt: off")
+        self.assertIn("    # fmt: off\n    return w * h\n", held_off)
+        # Text around it changes as text, a docstring among it.
+        self.assertTrue(same_python(held_off, held_off.replace("The area.", "The area, in its units.")))
+        self.assertTrue(same_python(held_off, held_off.replace("    # fmt: off", "    # the product\n    # fmt: off")))
+        moved = held_off.replace("    # fmt: off\n    return w * h\n", "    return w * h\n    # fmt: off\n")
+        self.assertFalse(same_python(held_off, moved))
+        # A docstring of four strings taken out, and the comment moved past two imports: as many tokens before it.
+        sorted_off = '"a" "b" "c" "d"\n\n# isort: off\nimport z\nimport a\nimport b\n'
+        self.assertFalse(same_python(sorted_off, "\n\nimport z\nimport a\n# isort: off\nimport b\n"))
+        # One at the end of a docstring's line stays there, whatever the docstring says.
+        self.assertTrue(same_python(NOTED, NOTED.replace("The area.", "The area, in its units.")))
+        self.assertFalse(same_python(NOTED, NOTED.replace('"  # noqa: D400', '"\n    # noqa: D400')))
+        self.assertFalse(same_python(NOTED, NOTED.replace('    """The area."""  # noqa: D400\n', "")))
+        # The layout of a file that holds such a comment is kept; one that holds none may be laid out anew.
+        self.assertFalse(same_python(held_off, held_off.replace("return w * h", "return (w * h)")))
+        plain = held_off.replace("  # noqa: F401", "").replace("# fmt: off", "# w by h")
+        self.assertTrue(same_python(plain, plain.replace("return w * h", "return (w * h)")))
+
+    def test_a_python_file_that_gains_or_loses_the_mark_of_utf_8_is_code(self) -> None:
+        run = b"#!/usr/bin/env python3\n# a sample\nNAME = 1\n"
+        self.assertTrue(review.same_python(run, run.replace(b"# a sample", b"# one sample")))
+        self.assertFalse(review.same_python(run, b"\xef\xbb\xbf" + run))
+        self.assertFalse(review.same_python(b"\xef\xbb\xbf" + run, run))
+
+    def test_the_line_that_says_how_a_python_file_is_encoded_is_no_text(self) -> None:
+        # A comment reworded below the line leaves the file as it was read.
+        self.assertTrue(review.same_python(ENCODED, ENCODED.replace(b"# a sample", b"# one sample")))
+        for case, new in {
+            "moved below the lines it counts in": ENCODED.replace(CODING, b"").replace(b"NAME", CODING + b"NAME"),
+            "moved to the second line": b"# a sample\n# coding: latin-1\n# of an encoding\nNAME = '\xc3\xa9'\n",
+            "taken out": ENCODED.replace(CODING, b""),
+            "changed": ENCODED.replace(b"latin-1", b"utf-8"),
+        }.items():
+            with self.subTest(case=case):
+                self.assertFalse(review.same_python(ENCODED, new))
+        # The interpreter finds the word after any letters, as in `encoding:`. With no letter outside ASCII the tree
+        # is the same whatever the line says, so only the comment's own change shows.
+        for line in ("# -*- encoding: latin-1 -*-", "# vim: set fileencoding=latin-1 :", "# coding=latin-1"):
+            with self.subTest(line=line):
+                self.assertTrue(review.STEERS.match(line))
+                spelt = f"{line}\nNAME = 1\n".encode()
+                self.assertFalse(review.same_python(spelt, spelt.replace(b"latin-1", b"utf-8")))
+                self.assertFalse(review.same_python(spelt, b"# a sample\nNAME = 1\n"))
+                self.assertFalse(review.same_python(spelt, b"# a sample\n" + spelt))
+
+    def test_a_docstring_the_file_reads_is_text_only_where_it_is_printed(self) -> None:
+        self.assertTrue(same_python(PRINTS, PRINTS.replace("A sample.", "A sample: 50% of it.")))
+        self.assertTrue(same_python(PARSES, PARSES.replace("# w by h", "# the width by the height")))
+        named = PRINTS.replace("print(__doc__)", "print(main.__doc__)")
+        for case, old in {"its usage": PARSES, "an attribute": named}.items():
+            with self.subTest(case=case):
+                self.assertFalse(same_python(old, old.replace("A sample.", "A sample: 50% of it.")))
+                self.assertFalse(same_python(old, old.replace("The area.", "The area, in its units.")))
+
+    def test_a_docstring_is_code_where_the_file_may_read_one_any_way(self) -> None:
+        for case, reads in {
+            "a name the encoding line decodes": '# coding: unicode_escape\n"1"\nVALUE = int(\\x5f_doc__)\n',
+            "a string that names it": '"1"\nVALUE = int(globals()["__doc__"])\n',
+            "a getter": '"1"\nimport inspect\nVALUE = inspect.getdoc(inspect)\n',
+            "an import of the getter": '"1"\nfrom inspect import getdoc as read\n',
+            "the tests a docstring holds": '"1"\nimport doctest\n',
+            "a docstring that names it": '"1, by __doc__"\nVALUE = 1\n',
+        }.items():
+            with self.subTest(case=case):
+                self.assertFalse(same_python(reads, reads.replace('"1', '"2', 1)))
+                self.assertTrue(same_python(reads, reads + "# a comment\n"))
+        self.assertTrue(same_python('"1"\nVALUE = 1\n', '"2"\nVALUE = 1\n'))
+
+    def test_a_python_file_nested_too_deep_to_print_is_code_and_raises_nothing(self) -> None:
+        deep = "x = " + "(" * 400 + "1" + ")" * 400 + "\ny = " + " + ".join(["1"] * 20000) + "\n"
+        self.assertIn(same_python(deep, deep + "# a comment\n"), (True, False))
+        with mock.patch.object(review.ast, "dump", side_effect=RecursionError):
+            self.assertFalse(same_python(PYTHON, PYTHON.replace("# w by h", "# the width by the height")))
+
+    def test_a_rust_file_that_changes_only_a_comment_is_text(self) -> None:
+        for case, new in {
+            "a line comment": RUST.replace("// the sum", "// the sum, said twice\n    // over"),
+            "a comment after a statement": RUST.replace(" // one more", ""),
+            "a comment inside a comment": RUST.replace("/* nested */", "/* nested /* twice */ */"),
+            "a comment above the file": "// A header.\n" + RUST,
+            "the layout": RUST.replace("    *x + 1", "        *x + 1"),
+        }.items():
+            with self.subTest(case=case):
+                self.assertNotEqual(new, RUST)
+                self.assertTrue(review.same_rust(RUST, new))
+        # A comment beside a doc test that stays as it is.
+        self.assertTrue(review.same_rust(FENCED, FENCED.replace("// the sum", "// the total")))
+        # A file with no literal and no doc comment is one piece of code: a comment above it is text all the same.
+        self.assertTrue(review.same_rust("pub fn f() {}\n", "// Explanation\npub fn f() {}\n"))
+        self.assertTrue(review.same_rust("pub fn f() {}\n", "pub fn f() {}\n// The end.\n"))
+
+    def test_a_rust_doc_comment_that_changes_is_code(self) -> None:
+        for case, old, new in (
+            ("a doc test changed", FENCED, FENCED.replace("inc(&1), 2", "inc(&2), 3")),
+            ("a doc test added", RUST, FENCED),
+            ("a doc test taken out", FENCED, RUST),
+            ("an indented doc test changed", INDENTED, INDENTED.replace("inc(&1), 2", "inc(&2), 3")),
+            ("a blank at the end of a doc test's line", FENCED, FENCED.replace("inc(&1), 2);", "inc(&1), 2); ")),
+            ("a doc comment reworded", RUST, RUST.replace("/// More of it.", "/// Much more of it.")),
+            ("the crate's doc comment reworded", RUST, RUST.replace("//! A sample crate.", "//! A sample.")),
+            ("a doc comment added", RUST, RUST.replace("/// Adds one.", "/// Adds one.\n/// To a number.")),
+            ("a doc comment taken out", RUST, RUST.replace("///\n/// More of it.\n", "")),
+            ("a comment made a doc comment", RUST, RUST.replace("// the sum", "/// the sum")),
+            ("a block doc comment", RUST.replace("/// Adds one.", "/** Adds one. */"), BLOCK_DOC),
+            ("what a macro is given of a doc comment", TAGGED, TAGGED.replace("/// one", "/// two")),
+            ("how many tokens a macro is given", COUNTED, COUNTED.replace("// a", "/// a")),
+            ("a doc comment that opens with a star", STARRED_DOC, STARRED_DOC.replace("///*one", "///*two")),
+            ("an inner doc comment that opens with a slash", "//!/ a\nfn f() {}\n", "//!/ b\nfn f() {}\n"),
+            ("an inner block doc comment", "/*!* a */\nfn f() {}\n", "/*!* b */\nfn f() {}\n"),
+        ):
+            with self.subTest(case=case):
+                self.assertFalse(review.same_rust(old, new))
+        self.assertTrue(review.same_rust(COUNTED, COUNTED.replace("// a", "// b")))
+        # Four slashes, and three stars, open a plain comment.
+        plain = RUST.replace("// the sum", "//// the sum\n    /*** a note */")
+        reworded = plain.replace("//// the sum", "//// the total").replace("a note", "notes")
+        self.assertTrue(review.same_rust(plain, reworded))
+
+    def test_a_rust_file_that_changes_code_or_cannot_be_scanned_is_code(self) -> None:
+        for case, new in {
+            "a statement": RUST.replace("*x + 1", "*x + 2"),
+            "a string that holds a comment's mark": RUST.replace("http://example.invalid", "http://example.test"),
+            "a raw string that holds one": RUST.replace("// word", "// words"),
+            "a character": RUST.replace("'\"'", "'x'"),
+            "code after the quote character": RUST.replace("let _escaped", "let _other"),
+            "a lifetime": RUST.replace("'a", "'b"),
+            "a statement made a comment": RUST.replace("    let _quote", "    // let _quote"),
+            "tokens spaced another way": RUST.replace("*x + 1", "*x+1"),
+            "an attribute that documents": RUST.replace("pub fn", '#[doc = "more"]\npub fn'),
+        }.items():
+            with self.subTest(case=case):
+                self.assertFalse(review.same_rust(RUST, new))
+        # The string after a raw byte string is a string, and the code after it code.
+        self.assertFalse(review.same_rust(RAW_BYTES, RAW_BYTES.replace("{ 1 }", "{ 2 }")))
+        self.assertTrue(review.same_rust(RAW_BYTES, RAW_BYTES + "// a comment\n"))
+        for case, text in {
+            "a string that does not end": 'const A: &str = "abc;\n',
+            "a raw string that does not end": 'const A: &str = r#"abc";\n',
+            "a block comment that does not end": "/* a\nfn f() {}\n",
+            "a character escape that does not end": "const A: char = '\\u{41;\n",
+        }.items():
+            with self.subTest(case=case):
+                self.assertIsNone(review.scanned(text))
+                self.assertFalse(review.same_rust(text, text))
+
+
+class Kinds(Review):
+    """Which review a change gets, by what it changes (#283): text alone, a small change of code, or code."""
+
+    def lands(self, files: dict[str, str]) -> None:
+        """Put `files` on origin/main and on the branch, as the base the change starts from."""
+        self.put(files)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", "Sample: more of the base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def why(self, files: dict[str, str]) -> str:
+        """Why the change `files` makes to the working tree is code to a review, or nothing when it is text alone."""
+        self.put(files)
+        base = review.key_of(self.git("rev-parse", "origin/main^{tree}"))
+        return review.code_why(base, review.key_of(verify.working_tree()))
+
+    def test_a_change_of_comments_and_docstrings_alone_is_read_by_one_reviewer_once(self) -> None:
+        reader = next(vendor for vendor in review.FAST if vendor != AUTHOR)
+        self.change(WORDED)
+        self.runs.script(reader, scripted(found_at("tools/sample.py:2")))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        # The line that says which review it is reaches the terminal as the review opens.
+        said = f"   a text review, read by {reader}'s {review.BUG}: a reviewer reads the change once"
+        self.assertIn(said, self.console)
+        self.assertIn("differs only in comments and docstrings", self.console)
+        self.assertEqual([call["vendor"] for call in self.runs.calls], [reader])
+        # Its fix is not read back, though it is in a line no finding names, and the stamp lists it.
+        self.change(REWORDED)
+        self.assertEqual(self.main("--fixed", "1")[0], 0)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertIn("a text review", out)
+        self.assertEqual([call["vendor"] for call in self.runs.calls], [reader])
+        self.assertEqual([row["vendor"] for row in held["reviewers"]], [reader])
+        self.assertEqual([found["n"] for found in held["unread_back"]], [1])
+
+    def test_a_statement_changed_beside_the_text_is_read_by_both_reviewers(self) -> None:
+        self.change({"tools/sample.py": WORDED["tools/sample.py"].replace("w * h", "abs(w * h)")})
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual(sorted(row["vendor"] for row in held["reviewers"]), sorted(OTHERS))
+        self.assertIn("tools/sample.py changes more than comments and docstrings", out)
+        self.assertNotIn("a text review", out)
+
+    def test_a_text_change_that_gains_a_statement_is_owed_both_reviewers(self) -> None:
+        reader = next(vendor for vendor in review.FAST if vendor != AUTHOR)
+        self.change(WORDED)
+        self.runs.script(reader, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assert_stamped(out)
+        self.change({"tools/sample.py": WORDED["tools/sample.py"].replace("w * h", "abs(w * h)")})
+        code, out = self.main("--status")
+        self.assertEqual(code, 1, out)
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(row["vendor"] for row in self.assert_stamped(out)["reviewers"]), sorted(OTHERS))
+
+    def test_a_comment_changed_under_crates_keeps_its_house_reviewer(self) -> None:
+        self.lands({"crates/sample/src/lib.rs": RUST})
+        reader = next(vendor for vendor in review.FAST if vendor != AUTHOR)
+        self.change({"crates/sample/src/lib.rs": RUST.replace("// the sum", "// the total")})
+        for vendor in (reader, AUTHOR):
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        readers = f"{reader}'s {review.BUG}, {AUTHOR}'s {review.HOUSE}"
+        self.assertIn(f"   a text review, read by {readers}: a reviewer reads the change once", self.console)
+        held = self.assert_stamped(out)
+        briefs = {row["vendor"]: row["brief"] for row in held["reviewers"]}
+        self.assertEqual(briefs, {reader: review.BUG, AUTHOR: review.HOUSE})
+        # The house-reviewer's reading alone, the author's own vendor's, is no review by another vendor.
+        alone = [row for row in held["reviewers"] if row["brief"] == review.HOUSE]
+        review.kept(review.STAMP).write_text(json.dumps({**held, "reviewers": alone}), encoding="utf-8")
+        code, out = self.main("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("this tree has no stamp", out)
+
+    def test_a_change_its_fix_leaves_as_text_keeps_the_reviewer_whose_fix_nobody_read(self) -> None:
+        reader = next(vendor for vendor in review.FAST if vendor != AUTHOR)
+        other = next(vendor for vendor in OTHERS if vendor != reader)
+        self.change(AFTER)
+        self.runs.script(other, scripted(found_by(other)))
+        self.runs.script(reader, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        # The fix puts the statement back and keeps the docstring: the change is text alone from here.
+        self.change({"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return w * h\n'})
+        self.assertEqual(self.main("--fixed", "1")[0], 0)
+        calls = len(self.runs.calls)
+        code, out = self.step("--restart")
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual(len(self.runs.calls), calls)
+        self.assertEqual(sorted(row["vendor"] for row in held["reviewers"]), sorted(OTHERS))
+        self.assertEqual((held["fixed"], [found["vendor"] for found in held["unread_back"]]), (1, [other]))
+        # Both are kept, and the line says what the cap gives them: one reading of a change that is text.
+        readers = ", ".join(f"{vendor}'s {review.BUG}" for vendor in OTHERS)
+        self.assertIn(f"a text review, read by {readers}: a reviewer reads the change once at the most", out)
+
+    def test_a_doc_test_changed_under_crates_is_read_as_code(self) -> None:
+        self.lands({"crates/sample/src/lib.rs": FENCED})
+        self.change({"crates/sample/src/lib.rs": FENCED.replace("inc(&1), 2", "inc(&2), 3")})
+        for vendor in review.VENDORS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertEqual(sorted(row["vendor"] for row in held["reviewers"]), sorted(review.VENDORS))
+        self.assertIn("crates/sample/src/lib.rs changes more than comments and docstrings", out)
+
+    def test_a_file_the_test_cannot_show_to_be_text_is_code(self) -> None:
+        self.lands({"tools/notes.md": "# Notes\n", "tools/table.toml": "a = 1\n", "harness/run.py": "# run\nRUN = 1\n"})
+        self.lands({"crates/sample/src/lib.rs": RUST})
+        text, rust = WORDED["tools/sample.py"], "crates/sample/src/lib.rs"
+        self.assertEqual(self.why(WORDED), "")
+        self.assertEqual(self.why({"README.md": "# Sample\n\nMore.\n"}), "")
+        for case, files, why in (
+            ("a file added", {"tools/more.py": "# only a comment\n"}, "tools/more.py is added or removed"),
+            ("a `.md` file under tools/", {"tools/notes.md": "# Notes\n\nMore.\n"}, "tools/notes.md is under tools/"),
+            ("another kind of file", {"tools/table.toml": "a = 1  # one\n"}, "tools/table.toml is under tools/"),
+            ("a Python file elsewhere", {"harness/run.py": "# run it\nRUN = 1\n"}, "harness/run.py is no `.md` file"),
+            ("one that does not parse", {"tools/sample.py": text + "def (:\n"}, "tools/sample.py changes more than"),
+            ("Python that is not UTF-8", {"tools/sample.py": text.replace("by", "\udcff")}, "tools/sample.py changes"),
+            ("Rust that is not UTF-8", {rust: RUST.replace("the sum", "\udcff")}, f"{rust} does not read as UTF-8"),
+            ("a Rust doc comment", {rust: RUST.replace("Adds one.", "Adds 1.")}, f"{rust} changes more than"),
+        ):
+            with self.subTest(case=case):
+                kept = {path: (self.root / path).read_bytes() for path in files if (self.root / path).exists()}
+                for path, given in files.items():
+                    (self.root / path).write_bytes(given.encode("utf-8", "surrogateescape"))
+                base = review.key_of(self.git("rev-parse", "origin/main^{tree}"))
+                key = review.key_of(verify.working_tree())
+                self.assertIn(why, review.code_why(base, key))
+                self.assertFalse(review.prose(base, key))
+                for path in files:
+                    (self.root / path).unlink()
+                for path, held in kept.items():
+                    (self.root / path).write_bytes(held)
+        # A mode is the index's where git keeps no file mode, as on Windows, and the file's elsewhere: set both.
+        self.git("update-index", "--chmod=+x", "tools/sample.py")
+        (self.root / "tools/sample.py").chmod(0o755)
+        self.assertIn("tools/sample.py changes its mode", self.why({}))
+
+    def test_a_small_change_of_code_is_read_once_and_says_so(self) -> None:
+        self.change(AFTER)
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        readers = ", ".join(f"{vendor}'s {review.BUG}" for vendor in OTHERS)
+        said = f"   a small code review, read by {readers}: fixes made in this review are not read back, since the"
+        self.assertIn(f"{said} change adds and removes 3 line(s), fewer than {SMALL}", self.console)
+        self.assertEqual(sorted(row["vendor"] for row in self.assert_stamped(out)["reviewers"]), sorted(OTHERS))
+
+    def test_a_small_change_under_crates_keeps_its_house_reviewer_and_no_fix_is_read_back(self) -> None:
+        readers = ", ".join(f"{vendor}'s {review.BUG}" for vendor in OTHERS)
+        self.change({**AFTER, **HOUSED})
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        self.runs.script(AUTHOR, scripted(found_at("crates/sample/src/lib.rs:2")))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"a small code review, read by {readers}, {AUTHOR}'s {review.HOUSE}:", self.console)
+        # A fix in another file than the finding names, which calls for a second reading where a change is not small.
+        fixed = "pub fn one() -> u32 {\n    1\n}\n"
+        self.change({"crates/sample/src/lib.rs": fixed, "crates/sample/src/two.rs": "// two\n"})
+        self.assertEqual(self.main("--fixed", "1")[0], 0)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        held = self.assert_stamped(out)
+        self.assertIn(f"{AUTHOR} does not read again, and the stamp names its fixes as not read back: the change", out)
+        self.assertEqual(len(self.runs.calls), len(review.VENDORS))
+        self.assertEqual([found["n"] for found in held["unread_back"]], [1])
+
+    def test_a_change_with_no_count_of_lines_is_never_small(self) -> None:
+        base = review.key_of(self.git("rev-parse", "origin/main^{tree}"))
+
+        def lines(files: dict[str, bytes]) -> int | None:
+            for path, data in files.items():
+                (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / path).write_bytes(data)
+            return review.small(base, review.key_of(verify.working_tree()))
+
+        self.assertEqual(lines({"tools/sample.py": b"def area(w, h):\n    return abs(w * h)\n"}), 2)
+        self.assertIsNone(lines({"tools/blob.bin": b"\x00\x01\x02"}))
+        (self.root / "tools/blob.bin").unlink()
+        self.assertEqual(lines({}), 2)
+        self.git("update-index", "--chmod=+x", "tools/sample.py")
+        (self.root / "tools/sample.py").chmod(0o755)
+        self.assertIsNone(lines({}))
 
 
 class Stamp(Review):
@@ -2162,12 +2651,15 @@ class Cap(Review):
     are counted over every review of the change, its branch, from the review log."""
 
     # Fixes of the finding FOUND names, tools/sample.py:3; a file no finding names, which calls for a second reading.
-    FIX = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return w * h\n'}
+    # The fix leaves a statement changed, so the change is not text alone, which is read once (#283).
+    FIX = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return h * w\n'}
     EXTRA = {"tools/extra.py": "SIGNED = True\n"}
     REASON = "the issue asks for the unsigned area"
 
     def setUp(self) -> None:
         super().setUp()
+        # The change here is three lines, and what is tested is the cap on readings: the size rule is switched off.
+        self.enterContext(mock.patch.object(review, "SMALL", 0))
         self.again = next(vendor for vendor in OTHERS if vendor not in review.ONCE)
         self.once = next(vendor for vendor in OTHERS if vendor in review.ONCE)
 
@@ -2261,7 +2753,7 @@ class Cap(Review):
         # It is told its own finding of the review the restart dropped.
         self.assertIn(f"tools/sample.py:3: {claim_of(self.again)}", prompt)
         diff = (self.root / re.search(r"^The diff: `([^`]+)`", prompt, re.MULTILINE)[1]).read_text(encoding="utf-8")
-        self.assertIn("-    return abs(w * h)\n+    return w * h\n", diff)
+        self.assertIn("-    return abs(w * h)\n+    return h * w\n", diff)
         self.assertNotIn('+    """The area of a rectangle."""', diff)
         held = self.assert_stamped(out)
         readings = {row["vendor"]: [made["round"] for made in row["readings"]] for row in held["reviewers"]}

@@ -101,7 +101,7 @@ CITATIONS: list[tuple[str, re.Pattern[str]]] = [
 
 
 def block_end(text: str, start: int, nested: bool) -> int:
-    """Where the block comment whose body starts at `start` ends: past its `*/`, or the end of the text."""
+    """Where the block comment whose body starts at `start` ends: past its `*/`, or -1 when it does not end."""
     depth = 1
     for edge in BLOCK_EDGE.finditer(text, start):
         if edge.group() == "*/":
@@ -110,15 +110,49 @@ def block_end(text: str, start: int, nested: bool) -> int:
             depth += 1
         if depth == 0:
             return edge.end()
-    return len(text)
+    return -1
 
 
 def literal_end(text: str, quote: int) -> int:
-    """Where the character literal opening at `quote` ends. A Rust lifetime is a quote with no literal."""
+    """Where the character literal opening at `quote` ends, or -1 when it does not end. A Rust lifetime is a
+    quote with no literal: the answer is then just past the quote."""
     if text.startswith("\\", quote + 1):
         close = text.find("'", quote + 3)
-        return len(text) if close < 0 else close + 1
+        return -1 if close < 0 else close + 1
     return quote + 3 if text.startswith("'", quote + 2) else quote + 1
+
+
+# The kinds of span spans() gives: the two comments, and the three literals a comment's marks may stand in.
+LINE, BLOCK, STRING, RAW, CHARACTER = "line", "block", "string", "raw", "character"
+
+
+def spans(text: str, rust: bool) -> Iterable[tuple[str, int, int, bool]]:
+    """Each comment and each string or character literal of a source file, in turn: its kind, where it starts,
+    where it ends, and whether it ended. One that does not end runs to the end of the text.
+
+    `rust` turns on what Rust has and Slang has not: raw strings, and block comments that nest. A quote that
+    opens no character literal, a Rust lifetime's, is no span. This is the one place that says where a comment
+    or a literal ends: comment_lines() reads the comments from it, and tools/review.py what is left without them.
+    """
+    token = RUST_TOKEN if rust else SLANG_TOKEN
+    position = 0
+    while found := token.search(text, position):
+        start, lead = found.start(), found.group()
+        if lead.startswith("//"):
+            kind, end = LINE, found.end()
+        elif lead == "/*":
+            kind, end = BLOCK, block_end(text, found.end(), nested=rust)
+        elif lead == "'":
+            kind, end = CHARACTER, literal_end(text, start)
+        elif lead == '"':
+            rest = STRING_REST.match(text, found.end())
+            kind, end = STRING, rest.end() if rest else -1
+        else:  # a raw string: it ends at a quote followed by as many hashes as opened it
+            close = text.find('"' + found.group(1), found.end())
+            kind, end = RAW, -1 if close < 0 else close + 1 + len(found.group(1))
+        position = len(text) if end < 0 else end
+        if kind != CHARACTER or position != start + 1:
+            yield kind, start, position, end >= 0
 
 
 def comment_lines(text: str, rust: bool) -> Iterable[tuple[int, str]]:
@@ -126,27 +160,14 @@ def comment_lines(text: str, rust: bool) -> Iterable[tuple[int, str]]:
 
     `rust` turns on what Rust has and Slang has not: raw strings, and block comments that nest.
     """
-    token = RUST_TOKEN if rust else SLANG_TOKEN
     line, position = 1, 0
-    while found := token.search(text, position):
-        start, lead = found.start(), found.group()
+    for kind, start, end, _ in spans(text, rust):
         line += text.count("\n", position, start)
-        if lead.startswith("//"):
-            yield line, lead[2:]
-            end = found.end()
-        elif lead == "/*":
-            end = block_end(text, found.end(), nested=rust)
-            body = text[found.end() : end].removesuffix("*/")
-            for offset, part in enumerate(body.split("\n")):
+        if kind == LINE:
+            yield line, text[start + 2 : end]
+        elif kind == BLOCK:
+            for offset, part in enumerate(text[start + 2 : end].removesuffix("*/").split("\n")):
                 yield line + offset, part
-        elif lead == "'":
-            end = literal_end(text, start)
-        elif lead == '"':
-            rest = STRING_REST.match(text, found.end())
-            end = rest.end() if rest else len(text)
-        else:  # a raw string: it ends at a quote followed by as many hashes as opened it
-            close = text.find('"' + found.group(1), found.end())
-            end = len(text) if close < 0 else close + 1 + len(found.group(1))
         line += text.count("\n", start, end)
         position = end
 

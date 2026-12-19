@@ -97,10 +97,46 @@ no preview; once the tree has moved, no report of the run counts and every previ
 reproduces a finding in the clone --scratch makes, which holds the tree verify passed: an edit to the
 worktree itself moves the tree, and voids the run.
 
-A prose change, one whose every path outside docs/ is a `.md` file outside crates/ and tools/ (a skill, a
-brief, an instruction file), is read by one reviewer, once (Tyler, 2026-12-14): the first vendor of FAST
-that did not write it. Its fixes are not read back, and the stamp lists them as such. A review that began as
-a prose one writes no stamp once the change holds more: --restart reads it with both reviewers.
+Which review a change gets is decided by what it changes, not only by where (Tyler, 2026-12-19, #283), and
+the step that opens a review says which and why on a line that reaches the terminal before any reviewer runs
+(kind()): `a text review`, `a small code review` or `a code review`. A later step prints the line with the rest.
+
+A prose change is text alone: every path outside docs/ is a `.md` file outside crates/ and tools/ (a skill, a
+brief, an instruction file), or a Python or Rust file under crates/ or tools/ that differs only in comments and
+docstrings, a Rust doc comment not among them. It is read by one reviewer, once (Tyler, 2026-12-14): the first
+vendor of FAST that did not write it, and the `house-reviewer` beside it when the change touches crates/, whose
+rulebook is for comments too. Its fixes are not read back, and the stamp lists them as such. A review that began
+as a prose one writes no stamp once the change holds more: --restart reads it with both reviewers. A change that
+is prose now, and of which an earlier review carries on a finding of the other vendor's bug-reviewer, keeps both
+reviewers, so that the finding stays on the stamp (begin()).
+A file under crates/ or tools/ is text only where a test shows it, and whatever the test cannot show is code
+(code_why() names the first such path and why): a file added or removed, of another kind, of another mode, no
+regular file, not UTF-8, or one that does not parse. A Python file is shown by its syntax tree, which holds no
+comment: with each docstring taken out, the tree is the same on both sides (same_python()). The file is read as
+bytes, so the line that says how it is encoded is in what the tree holds. A comment that steers a tool, `# noqa`,
+`# type:` and their kin (STEERS), is no text: in a file that holds one, every token but plain comments and
+docstrings is the same on both sides, so each such comment stays as it is, where it is, and in the file's first
+two lines on the same line (steering()). Nor is a docstring the file's own code may read, but to print it: no
+docstring is taken out of a file that names `__doc__`, `doctest` or their kin any other way, as one that gives
+its docstring to a parser as its usage does (reads_doc()).
+A Rust file is shown by a scan that takes out the plain comments and keeps each string and character literal
+whole (scanned()): what is left is the same on both sides but for blank space, so `a+b` against `a + b` is code.
+A doc comment is no plain comment: it is an attribute to the compiler, a macro is given what it says, and
+rustdoc compiles and runs a code block in it as a test. The scan cannot show that a doc comment is neither, so
+one added, taken out, reworded or made of a plain comment is code (same_rust()).
+
+A small change, one that adds and removes fewer than SMALL lines outside docs/, is read once by each reviewer
+it has, both other vendors' `bug-reviewer` and the `house-reviewer` where it touches crates/: its fixes are not
+read back, whatever calls_for() would say, and the stamp lists them as such. The size is that of the tree as it
+stands when the second reading would be decided, fixes included, and of the tree each reviewer last read
+(spared()): a change whose fixes take it to SMALL lines, and one read at SMALL lines or more that its fixes cut
+down, are held to step 4. A change with a binary file, a file whose mode changes or one that is no regular file is
+never small (small()). Only the fixes are spared: the cap of step 4 is not lowered, so a change made after the
+reading that answers no finding is still read, by --restart, as its second reading. SMALL is 32, the lead's
+reading of the review log by Tyler's rule (2026-12-19, #283): of the 133 second readings in the log to that
+day, the smallest change in which one raised a finding that was then fixed was 32 lines, fixes included, and
+the one second reading of a smaller change, 14 lines, raised one finding, dismissed.
+docs/research/2026-12-19-second-readings-by-size.md has the counts.
 
 What a reviewer is given: the brief; the diff, as a file under local/review/, because a prompt is capped
 (dispatch.MAX_PROMPT) and a worker reads nothing outside the repo; the files it changes; and the issue's
@@ -281,8 +317,9 @@ a line for each change, its branch, with how many times each reviewer read it in
                    A run of another kind than `review` is counted on a line of its own, in no column.
 
 What the review's step prints (#167), as tools/verify.py does and through its held(), live(), state_line() and
-ending(). Besides what reaches the terminal as it comes, above, and a dropped review's dismissals, which no
---status can show once the review is gone, nothing does until the step ends. Then the terminal gets, on exit 0,
+ending(). Besides what reaches the terminal as it comes, above, the line that says which review a change gets as
+one opens, and a dropped review's dismissals, which no --status can show once the review is gone, nothing does
+until the step ends. Then the terminal gets, on exit 0,
 one line of counts: no review is owed, or the stamp stands, with who read, the findings fixed and dismissed, the
 fixes not read back, the waivers and the faults met; each dismissal and fault is under --status. On any other
 code it gets all the step printed, but what reached the terminal already. Either way, then, the state line (the
@@ -301,10 +338,13 @@ a scratch clone is made or found; 1 the review is still open, or something was r
 from __future__ import annotations
 
 import argparse
+import ast
+import codecs
 import contextlib
 import datetime
 import functools
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -314,6 +354,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
+import warnings
 from collections import Counter
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -322,6 +364,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
+import comments  # noqa: E402
 import commits  # noqa: E402
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
@@ -395,8 +438,37 @@ FAST = ("chatgpt", "claude", "gemini")
 ONCE = ("gemini",)
 # What a prose change's paths end in.
 PROSE = ".md"
-# The top-level folders whose files are never prose to a review, whatever they end in.
+# The top-level folders whose files are prose to a review only where a test shows that they differ in text alone.
 CODE = (HOUSED, "tools")
+# The modes of a regular file: a link, a submodule and a file whose mode changes are code.
+REGULAR = ("100644", "100755")
+# What git is told wherever a review counts or compares a change's lines, so that no setting of the repository's
+# or the machine's changes the answer: no outside diff program, no filter, no pairing of renames, one algorithm.
+PLAIN_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--diff-algorithm=myers")
+# The Python nodes whose first statement, when it is a string, is a docstring.
+DOCUMENTED = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+# A Python comment that steers a tool, and so is no text: a lint or a type check held off, the formatter, coverage,
+# the line that says how the file is run or encoded, which the interpreter finds by `coding` after any letters. A
+# comment that only holds one of the words is taken for one.
+STEERS = re.compile(
+    r"#!|#.*?(?:\b(?:noqa|type:|fmt:|pragma|pylint|ruff|mypy|pyright|isort)|coding[:=])", re.IGNORECASE
+)
+# The lines of a Python file in which a line that says how it is run or encoded counts: its place there is kept.
+HEAD_LINES = 2
+# What a Python file reads a docstring by, its own or one it is given: a file that names one keeps its docstrings as
+# code. The last two run and print them.
+READS_DOC = ("__doc__", "getdoc", "get_docstring", "doctest", "pydoc")
+# The blank space between Rust tokens, ASCII's alone.
+BLANK = re.compile(r"[ \t\n\r\x0b\x0c]+")
+# The longest character literal with an escape, `'\u{10FFFF}'`: a longer one is no literal the scan knows.
+ESCAPE_MAX = 12
+# How many lines a change adds and removes, at the least, for its fixes to be read back when they call for it. A
+# change of fewer is read once by each reviewer (Tyler, 2026-12-19, #283): the lead's reading of the review log,
+# as he ruled. Of the 133 second readings in the log to 2026-12-19, the smallest change in which one raised a
+# finding that was then fixed was 32 lines, fixes included (#171); the one second reading of a smaller change, of
+# 14 lines, raised one finding, dismissed. Every size from 32 up has a second reading that raised a finding then
+# fixed, so the log supports no larger size. docs/research/2026-12-19-second-readings-by-size.md has the counts.
+SMALL = 32
 REASON_WORDS = 3
 WAIVED = "waived on the dev's word"
 # What the lead does with a fault a reviewer met: "A worker's fault" in .agents/skills/work-issue/build.md.
@@ -608,7 +680,9 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
     # A row saved before there were two briefs names none, and was a bug-reviewer's, as role() has it.
     bugs = {row.get("vendor") for row in rows if row.get("brief", BUG) == BUG} | set(held.get("waived") or [])
     others = set(VENDORS) - {held.get("author")}
-    if not others <= bugs and not (base and prose(base, key)):
+    # One of them at the least, for prose too: a house-reviewer's reading, the author's vendor's, is no review of
+    # the change by another vendor, and a prose change may touch crates/ and so have one (#283).
+    if not others <= bugs and not (base and prose(base, key) and others & bugs):
         return UNSTAMPED, None
     return STAMPED, held
 
@@ -925,14 +999,269 @@ def housed(start: str, key: str) -> bool:
 
 
 @by_object
-def prose(start: str, key: str) -> bool:
-    """Whether every path that differs between two trees is a `.md` file outside crates/ and tools/.
+def differing(start: str, key: str) -> tuple[tuple[str, str, str, str, str, str], ...]:
+    """Each path that differs between two trees: its path, its mode and object on each side, and its status.
 
-    Renames are not detected, so a file moved out of tools/ or crates/ counts by the path it left as well.
+    Renames are not paired, so a file moved is the path it left, removed, and the path it took, added.
     """
-    names = git("diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", start, key)
-    paths = [path for path in names.split("\0") if path]
-    return bool(paths) and all(path.endswith(PROSE) and path.split("/", 1)[0] not in CODE for path in paths)
+    rows = git("diff", "--raw", "-z", "--no-abbrev", *PLAIN_DIFF, start, key).split("\0")
+    # `--raw -z` gives each file as `:MODE MODE OBJECT OBJECT STATUS`, then its path.
+    heads = (head.lstrip(":").split(" ") for head in rows[0::2] if head)
+    return tuple((path, *head[:5]) for head, path in zip(heads, rows[1::2], strict=False))
+
+
+def prose(start: str, key: str) -> bool:
+    """Whether the change between two trees is text alone, and some path differs: every path a `.md` file outside
+    crates/ and tools/, or a Python or Rust file there that differs only in comments and docstrings. code_why()
+    holds the test, and gives why not."""
+    return bool(differing(start, key)) and not code_why(start, key)
+
+
+@by_object
+def code_why(start: str, key: str) -> str:
+    """Why the change between two trees is code to a review: a clause that names the first path that is not text
+    alone, or cannot be shown to be. Nothing when every path that differs is text, or none differs.
+
+    Outside crates/ and tools/ a `.md` file is text, whatever became of it, and any other file is code. Under
+    them a file is text when it is a Python or a Rust file on both sides, regular and of one mode, and
+    same_python() or same_rust() shows that it differs in text alone: a Python file is given as its bytes, a Rust
+    file as the UTF-8 it must be. So a file moved out of tools/ or crates/ counts by the path it left as well,
+    removed there, and is code.
+    """
+    for path, old_mode, new_mode, old, new, status in differing(start, key):
+        top = path.split("/", 1)[0]
+        if top not in CODE:
+            if path.endswith(PROSE):
+                continue
+            return f"{path} is no `{PROSE}` file"
+        # The two kinds of file such a test reads, by what tools/names.py reads them by.
+        same = {names.NAMED: same_python, names.RUST: same_rust}.get(posixpath.splitext(path)[1])
+        if same is None:
+            return f"{path} is under {top}/, and is neither a Python nor a Rust file"
+        if status != "M":
+            return f"{path} is added or removed"
+        if old_mode != new_mode or old_mode not in REGULAR:
+            return f"{path} changes its mode, or is no regular file"
+        sides = [raw("cat-file", "blob", side) for side in (old, new)]
+        if same is same_rust:
+            try:
+                sides = [side.decode("utf-8") for side in sides]
+            except UnicodeDecodeError:
+                return f"{path} does not read as UTF-8"
+        if not same(*sides):
+            return f"{path} changes more than comments and docstrings, or cannot be shown not to"
+    return ""
+
+
+def reads_doc(tree: ast.AST) -> bool:
+    """Whether the code of a Python tree may read a docstring: it names one of READS_DOC, as a name, an attribute,
+    an import or inside a string, a docstring's own text among them. `__doc__` given to a `print()` is no such
+    reading: what is printed is text. The names are the tree's, as the interpreter decodes them."""
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    prints = [call for call in calls if isinstance(call.func, ast.Name) and call.func.id == "print"]
+    printed = {id(given) for call in prints for given in call.args if isinstance(given, ast.Name)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            named = "" if id(node) in printed else node.id
+        elif isinstance(node, ast.Attribute):
+            named = node.attr
+        elif isinstance(node, ast.alias):
+            named = f"{node.name} {node.asname or ''}"
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            named = node.value
+        else:
+            continue
+        if any(word in named for word in READS_DOC):
+            return True
+    return False
+
+
+def bare(source: bytes) -> tuple[str, list[range]] | None:
+    """The Python `source` as its syntax tree, printed with no docstring and no line number, and the lines each
+    docstring stands on; None when it does not parse, or is nested too deep to print. A comment is in no tree, so
+    two sources with one printing differ in comments, docstrings and layout. The source is read as bytes, as the
+    interpreter reads it, so the line that says how a file is encoded is in what the tree holds: each string and
+    name as that line decodes it.
+
+    A docstring the file's own code may read is no text, since the test cannot show what the code makes of it:
+    where reads_doc() says so, no docstring is taken out, and a change to one is code.
+    """
+    try:
+        with warnings.catch_warnings():
+            # A warning for an escape a string does not know is the author's to read, not the review's to print.
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source)
+        found = []
+        for node in ast.walk(tree):
+            body = node.body if isinstance(node, DOCUMENTED) else None
+            first = body[0] if body else None
+            value = first.value if isinstance(first, ast.Expr) else None
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                found.append((body, first))
+        lines = [range(doc.lineno, (doc.end_lineno or doc.lineno) + 1) for _, doc in found]
+        if not reads_doc(tree):
+            for body, _ in found:
+                del body[0]
+        return ast.dump(tree), lines
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+
+def steering(source: bytes, docstrings: list[range]) -> list[tuple[int, str, int, bool]] | None:
+    """What places each comment of the Python `source` that steers a tool (STEERS): every token of the source, in
+    turn, but a comment that steers none, the end of a line that holds no code, and a docstring, its strings and
+    the end of its statement, which stand on the lines `docstrings` gives. Nothing when no comment steers a tool;
+    None when the source cannot be read into tokens.
+
+    A comment that steers is kept with its line when that is one of the first HEAD_LINES, where alone a line that
+    says how the file is run or encoded counts, and with whether anything stands before it on its line, a
+    docstring too. Two sources with the same tokens have each such comment after the same code and before the
+    same, on a line of its own or at a line's end as it was. So a file that holds one is text only where nothing
+    but plain comments and its docstrings changes: its layout too is kept.
+    """
+    try:
+        tokens = list(tokenize.tokenize(io.BytesIO(source).readline))
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        return None
+    kept, steers = [], False
+    for token in tokens:
+        line = token.start[0]
+        if token.type == tokenize.COMMENT:
+            if STEERS.match(token.string):
+                steers = True
+                after = bool(token.line[: token.start[1]].strip())
+                kept.append((token.type, token.string, line if line <= HEAD_LINES else 0, after))
+        elif token.type in (tokenize.STRING, tokenize.NEWLINE) and any(line in lines for lines in docstrings):
+            continue
+        elif token.type not in (tokenize.NL, tokenize.ENCODING):
+            kept.append((token.type, token.string, 0, False))
+    return kept if steers else []
+
+
+def same_python(old: bytes, new: bytes) -> bool:
+    """Whether two Python sources are shown to differ in comments and docstrings alone: both parse to one tree once
+    each docstring is taken out (bare()), each comment that steers a tool is the same and in the same place
+    (steering()), and both or neither open with the mark of UTF-8, which stands before the line that says how a
+    file is run."""
+    if old.startswith(codecs.BOM_UTF8) != new.startswith(codecs.BOM_UTF8):
+        return False
+    was, now = bare(old), bare(new)
+    if was is None or now is None or was[0] != now[0]:
+        return False
+    placed = steering(old, was[1])
+    return placed is not None and placed == steering(new, now[1])
+
+
+def scanned(source: str) -> list[str] | None:
+    """The Rust `source` with its plain comments taken out; None when a string, a character or a comment in it
+    does not end.
+
+    What is left is the text between the literals and each string and character literal, in turn, a literal kept
+    whole. A comment counts as one blank, as it does to the compiler, and each run of blanks in the text as one: no
+    more is read of the code, so two sources whose tokens are spaced another way do not scan the same. A doc
+    comment is no blank and stays whole, as a literal does: the compiler reads it as an attribute, which a macro
+    is given with what it says, and rustdoc compiles and runs a code block in it as a test. The scan cannot show
+    that a doc comment is neither, so one added, taken out or reworded is a change to the code.
+    tools/check/comments.py's spans() says where each comment and literal ends, as it does for the comment
+    checks. tools/names.py's rust_tokens() reads the same marks for a name lookup and keeps less than this needs:
+    each number as `0`, each character as `''`, a string with its blanks run together.
+    """
+    code: list[str] = []
+    text: list[str] = []
+    at = 0
+    for what, start, end, ended in comments.spans(source, rust=True):
+        if not ended or (what == comments.CHARACTER and end - start > ESCAPE_MAX):
+            return None
+        text.append(source[at:start])
+        span = source[start:end]
+        # `////` and `/***` open plain comments, and `/**/` is an empty one; `///*` opens a doc comment.
+        line_doc = span.startswith("//!") or (span.startswith("///") and span[3:4] != "/")
+        block_doc = span.startswith("/*!") or (span.startswith("/**") and span[3:4] not in ("*", "/"))
+        doc = line_doc if what == comments.LINE else block_doc
+        if what in (comments.LINE, comments.BLOCK) and not doc:
+            text.append(" ")
+        else:
+            code.extend((BLANK.sub(" ", "".join(text)), span))
+            text.clear()
+        at = end
+    text.append(source[at:])
+    code.append(BLANK.sub(" ", "".join(text)))
+    code[0] = code[0].lstrip(" ")
+    code[-1] = code[-1].rstrip(" ")
+    return code
+
+
+def same_rust(old: str, new: str) -> bool:
+    """Whether two Rust sources are shown to differ in plain comments alone: both scan, to the same code, each
+    literal and each doc comment in it as it was (scanned())."""
+    was = scanned(old)
+    return was is not None and was == scanned(new)
+
+
+@by_object
+def small(start: str, key: str) -> int | None:
+    """How many lines the change between two trees adds and removes, when that is fewer than SMALL; else None.
+
+    None too for a change whose size no count of lines gives: one with a binary file, a file whose mode changes,
+    or one that is no regular file on a side it has.
+    """
+    for _, old_mode, new_mode, _, _, status in differing(start, key):
+        modes = [mode for mode in (old_mode, new_mode) if mode != "000000"]
+        if status not in ("A", "M", "D") or len(set(modes)) != 1 or modes[0] not in REGULAR:
+            return None
+    lines = 0
+    for row in git("diff", "--numstat", "-z", *PLAIN_DIFF, start, key).split("\0"):
+        if row:
+            added, removed, _ = row.split("\t", 2)
+            if added == "-":
+                return None
+            lines += int(added) + int(removed)
+    return lines if lines < SMALL else None
+
+
+def spared(state: dict, live: list[str], base: str, key: str) -> int | None:
+    """How many lines the change from `base` to `key` adds and removes, when it is a small change whose fixes are
+    not read back; else None. It is small as it stands, and so was the change each live reviewer last read: one
+    read at SMALL lines or more, or as a tree no record names, is held to calls_for() though its fixes cut it down."""
+    lines = small(base, key)
+    for vendor in live if lines is not None else ():
+        readings = state["reviewers"][vendor]["readings"]
+        read = (readings[-1].get("key") or "") if readings else ""
+        was = (readings[-1].get("base") or state["base"]) if readings else ""
+        if readings and not (is_tree(read) and is_tree(was) and small(was, read) is not None):
+            return None
+    return lines
+
+
+def kind(state: dict, base: str, key: str) -> str:
+    """The line that says which review the change from `base` to `key` gets in the review `state`, who reads it,
+    and why: a text review, a small code review or a code review. step() prints it, as a review opens before a
+    reviewer runs. It gives each kind's rule and promises no reading: step 4 and the cap decide those."""
+    reviewers = state["reviewers"]
+    who = ", ".join(f"{vendor}'s {role(reviewer)}" for vendor, reviewer in reviewers.items())
+    why = code_why(base, key)
+    if not why:
+        folders = " and ".join(f"{top}/" for top in CODE)
+        return (
+            f"a text review, read by {who}: a reviewer reads the change once at the most, and its fixes are not read "
+            f"back, since every path it changes outside {UNREVIEWED}/ is a `{PROSE}` file outside {folders}, or a "
+            "Python or Rust file that differs only in comments and docstrings"
+        )
+    lines = spared(state, [vendor for vendor, reviewer in reviewers.items() if not reviewer["waived"]], base, key)
+    if lines is not None:
+        return (
+            f"a small code review, read by {who}: fixes made in this review are not read back, since the change "
+            f"adds and removes {lines} line(s), fewer than {SMALL}, and no reviewer read it larger. It is code "
+            f"since {why}"
+        )
+    if small(base, key) is not None:
+        size = f"a reviewer read it at {SMALL} lines or more, or as a tree no record names"
+    else:
+        size = f"it adds and removes {SMALL} lines or more, or holds a file with no count of lines"
+    return (
+        f"a code review, read by {who}: its fixes are read back when they call for it, a reviewer reading twice at "
+        f"the most, since {why}, and {size}"
+    )
 
 
 def issue_text(number: int | None) -> tuple[str, str]:
@@ -2226,14 +2555,18 @@ def begin(args: argparse.Namespace, base: str, key: str, replaced: dict | None =
         print(f"review: the review log could not be read ({error}), so how often each reviewer has read this change")
         print("   is not known, and no review starts")
         return 1
-    light = prose(base, key)
+    before, carried, reviews = earlier(records, here, replaced)
+    reader = next(vendor for vendor in FAST if vendor != author)
+    # A change that is prose now and was more when an earlier review read it keeps each bug-reviewer a finding of
+    # that review is carried on from: a fix of its own that nobody read back stays on the stamp (#283).
+    owed = {found["vendor"] for found in carried if found["brief"] == BUG and found["vendor"] != author}
+    light = prose(base, key) and owed <= {reader}
     if light:
-        briefs = {next(vendor for vendor in FAST if vendor != author): BUG}
+        briefs = {reader: BUG}
     else:
         briefs = {vendor: BUG for vendor in VENDORS if vendor != author}
     if housed(base, key):
         briefs[author] = HOUSE
-    before, carried, reviews = earlier(records, here, replaced)
     reviewers: dict[str, dict] = {}
     for vendor, runs in briefs.items():
         tier, _ = brief(runs)
@@ -2540,11 +2873,16 @@ def step(args: argparse.Namespace, tree: str) -> int:
             return started
         state = started
         print(f"== review {state['id']}: {state['author']} wrote the change")
+        # Which review it gets, where the lead sees it before a reviewer runs.
+        with verify.live():
+            print(f"   {kind(state, base, key)}")
     elif args.author and args.author != state["author"]:
         print(f"review: review {state['id']} is open with {state['author']} as the author: --restart to change it")
         return 2
     elif not capped_move(state, base, key) and elsewhere(state, base):
         return 1
+    else:
+        print(f"   {kind(state, base, key)}")
     reviewers = state["reviewers"]
     if state.get("prose") and not prose(base, key):
         print(
@@ -2636,8 +2974,17 @@ def step(args: argparse.Namespace, tree: str) -> int:
             "be read back. It is another change: --restart reads what changed since each reviewer read"
         )
         return 1
-    # A prose change is read once: its fixes are not read back, and the stamp lists them as such.
-    behind = [] if state.get("prose") else [vendor for vendor in live if stale_for(state, vendor, key)]
+    # A prose change is read once, and so is a small one: its fixes are not read back, and the stamp lists them as
+    # such. A small one is measured here, with its fixes in it, and as each reviewer read it.
+    few = None if state.get("prose") else spared(state, live, base, key)
+    once = state.get("prose") or few is not None
+    behind = [] if once else [vendor for vendor in live if stale_for(state, vendor, key)]
+    if few is not None:
+        for vendor in sorted({found["vendor"] for found in pending} & set(live)):
+            print(
+                f"   {vendor} does not read again, and the stamp names its fixes as not read back: the change adds "
+                f"and removes {few} line(s), fewer than {SMALL}"
+            )
     if behind:
         # A reviewer whose findings were all dismissed has nothing of its own to read back.
         raised = {found["vendor"] for found in state["findings"] if found["outcome"] == "fixed"}

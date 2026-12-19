@@ -224,6 +224,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **reviewer** — a worker that reads a change and reports findings.
 - **reading** — one pass by one reviewer over a diff. A reviewer reads a change twice at most, across every
   review of its branch, a restart included (Tyler, 2026-12-18, issue #263). Not: review round.
+- **second reading** — the reading of a change that a reviewer makes after its first one: round 2 of its record in the review log, which the cap allows once. It is not a follow-up, which is a reviewer's run after its tries and part of the same reading.
 - **try** — a script a reviewer asks for before its report (`Try N:`), run once in a sandboxed clone of the tree it reads: `passed`, `failed`, `broke`, `timed out` or `not run`. No model runs during a try.
 - **follow-up** — a reviewer's second run after its tries, given its first report and each try's outcome, and no other reviewer's investigation. Its report is the reading's; it is one attempt, neither a retry nor a failure.
 - **file list** — the file a `bug-reviewer` is given for one reading: every path of the tree that reading reads,
