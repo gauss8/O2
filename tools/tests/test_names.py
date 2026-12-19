@@ -638,6 +638,512 @@ class NamesList(Scratch):
         self.assertEqual(set(names.of_tree(tree, asked, keep=False)), {"tools/issue.py", "tools/idle.py"})
 
 
+# A scratch crate for the Rust lookup: a call from another module and from another crate, a renamed import, two
+# types with a method `len`, a trait with two impls, a macro's input and a cfg.
+CRATE = {
+    "Cargo.toml": '[workspace]\nmembers = ["crates/demo"]\n',
+    "crates/demo/Cargo.toml": '[package]\nname = "demo"\n\n[dependencies]\nserde = "1"\n',
+    "crates/demo/src/lib.rs": """\
+#[macro_use]
+mod util;
+mod shapes;
+pub mod helpers;
+
+pub use shapes::{Area, Square};
+
+use crate::util::total as sum_of;
+
+pub fn run(items: &[Square]) -> f32 {
+    let first = util::total(items);
+    first + sum_of(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs() {
+        assert_eq!(run(&[]), 0.0);
+        my_macro!(util::total(&[]));
+    }
+}
+""",
+    "crates/demo/src/shapes.rs": """\
+/// The area: `Square(1.0).area()` in a doc test is not read.
+pub trait Area {
+    fn area(&self) -> f32;
+}
+
+pub struct Square(pub f32);
+pub struct Circle(pub f32);
+
+impl Square {
+    pub fn len(&self) -> f32 { self.0 }
+    pub fn double(&self) -> f32 { self.len() * 2.0 }
+}
+
+impl Circle {
+    pub fn len(&self) -> f32 { self.0 * 3.0 }
+}
+
+impl Area for Square {
+    fn area(&self) -> f32 { self.len() * self.len() }
+}
+
+impl Area for Circle {
+    fn area(&self) -> f32 { self.0 }
+}
+
+pub fn of<S: Area>(shape: &S) -> f32 {
+    shape.area() + S::area(shape) + Area::area(shape)
+}
+""",
+    "crates/demo/src/util.rs": """\
+use crate::shapes::Square;
+
+macro_rules! my_macro { ($e:expr) => { $e }; }
+
+pub fn total(items: &[Square]) -> f32 {
+    let len = items.len() as f32;
+    items.iter().map(|s| s.len()).sum::<f32>() + len
+}
+""",
+    "crates/demo/src/helpers.rs": """\
+pub fn twice(items: &[crate::shapes::Square]) -> f32 {
+    crate::util::total(items) * 2.0
+}
+
+pub fn doubled(square: &crate::shapes::Square) -> f32 {
+    square.double()
+}
+""",
+    "crates/demo/tests/outside.rs": """\
+use demo::{run, Square};
+use demo::helpers::twice as two;
+
+#[test]
+fn outside() {
+    let s = Square(1.0);
+    run(&[s]);
+    two(&[]);
+}
+""",
+}
+
+
+class RustRows(Scratch):
+    """What a lookup says of the Rust files of a working tree, and what the names list and folder give a review."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for path, text in CRATE.items():
+            self.put(path, text)
+
+    def rows(self, asked: str) -> list[str]:
+        """The Rust part of a lookup of `asked`, a line each."""
+        out = names.lookup(asked)
+        return out[out.index("rust names of the working tree, ") :].splitlines()
+
+    def test_a_call_from_another_module_and_another_crate_and_under_another_name_is_for_sure(self) -> None:
+        rows = self.rows("total")
+        self.assertTrue(rows[0].startswith("rust names of the working tree, 5 Rust files in 2 crate roots, hash "))
+        self.assertIn(
+            "total crates/demo/src/util.rs:5 defined in module demo::util: pub fn total(items: &[Square]) -> f32", rows
+        )
+        sure = "-> crates/demo/src/util.rs:5"
+        self.assertIn(f"total crates/demo/src/lib.rs:8 import: use crate::util::total {sure}", rows)
+        self.assertIn(f"total crates/demo/src/lib.rs:11 call in run: util::total {sure}", rows)
+        self.assertIn(f"total crates/demo/src/lib.rs:12 call in run: sum_of, as `sum_of` {sure}", rows)
+        self.assertIn(f"total crates/demo/src/helpers.rs:2 call in twice: crate::util::total {sure}", rows)
+        self.assertEqual(rows[-1], "6 rows for total in Rust: 1 defined, 4 for sure, 1 possible, 0 by name alone")
+        twice = self.rows("twice")
+        self.assertIn(
+            "twice crates/demo/tests/outside.rs:8 call in outside: two, as `two` -> crates/demo/src/helpers.rs:1",
+            twice,
+        )
+
+    def test_two_types_with_one_method_name_are_told_apart_where_the_type_is_known(self) -> None:
+        rows = self.rows("len")
+        square, circle = "crates/demo/src/shapes.rs:10", "crates/demo/src/shapes.rs:15"
+        self.assertIn(f"len {square} defined in impl Square of module demo::shapes: pub fn len(&self) -> f32", rows)
+        self.assertIn(f"len {circle} defined in impl Circle of module demo::shapes: pub fn len(&self) -> f32", rows)
+        self.assertIn(f"len crates/demo/src/shapes.rs:11 call in Square::double: self.len -> {square}", rows)
+        self.assertIn(f"len crates/demo/src/shapes.rs:19 call in Square::area: self.len -> {square}", rows)
+        maybe = f"-> possibly {square}, {circle} (the receiver's type is not read)"
+        self.assertIn(f"len crates/demo/src/util.rs:6 call in total: .len {maybe}", rows)
+        self.assertIn(f"len crates/demo/src/util.rs:7 call in total: .len {maybe}", rows)
+        self.assertIn("2 definitions share the name: `OWNER.len` keeps to one", rows)
+        # `let len` and its use are the function's own: no row.
+        self.assertFalse([row for row in rows if "util.rs:6 use" in row or "util.rs:7 use" in row], rows)
+        self.assertIn("a function's own variable or argument, or a name of the prelude, so not a row: 1 uses", rows)
+        circles = self.rows("Circle.len")
+        self.assertNotIn(f"len {square} defined", "\n".join(circles))
+        self.assertIn("traced to another definition of the name, so not a row: 3 uses", circles)
+        self.assertIn(f"len crates/demo/src/util.rs:6 call in total: .len -> possibly {circle} (the receiver's type "
+                      "is not read; or 1 other definitions)", circles)
+
+    def test_a_trait_call_is_for_sure_to_the_trait_and_possible_to_each_impl(self) -> None:
+        declared, square, circle = (f"crates/demo/src/shapes.rs:{line}" for line in (3, 19, 23))
+        rows = self.rows("area")
+        self.assertIn(f"area {declared} defined in trait Area of module demo::shapes: fn area(&self) -> f32", rows)
+        self.assertIn(f"area crates/demo/src/shapes.rs:27 call in of: .area -> possibly {declared}, {square}, "
+                      f"{circle} (the receiver's type is not read)", rows)
+        self.assertIn(f"area {square} defined in impl Area for Square of module demo::shapes: fn area(&self) -> f32",
+                      rows)
+        three = f"{declared}, {square}, {circle}"
+        self.assertIn(f"area crates/demo/src/shapes.rs:27 call in of: Area::area -> possibly {three} "
+                      "(the type it is called on is not read)", rows)
+        self.assertIn(f"area crates/demo/src/shapes.rs:27 call in of: S::area -> possibly {three} "
+                      "(the type before it is not read)", rows)
+        trait = self.rows("Area.area")
+        self.assertIn(f"area crates/demo/src/shapes.rs:27 call in of: Area::area -> {declared} "
+                      "(the type it is called on is not read; or 2 other definitions)", trait)
+
+    def test_a_macro_s_input_a_cfg_and_what_is_not_read_are_each_marked(self) -> None:
+        rows = self.rows("total")
+        self.assertIn(
+            "total crates/demo/src/lib.rs:22 call in runs: util::total -> possibly crates/demo/src/util.rs:5 "
+            "(inside the input of my_macro!; under #[cfg(test)])",
+            rows,
+        )
+        self.assertIn("under a cfg, so not in every build: 1 rows", rows)
+        self.assertIn("macros whose expansion is not read, so a call one makes has no row: my_macro! 1", rows)
+        self.assertIn("a doc test, a closure's argument, a field and an enum's variant are not read for names", rows)
+        macro = self.rows("my_macro")
+        self.assertIn("my_macro crates/demo/src/lib.rs:22 macro in runs: my_macro! -> crates/demo/src/util.rs:3 "
+                      "(under #[cfg(test)])", macro)
+        self.put("crates/demo/src/broken.rs", "fn total( {\n")
+        self.put("crates/demo/src/loose.rs", "fn loose() { crate::util::total(&[]); }\n")
+        out = names.lookup("total")
+        self.assertIn("Rust that does not read, so no use inside it has a row: crates/demo/src/broken.rs", out)
+        alone = "Rust that no crate's root reaches by `mod`, read as a crate of its own: crates/demo/src/loose.rs"
+        self.assertIn(alone, out)
+        self.assertTrue(out.rstrip("\n").endswith(", and a file above was not read: that is not no caller"), out)
+
+    def test_a_trait_method_rust_calls_unnamed_says_so(self) -> None:
+        self.put("crates/demo/src/util.rs", CRATE["crates/demo/src/util.rs"] + "\nimpl std::fmt::Display for Square {\n"
+                 "    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, \"\") }\n}\n")
+        rows = self.rows("fmt")
+        self.assertIn("a call Rust makes where no name is written (`?`, an operator, `{}` in a format, a `for` loop, "
+                      "a scope's end) has no row, and `fmt` is a name such a call has", rows)
+
+    def test_the_python_rows_are_the_same_with_a_crate_beside_them(self) -> None:
+        python = names.lookup("asked")
+        self.assertNotIn("rust names of", python)
+        self.assertIn("not Python, so a use in one has no row: 8 files (.rs 5, .toml 2, no ending 1)", python)
+
+    def test_two_worktrees_at_one_commit_and_a_rename_or_a_deletion_each_give_their_own_rows(self) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "first")
+        other = self.root.parent / "other"
+        self.git("worktree", "add", "-q", str(other), "-b", "other")
+        self.put("crates/demo/src/helpers.rs", CRATE["crates/demo/src/helpers.rs"] + "pub fn here() { total(&[]); }\n")
+        self.put("crates/demo/src/helpers.rs", "use crate::util::total;\n" + CRATE["crates/demo/src/helpers.rs"]
+                 + "pub fn there() { total(&[]); }\n", other)
+        here = "\n".join(self.rows("total"))
+        self.use(other)
+        there = "\n".join(self.rows("total"))
+        self.assertIn("total crates/demo/src/helpers.rs:8 call in here: total, by name alone", here)
+        self.assertNotIn("in there", here)
+        self.assertIn("total crates/demo/src/helpers.rs:9 call in there: total -> crates/demo/src/util.rs:5", there)
+        self.assertNotIn("in here", there)
+        self.use(self.root)
+        lib = CRATE["crates/demo/src/lib.rs"].replace("pub mod helpers;", "pub mod helping;")
+        self.put("crates/demo/src/lib.rs", lib)
+        (self.root / "crates/demo/src/helpers.rs").rename(self.root / "crates/demo/src/helping.rs")
+        (self.root / "crates/demo/tests/outside.rs").unlink()
+        moved = "\n".join(self.rows("total"))
+        sure = "crate::util::total -> crates/demo/src/util.rs:5"
+        self.assertIn(f"total crates/demo/src/helping.rs:2 call in twice: {sure}", moved)
+        self.assertNotIn("helpers.rs", moved)
+        self.assertNotIn("outside.rs", "\n".join(self.rows("twice")))
+        with mock.patch.object(names, "KEPT", f"{names.FOLDER}/none.json"):
+            self.assertEqual(names.lookup("total", keep=False), names.lookup("total"))
+
+    def test_a_removed_method_and_a_changed_re_export_keep_their_callers_in_the_names_list(self) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "first")
+        start = self.git("rev-parse", "HEAD^{tree}")
+        shapes = CRATE["crates/demo/src/shapes.rs"].replace(
+            "    pub fn double(&self) -> f32 { self.len() * 2.0 }\n", "")
+        self.put("crates/demo/src/shapes.rs", shapes)
+        self.put("crates/demo/src/lib.rs", CRATE["crates/demo/src/lib.rs"].replace("{Area, Square}", "Area"))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "second")
+        key = self.git("rev-parse", "HEAD^{tree}")
+        listed, count = review.names_list(start, key)
+        rows = listed.splitlines()
+        self.assertIn("Rust names whose definition or `use` the diff changes: Area, Square, double. For each, the rows "
+                      "tools/names.py prints of the Rust files: each definition, then each place that may use it", rows)
+        self.assertIn("double crates/demo/src/helpers.rs:6 call in doubled: .double, by name alone", rows)
+        self.assertIn("no Rust file here defines `double`: a row is a call of the name, which may be of anything", rows)
+        self.assertIn("Square crates/demo/tests/outside.rs:1 import: use demo::Square, by name alone", rows)
+        sure = "use crate::shapes::Square -> crates/demo/src/shapes.rs:6"
+        self.assertIn(f"Square crates/demo/src/util.rs:1 import: {sure}", rows)
+        self.assertIn("changed and neither Python nor Rust, so a name it holds has no rows: none", rows)
+        self.assertEqual(rows[-1], f"end of the names list: {count} rows")
+        sources = names.of_tree(key, rust=True)
+        self.assertEqual(review.names_list(start, key, sources), (listed, count))
+        tree = names.RustTree(sources)
+        folder, _ = names.write_folder(names.Tree(sources), f"tree {key}", key[:12], [], tree, f"tree {key}")
+        kept = (folder / "total.txt").read_text(encoding="utf-8")
+        sure = "crate::util::total -> crates/demo/src/util.rs:5"
+        self.assertIn(f"total crates/demo/src/helpers.rs:2 call in twice: {sure}", kept)
+        index = (folder / names.INDEX).read_text(encoding="utf-8")
+        self.assertIn("names a Python or a Rust file defines", index.splitlines()[0])
+        self.assertIn("Square", index.splitlines())
+        # The folder a Python-only reading wrote for this tree is written again with the Rust names.
+        self.assertEqual(names.write_folder(names.Tree(sources), "t", "py-only", [])[0].name, "py-only")
+        self.assertNotIn("Square", (folder.parent / "py-only" / names.INDEX).read_text(encoding="utf-8"))
+        names.write_folder(names.Tree(sources), "t", "py-only", [], tree, "t")
+        self.assertIn("Square", (folder.parent / "py-only" / names.INDEX).read_text(encoding="utf-8").splitlines())
+
+
+def rust(sources: dict[str, str], asked: str) -> list[str]:
+    """The Rust rows for `asked` of sources held in memory, a line each: a crate `edge`, and `sources` beside it."""
+    given = {"Cargo.toml": '[package]\nname = "edge"\n', **sources}
+    files = {
+        path: names.manifest_facts(text.encode()) if path.endswith("Cargo.toml") else names.rust_facts_of(text.encode())
+        for path, text in given.items()
+    }
+    return names.rust_answer(asked, names.RustTree(files), "a tree").splitlines()
+
+    def test_a_glob_re_export_removed_names_what_it_brought_in(self) -> None:
+        lib = CRATE["crates/demo/src/lib.rs"]
+        self.put("crates/demo/src/lib.rs", lib.replace("pub mod helpers;", "mod helpers;\npub use helpers::*;"))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "first")
+        start = self.git("rev-parse", "HEAD^{tree}")
+        self.put("crates/demo/src/lib.rs", lib.replace("pub mod helpers;", "mod helpers;"))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "second")
+        listed, _ = review.names_list(start, self.git("rev-parse", "HEAD^{tree}"))
+        self.assertIn("Rust names whose definition or `use` the diff changes: doubled, helpers, twice. For each, the "
+                      "rows tools/names.py prints of the Rust files: each definition, then each place that may use it",
+                      listed.splitlines())
+
+
+class RustEdges(unittest.TestCase):
+    """The cases the design review and the landing gate's review gave the Rust reading, each held to what rustc does."""
+
+    def test_a_removed_definition_leaves_its_callers_under_another_name_and_its_macro_calls(self) -> None:
+        lib = "mod a;\nuse crate::a::gone as other;\npub fn run() {\n    other();\n    gone_macro!(1);\n}\n"
+        sources = {"src/lib.rs": lib, "src/a.rs": "pub fn kept() {}\n"}
+        gone = rust(sources, "gone")
+        self.assertIn("gone src/lib.rs:4 call in run: other, as `other`, by name alone", gone)
+        self.assertIn("gone src/lib.rs:2 import: use crate::a::gone, by name alone", gone)
+        self.assertIn("gone_macro src/lib.rs:5 macro in run: gone_macro!, by name alone", rust(sources, "gone_macro"))
+
+    def test_a_module_s_uses_reach_its_mod_line(self) -> None:
+        sources = {"src/lib.rs": "mod a;\npub fn run() {\n    a::kept();\n}\n", "src/a.rs": "pub fn kept() {}\n"}
+        rows = rust(sources, "a")
+        self.assertIn("a src/lib.rs:1 defined in module edge: mod a", rows)
+        self.assertIn("a src/lib.rs:3 use in run: a -> src/lib.rs:1", rows)
+
+    def test_two_methods_of_one_name_keep_their_own_arguments_and_an_argument_is_no_use(self) -> None:
+        lib = (
+            "pub fn helper() {}\npub struct A;\npub struct B;\nimpl A {\n"
+            "    pub fn run(&self, helper: u32) -> u32 {\n        helper\n    }\n}\n"
+            "impl B {\n    pub fn run(&self) {\n        helper();\n    }\n}\n"
+        )
+        rows = rust({"src/lib.rs": lib}, "helper")
+        self.assertIn("helper src/lib.rs:11 call in B::run: helper -> src/lib.rs:1", rows)
+        self.assertFalse([row for row in rows if "lib.rs:5 " in row or "lib.rs:6 " in row], rows)
+
+    def test_a_let_hides_a_function_only_after_its_own_line(self) -> None:
+        lib = "pub fn scene() -> u32 {\n    1\n}\npub fn go() -> u32 {\n    let scene = scene();\n    scene\n}\n"
+        rows = rust({"src/lib.rs": lib}, "scene")
+        self.assertIn("scene src/lib.rs:5 call in go: scene -> src/lib.rs:1", rows)
+        self.assertFalse([row for row in rows if "lib.rs:6 " in row], rows)
+
+    def test_a_method_with_a_closure_s_bound_takes_self(self) -> None:
+        lib = "pub struct S;\nimpl S {\n    pub fn visit<F: Fn()>(&self, f: F) {\n        f()\n    }\n}\n"
+        lib += "pub fn go(s: &S) {\n    s.visit(|| {});\n}\n"
+        rows = rust({"src/lib.rs": lib}, "visit")
+        self.assertIn(
+            "visit src/lib.rs:8 call in go: .visit -> possibly src/lib.rs:3 (the receiver's type is not read)", rows
+        )
+
+    def test_a_cfg_keeps_its_values_and_two_definitions_under_two_cfgs_are_each_possible(self) -> None:
+        lib = (
+            '#[cfg(target_os = "windows")]\npub fn open() {}\n#[cfg(target_os = "linux")]\npub fn open() {}\n'
+            "pub fn go() {\n    open();\n}\n"
+        )
+        rows = rust({"src/lib.rs": lib}, "open")
+        windows = 'under #[cfg(target_os = "windows")]: pub fn open()'
+        self.assertIn(f"open src/lib.rs:2 defined in module edge, {windows}", rows)
+        self.assertIn(
+            "open src/lib.rs:6 call in go: open -> possibly src/lib.rs:2, src/lib.rs:4 "
+            "(the definitions are under different cfgs)",
+            rows,
+        )
+
+    def test_a_cfg_on_a_file_s_mod_on_an_import_and_on_a_statement_each_show(self) -> None:
+        lib = (
+            "#[cfg(test)]\nmod props;\nmod mock;\n#[cfg(test)]\nuse crate::mock::sleep;\n#[cfg(not(test))]\n"
+            "use std::thread::sleep;\npub fn go() {\n    sleep();\n    #[cfg(test)]\n    go();\n}\n"
+        )
+        sources = {"src/lib.rs": lib, "src/props.rs": "pub fn surface() {}\n", "src/mock.rs": "pub fn sleep() {}\n"}
+        self.assertIn(
+            "surface src/props.rs:1 defined in module edge::props, under #[cfg(test)]: pub fn surface()",
+            rust(sources, "surface"),
+        )
+        sleep = rust(sources, "sleep")
+        self.assertIn("sleep src/lib.rs:9 call in go: sleep -> possibly src/mock.rs:1 (its imports are under different "
+                      "cfgs)", sleep)
+        self.assertIn("a cfg on a statement or an expression, which no row says: 1", sleep)
+
+    def test_a_path_attribute_is_no_cfg(self) -> None:
+        rows = rust({"src/lib.rs": '#[path = "other.rs"]\nmod moved;\n', "src/other.rs": "pub fn x() {}\n"}, "moved")
+        self.assertIn("moved src/lib.rs:2 defined in module edge: mod moved", rows)
+        self.assertIn("Rust that no crate's root reaches by `mod`, read as a crate of its own: src/other.rs", rows)
+
+    def test_a_module_imported_as_self_under_another_name_and_a_glob_inside_one_function(self) -> None:
+        lib = (
+            "mod a;\nmod m1;\nuse crate::a::{self as u};\npub fn foo() {}\n"
+            "pub fn first() {\n    use crate::m1::*;\n    foo();\n}\n"
+            "pub fn second() {\n    foo();\n    u::total();\n}\n"
+        )
+        sources = {"src/lib.rs": lib, "src/a.rs": "pub fn total() {}\n", "src/m1.rs": "pub fn foo() {}\n"}
+        self.assertIn("total src/lib.rs:11 call in second: u::total -> src/a.rs:1", rust(sources, "total"))
+        foo = rust(sources, "foo")
+        self.assertIn("foo src/lib.rs:7 call in first: foo -> src/m1.rs:1", foo)
+        self.assertIn("foo src/lib.rs:10 call in second: foo -> src/lib.rs:4", foo)
+
+    def test_a_dependency_renamed_in_its_manifest_reaches_the_workspace_library(self) -> None:
+        sources = {
+            "Cargo.toml": "[workspace]\n",
+            "engine/Cargo.toml": '[package]\nname = "o2-engine"\n',
+            "engine/src/lib.rs": "pub fn version() {}\n",
+            "app/Cargo.toml": '[package]\nname = "app"\n\n[dependencies]\n'
+            'engine = { package = "o2-engine", path = "../engine" }\n',
+            "app/src/main.rs": "fn main() {\n    engine::version();\n}\n",
+        }
+        self.assertIn("version app/src/main.rs:2 call in main: engine::version -> engine/src/lib.rs:1",
+                      rust(sources, "version"))
+
+    def test_a_raw_name_a_name_with_a_wide_digit_and_a_glob_with_no_path_are_read(self) -> None:
+        rows = rust({"src/lib.rs": "pub fn r#type() {}\npub fn go() {\n    r#type();\n}\n"}, "type")
+        self.assertIn("type src/lib.rs:3 call in go: type -> src/lib.rs:1", rows)
+        self.assertIsNotNone(names.rust_facts_of("fn f\uff11() {}\n".encode()))
+        lib = (
+            "macro_rules! ignore { ($($t:tt)*) => {} }\nignore! { use *; }\npub struct S;\n"
+            "impl Default for S {\n    fn default() -> Self {\n        S\n    }\n}\n"
+        )
+        self.assertTrue(rust({"src/lib.rs": lib}, "default")[-1].startswith("1 rows for default in Rust"))
+
+    def test_a_turbofish_method_and_a_field_reach_no_free_function_and_a_test_root_s_module_is_found(self) -> None:
+        lib = (
+            "pub fn parse() -> u32 {\n    0\n}\npub struct Count {\n    pub parse: u32,\n}\n"
+            "pub fn read(text: &str, count: Count) -> u32 {\n    text.parse::<u32>().unwrap_or(count.parse)\n}\n"
+        )
+        rows = rust({"src/lib.rs": lib}, "parse")
+        self.assertFalse([row for row in rows if "lib.rs:8 " in row], rows)
+        self.assertIn("traced outside this tree's definitions, so not a row: a type outside the workspace 1", rows)
+        sources = {
+            "tests/common/mod.rs": "pub fn setup() {}\n",
+            "tests/uses.rs": "mod common;\n\n#[test]\nfn uses() {\n    common::setup();\n}\n",
+        }
+        setup = rust(sources, "setup")
+        self.assertIn("setup tests/uses.rs:5 call in uses: common::setup -> tests/common/mod.rs:1", setup)
+        self.assertFalse([row for row in setup if "no crate's root reaches" in row], setup)
+
+    def test_a_let_is_seen_from_its_end_to_its_block_s_and_an_argument_in_its_body(self) -> None:
+        lib = (
+            "pub fn scene() {}\npub fn work() {}\npub fn go() {\n    let scene =\n        scene();\n"
+            "    {\n        let work = 1;\n    }\n    work();\n}\npub fn take(scene: fn()) { scene(); }\n"
+        )
+        rows = rust({"src/lib.rs": lib}, "scene")
+        self.assertIn("scene src/lib.rs:5 call in go: scene -> src/lib.rs:1", rows)
+        self.assertFalse([row for row in rows if "lib.rs:11 " in row], rows)
+        self.assertIn("work src/lib.rs:9 call in go: work -> src/lib.rs:2", rust({"src/lib.rs": lib}, "work"))
+
+    def test_a_value_does_not_hide_a_module_and_a_field_s_label_is_no_use_of_one(self) -> None:
+        lib = (
+            "mod stats;\npub struct V {\n    pub stats: u32,\n}\npub fn go() -> V {\n    let stats = 1;\n"
+            "    stats::complain();\n    V { stats: 1 }\n}\n"
+        )
+        sources = {"src/lib.rs": lib, "src/stats.rs": "pub fn complain() {}\n"}
+        self.assertIn("complain src/lib.rs:7 call in go: stats::complain -> src/stats.rs:1", rust(sources, "complain"))
+        self.assertFalse([row for row in rust(sources, "stats") if "lib.rs:8 " in row])
+
+    def test_methods_on_one_line_an_underscored_argument_and_a_raw_for_are_kept_apart(self) -> None:
+        lib = (
+            "pub fn helper() {}\npub struct A;\npub struct B;\n"
+            "impl A { fn run(helper: fn()) {} } impl B { fn run() {\n    helper();\n} }\n"
+            "pub fn _helper() {}\npub fn go(_helper: fn()) {}\n"
+            "pub fn r#for(f: fn()) {\n    f()\n}\npub fn went() {\n    r#for(helper);\n    helper();\n}\n"
+        )
+        rows = rust({"src/lib.rs": lib}, "helper")
+        self.assertIn("helper src/lib.rs:5 call in B::run: helper -> src/lib.rs:1", rows)
+        self.assertIn("helper src/lib.rs:13 use in went: helper -> src/lib.rs:1", rows)
+        self.assertIn("helper src/lib.rs:14 call in went: helper -> src/lib.rs:1", rows)
+        self.assertFalse([row for row in rust({"src/lib.rs": lib}, "_helper") if "lib.rs:8 " in row])
+
+    def test_globs_under_two_cfgs_an_import_s_own_cfg_and_a_cfg_on_a_macro_s_braces(self) -> None:
+        lib = (
+            "mod mock;\n#[cfg(test)]\nuse crate::mock::*;\n#[cfg(not(test))]\nuse std::thread::*;\n"
+            "pub fn go() {\n    sleep();\n    #[cfg(test)]\n    invoke! { go() }\n}\n"
+        )
+        rows = rust({"src/lib.rs": lib, "src/mock.rs": "pub fn sleep() {}\n"}, "sleep")
+        self.assertIn(
+            "sleep src/lib.rs:7 call in go: sleep -> possibly src/mock.rs:1 (its imports are under different cfgs)",
+            rows,
+        )
+        self.assertIn("a cfg on a statement or an expression, which no row says: 1", rows)
+        lib = "mod mock;\n#[cfg(test)]\nuse crate::mock::sleep;\n"
+        rows = rust({"src/lib.rs": lib, "src/mock.rs": "pub fn sleep() {}\n"}, "sleep")
+        self.assertIn("sleep src/lib.rs:3 import: use crate::mock::sleep -> src/mock.rs:1 (under #[cfg(test)])", rows)
+
+    def test_two_modules_of_one_name_under_two_cfgs_are_each_possible(self) -> None:
+        lib = (
+            "#[cfg(test)]\nmod backend {\n    pub fn run() {}\n}\n"
+            "#[cfg(not(test))]\nmod backend {\n    pub fn run() {}\n}\n"
+            "pub fn go() {\n    backend::run();\n}\n"
+        )
+        self.assertIn("backend src/lib.rs:10 use in go: backend -> possibly src/lib.rs:2, src/lib.rs:6",
+                      rust({"src/lib.rs": lib}, "backend"))
+
+    def test_a_glob_in_a_block_is_seen_in_that_block_alone(self) -> None:
+        lib = "mod m;\npub fn foo() {}\npub fn go() {\n    {\n        use crate::m::*;\n        foo();\n    }\n"
+        lib += "    foo();\n}\n"
+        rows = rust({"src/lib.rs": lib, "src/m.rs": "pub fn foo() {}\n"}, "foo")
+        self.assertIn("foo src/lib.rs:6 call in go: foo -> src/m.rs:1", rows)
+        self.assertIn("foo src/lib.rs:8 call in go: foo -> src/lib.rs:2", rows)
+
+    def test_each_manifest_s_rename_is_its_own_and_may_be_in_single_quotes(self) -> None:
+        sources = {
+            "Cargo.toml": "[workspace]\n",
+            "one/Cargo.toml": "[package]\nname = 'one'\n",
+            "one/src/lib.rs": "pub fn version() {}\n",
+            "two/Cargo.toml": '[package]\nname = "two"\n',
+            "two/src/lib.rs": "pub fn version() {}\n",
+            "a/Cargo.toml": "[package]\nname = 'a'\n\n[dependencies]\nengine = { package = 'one', path = '../one' }\n",
+            "a/src/main.rs": "fn main() {\n    engine::version();\n}\n",
+            "b/Cargo.toml": '[package]\nname = "b"\n\n[dependencies.engine]\npackage = "two"\npath = "../two"\n',
+            "b/src/main.rs": "fn main() {\n    engine::version();\n}\n",
+        }
+        rows = rust(sources, "version")
+        self.assertIn("version a/src/main.rs:2 call in main: engine::version -> one/src/lib.rs:1", rows)
+        self.assertIn("version b/src/main.rs:2 call in main: engine::version -> two/src/lib.rs:1", rows)
+
+    def test_a_removed_macro_beside_a_function_of_its_name_keeps_its_calls(self) -> None:
+        rows = rust({"src/lib.rs": "pub fn launch() {}\npub fn go() {\n    launch!();\n}\n"}, "launch")
+        self.assertIn("launch src/lib.rs:3 macro in go: launch!, by name alone", rows)
+
+    def test_a_change_to_a_use_s_first_line_or_an_impl_s_header_names_what_it_holds(self) -> None:
+        uses = names.rust_facts_of(b"pub use a::{\n    b,\n    c as d,\n};\n")
+        assert uses is not None
+        self.assertEqual(names.rust_touched(uses, [range(1, 2)]), {"b", "c", "d"})
+        impl = names.rust_facts_of(b"pub struct A;\nimpl A {\n    pub fn x(&self) {}\n}\n")
+        assert impl is not None
+        self.assertEqual(names.rust_touched(impl, [range(2, 3)]), {"A", "x"})
+        qualified = names.rust_facts_of(b"pub(crate)\nuse a::run;\n")
+        assert qualified is not None
+        self.assertEqual(names.rust_touched(qualified, [range(1, 2)]), {"run"})
+
+
 class AllowRule(unittest.TestCase):
     """The one command Antigravity's worker may run: tools/dispatch.py's LOOKUP."""
 

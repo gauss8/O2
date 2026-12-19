@@ -72,7 +72,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   idleq.py                 # the idle queue, read-only workers on a batch; the idle period, landings and builds
   notify.py                # a Windows pop-up for Tyler: built, landed, failed or question
   look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows or a word's passages; only reads
-  names.py                 # where a Python name is defined and what may call it; writes the names folder
+  names.py                 # where a Python or Rust name is defined and what may call it; writes the names folder
   readtrial.py             # the read trial: what each CLI's worker can read; model runs, on Tyler's word
   tests/                   # the tools' own tests, on the standard library's unittest; verify runs them
 
@@ -1368,14 +1368,17 @@ the gate was not tried.
   the author's account of the change, so never the reason for a dismissal. A `bug-reviewer` is also given
   two lists, written under `local/review/` beside the diff for each reading, from the tree that reading
   reads: the **file list**, every path of that tree outside `docs/`; and the **names list**, a row
-  `name path:line` for each use, in a Python file of that tree, of a name the diff changes. Both are named by
-  their trees, so two reviewers of one diff get the same two files, and neither holds any part of a report.
+  `name path:line` for each use, in a Python or Rust file of that tree, of a name the diff changes. Both are named
+  by their trees, so two reviewers of one diff get the same two files, and neither holds any part of a report.
   A `house-reviewer` is given neither. A `bug-reviewer` is also given the names folder of its tree, named by the
   first 12 characters of the tree's key, `local/names/<key>`, with its count of names in its prompt (Tyler,
-  2026-12-13, issue #111). It opens a name's file for a name the diff leaves as it was, and reads `all-names.txt`
-  before a name that may not be defined in the tree. The names list is built from the reading `tools/names.py`
-  does. A list or a file of the folder is an aid: where it disagrees with the source, the reviewer goes by the
-  source and says under `Unread` that the aid was wrong.
+  2026-12-13, issue #111). It holds Rust names as well as Python ones (issue #244). It opens a name's file for a
+  name the diff leaves as it was, and reads `all-names.txt` before a name that may not be defined in the tree. The
+  names list is built from the reading `tools/names.py` does, Rust included (issue #244): each Rust row is marked
+  for sure, possibly or by name alone, and the reviewer is told what the marks mean and that a gap line is never
+  zero callers. The docstring of `tools/names.py` says what each mark means. A list or a file of the folder is an
+  aid: where it disagrees with the source, the reviewer goes by the source and says under `Unread` that the aid
+  was wrong.
   It is also given the check's results (#102): `verify`'s output for the full or focused pass of the very tree it reads, `docs/`
   in it, written beside the diff as one file per tree. `verify.passed_output()` gives that output for that tree alone,
   from `local/out/verify-passed.txt` or `local/out/focused-passed.txt`. A cached pass keeps no new output. A
@@ -1503,9 +1506,13 @@ the gate was not tried.
   changes every row, so the trial is run whole. `Means` holds the clone, the planting, the lookup, the script's own
   `rg`, each row's model run and the gh check, so that `tools/tests/test_readtrial.py` puts stand-ins in their place and
   runs none of them; verify runs that test with the other tools' tests (issue #165).
-- **The name lookup and the names folder** (Tyler, 2026-12-13, issue #111). `python tools/names.py NAME [FOLDER]`
-  prints where a Python name is defined in the working tree, with its module or class and its signature, and each
-  place a Python file uses it. A use is a row `NAME path:line KIND in FUNCTION: TEXT`, ending `-> path:line` when
+- **The name lookup and the names folder** (Tyler, 2026-12-13, issue #111; Rust added, issue #244).
+  `python tools/names.py NAME [FOLDER]` prints where a Python or Rust name is defined in the working tree, with its
+  module or class and its signature, and each place a Python or Rust file uses it. Rust files and each `Cargo.toml`
+  are read token by token, beside Python; a Rust use is marked for sure, possibly or by name alone, and what the
+  reading cannot follow is counted under the rows. Doc comments are not read, nor is Slang. The docstring of
+  `tools/names.py` (its "Rust." paragraph on) has the detail. A Python use is a row
+  `NAME path:line KIND in FUNCTION: TEXT`, ending `-> path:line` when
   it was traced to that definition and `, by name alone` when it was not; KIND is `call`, `use`, `set`, `del`,
   `keyword` or `import`. A use is traced as Python looks a name up, through a module's imports and the file's own
   classes, and an attribute through what its owner is where the file shows it. A name that may be several things
@@ -1529,6 +1536,14 @@ the gate was not tried.
   no file can take, such as `aux` or `nul` on Windows, has none. It is `python tools/names.py --folder` that is
   refused inside a worker. Nothing removes an old folder under `local/names/`; it goes when its worktree does. Not
   built: the `tracer` is not given the names folder, for a later issue.
+  Tried on 2026-12-18 (issue #244), on this tree (19 Rust files, 7 crate roots, 53 Python files): two types with one
+  method name, `LiveState::reset` and `Playback::reset`, gave a row for each of their 10 calls in code, none missed and
+  none extra, but each row is marked possible and names both definitions, since a receiver's type is not read, so 10
+  of the 20 candidate links are extra; the 2 calls in doc tests have no row. `AuthoredState::set_body` gave 7 rows for 7
+  calls in code, none missed or extra. One process took 1.7 s with nothing kept and 0.18 s with the record kept. A design
+  review gave 9 cases, each made a change with a kept test; the landing review gave 42 findings over two readings, all
+  fixed. Not tried: a planted Rust change with a caller outside the diff, to see whether the reviewer reports that
+  caller's line. The run is not made: it is planned in #272, under #48.
   Tried on 2026-12-13: the names list was the same, byte for byte, as `origin/main`'s over 47 of its diffs. The
   `tooltest` step was tripped once in a scratch clone: with one branch of the tracing taken out of `tools/names.py`,
   the clone's verify stopped at `tooltest` with exit 1 and six failed tests. Lookup time on this tree, 31 Python files,
@@ -2321,12 +2336,14 @@ From the stack study, and accepted by Tyler:
   runs a project's hooks only once they are reviewed in its `/hooks` screen. Whether the start entry in
   `.codex/hooks.json` must be reviewed there again is not known.
 - The name lookup and the names folder, beyond the twelve runs above: a review with the folder on a change under
-  `crates/` (it reads Python alone); a model run on a tree with a Python file that does not parse; the folder on a
+  `crates/`, Rust rows included; a model run on a tree with a Python file that does not parse; the folder on a
   file system that tells case apart; and a worker that chooses the `name` verb unprompted, which none did in the trial.
   Each of the twelve runs was one a cell, so a difference that small may not hold on a second run.
 - Claude as a `bug-reviewer` with the two lists: only ChatGPT and Gemini have read with them.
-- The names list on a change under `crates/`. It reads Python alone, so a Rust or Slang name has no rows; such
-  a change gets the file list, and the names list's last lines name the changed files that are not Python.
+- The Rust rows of the names list on a real review of a change under `crates/`. Not read: the file a `#[path]`
+  module names, and code a build script generates. Slang is not read (out of scope).
+- A `bug-reviewer` given a planted Rust change with a caller outside the diff, to see whether it reports that
+  caller's line. The run is not made: it is planned in #272, under #48.
 - A list that is wrong or cut short, given to a model on purpose. In the review of issue #60 ChatGPT did
   say under `Unread` that the names list left out a nested function.
 - The two lists on a larger tree. This one has 65 paths outside `docs/` and 23 Python files.
