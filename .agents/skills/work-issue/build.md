@@ -75,7 +75,7 @@ No ruling. Step 4 of `SKILL.md` points here.
   one run leaves the authored scene and every other run unchanged; resetting a run twice gives the state that
   resetting once gives. This design is what the builder is given as `The design` under "A builder".
 - Each runs once for an issue: a proposal that its findings changed is not sent again.
-- Blind. Each worker starts apart, in a fresh context. In Claude Code it is a native subagent, `general-purpose`,
+- Blind. Each worker starts apart, in a fresh context. In Claude Code it is a native subagent of type `reader`,
   never a fork, since a fork carries the lead's context; it runs on the session's model, since the Agent tool's
   `model` names no model of the large tier's Claude row. The two `request-reader`s get one prompt, word for word:
   the brief, then `Your reads` (Read, Glob, Grep), `The root` (the issue's worktree), `The tree` (the hash of the
@@ -83,7 +83,7 @@ No ruling. Step 4 of `SKILL.md` points here.
   tree), `Repository instructions`, and the issue's title, body and comments as the dev's account wrote them, which
   are public already: a comment that narrows the request is part of it. Neither is given the proposal, the conversation, the lead's notes or the other's report. The lead edits
   nothing in the worktree until each has reported, so each reads the tree the build starts from; it then reads
-  `git status`, since nothing but the brief keeps a native subagent from writing. The `design-reviewer` gets
+  `git status`, since only a worker started as `reader` is kept from writing ("A worker's type"). The `design-reviewer` gets
   the same inputs and the proposal, once the request is settled.
 - Where the lead checks: once the reports are in, before the first edit. It lays the two `request-reader` reports
   side by side: the `Outcome`, the `Keep` entries and the `Assumed` entries of each. A point both give is still held
@@ -106,7 +106,7 @@ Tyler, 2026-12-09 and 2026-12-16. Step 4 of `SKILL.md` points here.
 - An `engine` issue's code under `crates/` is built by a `builder` worker, `harness/agents/builder.md`, and never by
   the lead itself. The lead does the rest: the design and its readers under "Before the build", the gate files, the
   docs, focused checks, the review and the build report.
-- In Claude Code the lead starts the builder as a native subagent of type `general-purpose`, never a fork, with
+- In Claude Code the lead starts the builder as a native subagent of type `builder`, never a fork, with
   neither `model` nor `effort` given and no `isolation`. It runs on the session's model and effort, as the readers
   under "Before the build" do: the Agent tool's `model` names no model of the large tier's Claude row.
 - It writes in the issue's own worktree, `local/wt/NN`, on the issue's branch. It is given no worktree of its own,
@@ -138,8 +138,26 @@ Tyler, 2026-12-09 and 2026-12-16. Step 4 of `SKILL.md` points here.
 - A lead in Codex or Antigravity cannot start a builder yet: running the brief through `tools/dispatch.py` in a
   sandbox that can write is piece 3 of #45. There an `engine` issue stops at step 4 of the skill, and the lead tells
   Tyler.
-- Nothing but the brief and the lead's reading of `git status` confines the builder: its brief has no generated
-  form for any CLI yet (piece 1 of #45).
+- The guard of `tools/hook.py` holds a `builder`'s file writes to `crates/`, a manifest, a lock and an instruction
+  file there apart, and its `git` and `gh` to what reads. A shell command that writes elsewhere is stopped by the
+  brief and the lead's reading of `git status` alone. Its brief has no generated form for any CLI yet (piece 1 of
+  #45).
+
+## A worker's type
+
+Tyler, 2026-12-19. The guard is `tools/hook.py`'s, and its docstring says what each type is held to.
+
+- In Claude Code the lead starts each worker as one of three agent types, defined under `.claude/agents/`: its
+  builder as `builder`, its doc-keeper as `doc-keeper`, and every other worker as `reader`, an `issue-drafter`
+  and a worker that sorts or traces among them. A `reader` changes nothing: a write, an edit and a shell command
+  that is no read are each refused before they run.
+- No hook names the agent that started another, so the guard holds a worker by its type, and holds a `lead` to
+  these three: its start of any other type, `general-purpose` and a fork among them, is refused.
+- Where Claude Code says there is no such type, the session's checkout is behind `main`, where the definitions
+  are. The lead starts no worker as another type in its place: it returns that fault to the main agent, which
+  brings the checkout up to `main`, and goes on once the type is there.
+- A call the guard refused is in the worker's `Fault:` slot. It is no reason to start the worker again as another
+  type: what a worker could not change is the lead's to change.
 
 ## A test for a defect
 

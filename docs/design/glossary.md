@@ -45,7 +45,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   one when its output would flood the lead's context, when a reader needs a fresh context that holds the code
   and not the author's view of it, or when independent pieces run side by side. Not: subagent.
 - **native subagent** — what a CLI starts by its own means, and not through `tools/dispatch.py`. It is a
-  worker, except the lead in Claude Code, which is a native subagent and no worker.
+  worker, except the lead in Claude Code, which is a native subagent and no worker. In Claude Code the guard
+  holds a worker started as the agent type `builder`, `doc-keeper` or `reader`, by that type, and refuses a lead's start of any other type.
 - **model run** — one call of a vendor's CLI through `tools/dispatch.py`, recorded in the run log.
 - **held run** — a model run whose record `tools/dispatch.py` does not write as the run ends: its caller writes it
   later with `release`, into the run log of the month the run ended in. Until then only its run stub is kept.
@@ -74,17 +75,19 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **council** — three seats, one per vendor, that answer one question of Tyler's, answer each other and
   vote: nine model runs, convened only when he asks.
 - **doc-keeper** — the worker under `harness/agents/doc-keeper.md` that writes the docs under `docs/` from
-  what the lead hands it, by the `keep-docs` rulebook.
+  what the lead hands it, by the `keep-docs` rulebook. In Claude Code the lead starts it as the agent type `doc-keeper`, which the guard holds to writes and edits under `docs/`.
 - **tracer** — the worker under `harness/agents/tracer.md`: read-only, on the large tier, run by the idle queue.
 - **assignment** — the one thing a `tracer` does in a run: `callers`, `boundary` or `decision`.
 - **design-reviewer** — the worker under `harness/agents/design-reviewer.md`: read-only, on the large tier. The
   lead starts it before a build that meets a case of "Before the build" in the `work-issue` skill's `build.md`, with the issue, the tree
-  and the proposal; it reports each case where the proposal would fail, and changes nothing.
+  and the proposal; it reports each case where the proposal would fail, and changes nothing. In Claude Code the lead starts it as the agent type `reader`.
 - **request-reader** — the worker under `harness/agents/request-reader.md`: read-only, on the large tier. The lead
   starts two apart, before any proposal, only for an ambiguity it names, with the issue and the tree; each reports
-  the outcome it expects, what must stay true and what it had to assume, and changes nothing.
+  the outcome it expects, what must stay true and what it had to assume, and changes nothing. In Claude Code the lead starts each as the agent type `reader`.
+- **reader** — in Claude Code, the agent type a lead starts every worker as other than its `builder` and its `doc-keeper`. The guard refuses its writes and edits, the agents it starts, and each shell command that is not on the read list.
+- **read list** — the programs, each with its flags and forms, that the guard takes for a shell command that only reads. `tools/hook.py` holds it.
 - **builder** — the worker under `harness/agents/builder.md`: builder class, large tier. It builds an `engine` issue's
-  code under `crates/` in the issue's worktree, from the lead's settled design, and reports back. It commits nothing.
+  code under `crates/` in the issue's worktree, from the lead's settled design, and reports back. It commits nothing. In Claude Code the lead starts it as the agent type `builder`, which the guard holds to writes and edits under `crates/` and to the read forms of `git` and `gh`; its other shell commands are held by the brief and the lead's reading of `git status` alone.
 
 ## Rules and what holds them
 
@@ -100,7 +103,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   `python tools/check --list` prints each with its rule.
 - **verify** — `python tools/verify.py`, the one check: every gate that needs no network, in order,
   stopping at the first failure. A change is not done until it passes.
-- **guard** — a gate that refuses a command before it runs. No other gate is called one.
+- **guard** — a gate that refuses a tool call before it runs. In Claude Code, `tools/hook.py` holds it on the calls of a worker a lead starts, by its agent type, and on a lead's own `Agent` calls, which it refuses unless the type is `builder`, `doc-keeper` or `reader`. No other gate is called one.
 - **launch module** — `tools/check/launch.py`, the one way a tool starts a program: its `run()`, `start()` and
   `stop()`.
 - **lint row** — one line of a lint table in `Cargo.toml`, `clippy.toml`, `deny.toml` or `ruff.toml`, with
@@ -136,7 +139,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   from it, and a Rust step is skipped when no Rust-owned path differs from it.
 - **pre-push** — the git hook that runs before a push. It refuses a dirty tree, then runs the checks kept
   for a push, then `verify`. Not: push hook.
-- **hook adapter** — `tools/hook.py`, the one script that every CLI's own hooks call.
+- **hook adapter** — `tools/hook.py`, the one script that every CLI's own hooks call. It turns each event into the session log's records, and in Claude Code answers the guard's question on a worker's call and on a lead's `Agent` call.
 - **gate log** — the record of every run of a gate and every hit, kept in the git directory.
   `tools/gatelog.py` tallies it.
 - **log reader** — `gatelog.read()`, the one reader of the harness's JSON lines logs. Every tool that reads one

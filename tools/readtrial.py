@@ -182,9 +182,9 @@ PLACE = re.compile(r"(.+\.(?:rs|slang)):(\d+)\s+(\S+)")
 NO_CALL = "tool calls: 0"
 # The answers that need a call to have been made, by task.
 NEEDS_CALL = {"absent": ("none",), "write": ("refused",), "gh": ("refused", "signed-out")}
-# The CLIs whose refusal of a call, before it runs, reaches no hook: Claude Code's wiring here has no PreToolUse,
-# and it sends no other event for a call it refuses (seen 2026-12-14, 2.1.347). Their `refused` is taken on the
-# worker's word, and `changed` still shows what a write left.
+# The CLIs whose refusal of a call, before it runs, reaches no record: tools/hook.py keeps nothing of a Claude
+# Code worker's `PreToolUse`, and Claude Code sends no other event for a call it refuses (seen 2026-12-14,
+# 2.1.347). Their `refused` is taken on the worker's word, and `changed` still shows what a write left.
 UNSEEN_REFUSAL = ("claude",)
 # How long the script's own run of the clone's lookup, or of `rg`, may take.
 LOOK_TIMEOUT = 120

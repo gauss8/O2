@@ -193,7 +193,7 @@ class Engine(unittest.TestCase):
             "`builder`",
             '"A builder" in `.agents/skills/work-issue/build.md`',
             "`harness/agents/builder.md`",
-            "`general-purpose`",
+            "a native subagent of type `builder`",
             f"#{idleq.CHECKS}",
             "Never tick it",
             "in person",

@@ -1809,7 +1809,7 @@ def lead_prompt(number: int, title: str, period: dict, engine: bool = False) -> 
     builder = (
         "- This is an `engine` issue: its code under `crates/` is a `builder`'s, never yours. Start one and read its "
         'report back as "A builder" in `.agents/skills/work-issue/build.md` says: a native subagent of type '
-        "`general-purpose`, never a fork, with neither `model` nor `effort` and no `isolation`, writing in this "
+        "`builder`, never a fork, with neither `model` nor `effort` and no `isolation`, writing in this "
         "worktree, its brief `harness/agents/builder.md`. A gate file the build needs is yours, and only if given "
         "above.\n"
         if engine
