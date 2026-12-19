@@ -286,6 +286,19 @@ class Environment(unittest.TestCase):
         self.assertIn(str(folder / "elsewhere"), env["PATH"].split(os.pathsep))
         self.assertEqual(env[dispatch.INSIDE], "1")
 
+    def test_a_relative_cargo_home_is_this_checkout_s_folder_for_a_worker(self) -> None:
+        # The worker runs in its copy, where a relative path names another folder than the one cargo was run with.
+        with tempfile.TemporaryDirectory() as made:
+            run = Path(made).resolve()
+            with mock.patch.dict(os.environ, {"CARGO_HOME": "local/cargo"}):
+                env = dispatch.worker_env("claude", run, "0" * 32)
+            self.assertEqual(Path(env["CARGO_HOME"]), (dispatch.ROOT / "local" / "cargo").resolve())
+            with mock.patch.dict(os.environ, {"CARGO_HOME": str(run / "cargo")}):
+                self.assertEqual(dispatch.worker_env("claude", run, "0" * 32)["CARGO_HOME"], str(run / "cargo"))
+            with mock.patch.dict(os.environ):
+                os.environ.pop("CARGO_HOME", None)
+                self.assertNotIn("CARGO_HOME", dispatch.worker_env("claude", run, "0" * 32))
+
 
 class Flags(unittest.TestCase):
     """Each CLI is given the one set of reads: the lookup of the run's copy allowed, and nothing that writes."""
@@ -304,12 +317,15 @@ class Flags(unittest.TestCase):
         self.assertEqual(arguments[arguments.index("--tools") + 1], "Read,Glob,Grep,Bash")
         start = arguments.index("--allowedTools") + 1
         look = (self.COPY / "tools" / "look.py").as_posix()
-        verbs = ("list", "find", "name", "about", "cite")
-        self.assertEqual(arguments[start : start + 5], [f"Bash(python {look} {verb} *)" for verb in verbs])
-        # The five verbs of the copy's lookup are every command a rule allows: no other script, and no other verb.
-        self.assertEqual([word for word in arguments if word.startswith("Bash(")], arguments[start : start + 5])
+        verbs = ("list", "find", "name", "about", "cite", "crate")
+        self.assertEqual(arguments[start : start + 6], [f"Bash(python {look} {verb} *)" for verb in verbs])
+        # The six verbs of the copy's lookup are every command a rule allows: no other script, and no other verb.
+        self.assertEqual([word for word in arguments if word.startswith("Bash(")], arguments[start : start + 6])
+        # The source of a pinned crate is read through the lookup (#238): no rule and no flag widens Claude's own
+        # reads, so a read outside the copy is refused as it was.
         self.assertFalse([word for word in arguments if word.startswith("Read(") or word == "Read"])
         self.assertNotIn("--dangerously-skip-permissions", arguments)
+        self.assertNotIn("--add-dir", arguments)
 
     def test_agy_runs_in_default_mode_with_writes_denied_and_the_copys_lookup_allowed(self) -> None:
         arguments = self.command("gemini")
@@ -322,6 +338,7 @@ class Flags(unittest.TestCase):
             pattern = allowed.removeprefix("command(regex:").removesuffix(")")
             look = (self.COPY / "tools" / "look.py").as_posix()
             self.assertIsNotNone(re.fullmatch(pattern, f"python {look} find word crates"))
+            self.assertIsNotNone(re.fullmatch(pattern, f"python {look} crate winit read src/lib.rs 40"))
             # This checkout's lookup is not the run's: the rule names the copy's alone.
             self.assertIsNone(re.fullmatch(pattern, f"python {dispatch.LOOK} find word"))
         else:
@@ -330,6 +347,41 @@ class Flags(unittest.TestCase):
     def test_codex_keeps_its_read_profile(self) -> None:
         arguments = self.command("chatgpt")
         self.assertEqual(arguments[1 : 1 + len(dispatch._profile())], dispatch._profile())
+
+
+class CrateRule(unittest.TestCase):
+    """The lookup's `crate` as a worker runs it (#238): the one shape of command a rule allows, which only reads."""
+
+    def allowed(self, line: str) -> bool:
+        return re.fullmatch(dispatch.LOOKUP, line) is not None
+
+    def test_the_rule_takes_the_three_forms_with_plain_words_and_nothing_else(self) -> None:
+        crate = f"python {dispatch.LOOK} crate"
+        for line in (
+            "winit list", "winit list src", "tracy_client find plot", "windows-sys:0.59.0 find HWND src/Windows",
+            "winit read src/window.rs", "winit read src/window.rs 800",
+        ):  # fmt: skip
+            self.assertTrue(self.allowed(f"{crate} {line}"), line)
+        # A form it has not, a word too few or too many, and a version's build part, which the lookup takes left off.
+        for line in (
+            "", "winit", "winit open src/lib.rs", "winit list src more", "winit find", "winit read",
+            "winit read src/lib.rs 1 2", "list", "wasi:0.11.1+wasi-snapshot-preview1 list",
+        ):  # fmt: skip
+            self.assertFalse(self.allowed(f"{crate} {line}".rstrip()), line)
+        # Nothing a shell reads as more than a word: no quote, no second command, no redirect, no substitution.
+        for more in ('"a b"', "'a'", "a; b", "a | b", "a > out", "a && b", "$(b)", "`b`", "a\nb", "(a)", "a  b", "*"):
+            self.assertFalse(self.allowed(f"{crate} winit find {more}"), more)
+            self.assertFalse(self.allowed(f"{crate} {more} list"), more)
+        # A path that leaves the crate is plain words, so the rule lets it through: the lookup is what refuses it.
+        self.assertTrue(self.allowed(f"{crate} winit read ../../outside.txt"))
+        self.assertEqual(lookup.within("../../outside.txt"), None)
+
+    def test_reads_tells_each_worker_the_three_forms_where_it_has_the_lookup(self) -> None:
+        for vendor, reads in dispatch.READS.items():
+            if dispatch.LOOK not in reads:
+                continue  # a home whose path is not plain, or agy off Windows: no rule lets the lookup through
+            for form in ("crate NAME list FOLDER", "crate NAME find WORD FOLDER", "crate NAME read FILE LINE"):
+                self.assertIn(f"`python {dispatch.LOOK} {form}`", reads, vendor)
 
 
 class CiteRule(unittest.TestCase):

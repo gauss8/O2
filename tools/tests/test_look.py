@@ -1,18 +1,22 @@
-"""The tests of the `about` verb of tools/look.py: what each owner of the harness says about a word.
+"""The tests of two verbs of tools/look.py: `about`, what each owner of the harness says about a word, and `crate`,
+the source of a crate that Cargo.lock pins.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
 Each test makes a scratch repository in a temporary folder, with one owner of each kind, and points the lookup at
-it, with git held to that folder: no variable git reads from a hook's environment reaches it.
+it, with git held to that folder: no variable git reads from a hook's environment reaches it. A test of `crate`
+makes a lock and a cargo home of its own, and reads no crate of this machine's.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import os
 import tempfile
 import unittest
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -346,6 +350,397 @@ class Passages(unittest.TestCase):
         self.assertEqual([line for line, _ in alone], [1], alone)
         self.assertEqual(len(alone[0][1]), 2, alone)
         self.assertIsNone(look.docstring("def asked(:\n"))
+
+
+def archive(crate: str) -> bytes:
+    """What stands in for the archive cargo unpacked `crate`, a `NAME-VERSION`, from: bytes no other crate has."""
+    return f"the archive of {crate}".encode()
+
+
+def row(name: str, version: str, source: str = "registry+https://github.com/rust-lang/crates.io-index") -> str:
+    """A package of the lock from a registry, with the checksum of its archive as cargo's cache holds it."""
+    checksum = hashlib.sha256(archive(f"{name}-{version}")).hexdigest()
+    return f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = "{source}"\nchecksum = "{checksum}"\n'
+
+
+# A lock with one crate of each kind `crate` tells apart, and the folders a cargo home holds for them, an unpinned
+# version of one among them.
+LOCK = "\n".join(
+    (
+        'version = 4\n\n[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = ["wimit"]\n',
+        row("wimit", "0.30.13"),
+        row("tracy-client", "0.18.0"),
+        row("twice", "0.52.0"),
+        row("twice", "0.59.0+build.1"),
+        row("forked", "1.0.0", "git+https://example.invalid/forked#0123"),
+        row("unfetched", "2.0.0"),
+        row("../../outside", "1.0.0"),
+        row("outside", "../1.0.0"),
+        '[[package]]\nname = "bare"\nversion = "3.0.0"\nsource = "sparse+https://example.invalid/index/"\n',
+    )
+)
+UNPACKED = {
+    "wimit-0.30.13/Cargo.toml": '[package]\nname = "wimit"\n',
+    "wimit-0.30.13/src/lib.rs": "//! The pinned wimit.\npub mod window;\n// a quorn here\n",
+    "wimit-0.30.13/src/window.rs": "pub fn size() -> u32 {\n    30 // the pinned quorn\n}\n",
+    "wimit-0.29.0/src/lib.rs": "//! An older wimit, which the lock does not pin: its quorn is never read.\n",
+    "tracy-client-0.18.0/src/lib.rs": "pub fn plot() {}\n",
+    "twice-0.52.0/src/lib.rs": "pub const OLD: u32 = 52;\n",
+    "twice-0.59.0+build.1/src/lib.rs": "pub const NEW: u32 = 59;\n",
+    "outside-1.0.0/src/lib.rs": "pub const OUT: u32 = 1;\n",
+}
+
+
+class Crate(unittest.TestCase):
+    """`python tools/look.py crate NAME ...`, on a scratch lock and a scratch cargo home."""
+
+    def setUp(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        self.root, self.home = folder / "repo", folder / "cargo"
+        self.registry = self.home / "registry" / "src" / "index.example-0123"
+        self.root.mkdir()
+        (self.root / "Cargo.lock").write_text(LOCK, encoding="utf-8")
+        for path, text in UNPACKED.items():
+            (self.registry / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.registry / path).write_text(text, encoding="utf-8")
+            self.cache(path.split("/")[0])
+        self.enterContext(mock.patch.object(look, "ROOT", self.root))
+        self.enterContext(mock.patch.dict(os.environ, {"CARGO_HOME": str(self.home)}))
+
+    def cache(self, crate: str, registry: str = "", held: bytes | None = None) -> None:
+        """Put the archive of `crate`, a `NAME-VERSION`, in cargo's cache for a registry: the one a lock's row()
+        gives the checksum of, or `held`."""
+        folder = self.home / "registry" / "cache" / (registry or self.registry.name)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{crate}.crate").write_bytes(archive(crate) if held is None else held)
+
+    def crate(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = look.main(["crate", *argv])
+        # Nothing printed names where cargo's home is: on a real machine that path names the user.
+        self.assertNotIn(str(self.home), out.getvalue() + err.getvalue())
+        self.assertNotIn(self.home.as_posix(), out.getvalue() + err.getvalue())
+        return code, out.getvalue(), err.getvalue()
+
+    def test_list_names_the_pinned_version_s_files_from_the_crate_s_root(self) -> None:
+        self.assertEqual(
+            self.crate("wimit", "list"),
+            (0, "Cargo.toml\nsrc/lib.rs\nsrc/window.rs\n3 paths of wimit 0.30.13\n", ""),
+        )
+        self.assertEqual(
+            self.crate("wimit", "list", "src"),
+            (0, "src/lib.rs\nsrc/window.rs\n2 paths of wimit 0.30.13 under src\n", ""),
+        )
+        self.assertEqual(self.crate("wimit", "list", "tests"), (0, "0 paths of wimit 0.30.13 under tests\n", ""))
+        with mock.patch.object(look, "LIMIT", 2):
+            said = self.crate("wimit", "list")[1].splitlines()
+        self.assertEqual(said[:2], ["Cargo.toml", "src/lib.rs"])
+        self.assertEqual(said[2], "3 paths of wimit 0.30.13; the first 2 are shown, so name a folder to see fewer")
+
+    def test_find_searches_the_pinned_version_alone(self) -> None:
+        code, said, _ = self.crate("wimit", "find", "quorn")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            said,
+            "src/lib.rs:3: // a quorn here\nsrc/window.rs:2: 30 // the pinned quorn\n"
+            "2 lines of wimit 0.30.13 hold quorn\n",
+        )
+        self.assertEqual(
+            self.crate("wimit", "find", "quorn", "src/window.rs")[1],
+            "src/window.rs:2: 30 // the pinned quorn\n1 lines of wimit 0.30.13 hold quorn under src/window.rs\n",
+        )
+        self.assertEqual(self.crate("wimit", "find", "gryphon"), (0, "0 lines of wimit 0.30.13 hold gryphon\n", ""))
+
+    def test_read_prints_numbered_lines_and_says_where_to_read_on(self) -> None:
+        self.assertEqual(
+            self.crate("wimit", "read", "src/window.rs"),
+            (
+                0,
+                "1: pub fn size() -> u32 {\n2:     30 // the pinned quorn\n3: }\n"
+                "lines 1 to 3 of 3 of wimit 0.30.13 src/window.rs\n",
+                "",
+            ),
+        )
+        self.assertEqual(
+            self.crate("wimit", "read", "src/window.rs", "3")[1],
+            "3: }\nlines 3 to 3 of 3 of wimit 0.30.13 src/window.rs\n",
+        )
+        with mock.patch.object(look, "LIMIT", 2):
+            said = self.crate("wimit", "read", "src/window.rs")[1]
+        self.assertTrue(said.endswith("lines 1 to 2 of 3 of wimit 0.30.13 src/window.rs; read on from line 3\n"), said)
+        # About MOST characters a call, and one line at the least, so that the next call starts further on.
+        with mock.patch.object(look, "MOST", 30):
+            said = self.crate("wimit", "read", "src/window.rs")[1]
+        self.assertEqual(
+            said, "1: pub fn size() -> u32 {\nlines 1 to 1 of 3 of wimit 0.30.13 src/window.rs; read on from line 2\n"
+        )
+        with mock.patch.object(look, "WIDTH", 10):
+            said = self.crate("wimit", "read", "src/window.rs", "2")[1]
+        self.assertEqual(
+            said,
+            "2:     30 // \n3: }\nlines 2 to 3 of 3 of wimit 0.30.13 src/window.rs; 1 of them longer than 10 "
+            "characters, cut there\n",
+        )
+
+    def test_read_of_what_is_not_there_is_0_lines_and_exit_0(self) -> None:
+        (self.registry / "wimit-0.30.13" / "icon.bin").write_bytes(b"\0\1\2")
+        for argv, last in (
+            (("src/window.rs", "4"), "0 lines: src/window.rs of wimit 0.30.13 has 3 lines"),
+            (("src/absent.rs",), "0 lines: wimit 0.30.13 has no file src/absent.rs"),
+            (("src",), "0 lines: wimit 0.30.13 has no file src"),
+            ((".",), "0 lines: wimit 0.30.13 has no file ."),
+            (("icon.bin",), "0 lines: icon.bin of wimit 0.30.13 is empty, or is not text"),
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.crate("wimit", "read", *argv), (0, last + "\n", ""))
+
+    def test_a_name_is_the_lock_s_with_a_dash_or_an_underscore_and_a_version_when_two_are_pinned(self) -> None:
+        self.assertEqual(self.crate("tracy_client", "list")[1], "src/lib.rs\n1 paths of tracy-client 0.18.0\n")
+        last = self.crate("twice:0.52.0", "find", "OLD")[1].splitlines()[-1]
+        self.assertEqual(last, "1 lines of twice 0.52.0 hold OLD")
+        # A version's build part holds a `+`, which no worker's rule lets through: the version is named without it.
+        for asked in ("twice:0.59.0", "twice:0.59.0+build.1"):
+            self.assertEqual(
+                self.crate(asked, "find", "NEW")[1].splitlines()[-1], "1 lines of twice 0.59.0+build.1 hold NEW"
+            )
+        code, said, error = self.crate("twice", "list")
+        self.assertEqual((code, said), (2, ""))
+        self.assertEqual(
+            error, "look: Cargo.lock pins twice 2 times, at 0.52.0, 0.59.0: name one, as twice:VERSION\n"
+        )
+
+    def test_what_the_lock_does_not_pin_from_a_registry_is_refused(self) -> None:
+        for argv, why in (
+            (("serde", "list"), "Cargo.lock pins no crate serde"),
+            # In cargo's registry, and no version the lock pins.
+            (("wimit:0.29.0", "list"), "Cargo.lock pins no wimit at 0.29.0: it pins 0.30.13"),
+            (("ours", "list"), "ours 0.1.0 is a crate of this repository: Cargo.lock names no source for it"),
+            (("forked", "list"), "forked 1.0.0 is not pinned from a registry, so cargo unpacked no source of it there"),
+            (("bare", "list"), "Cargo.lock gives no checksum for bare 3.0.0, so no folder of cargo's is held to it"),
+            # A name or a version of the lock that is a path names no crate: the folder it gives could be any.
+            (("../../outside", "list"), "Cargo.lock pins no crate ../../outside"),
+            (("outside", "list"), "Cargo.lock pins no crate outside"),
+            (("wimit", "read", "../wimit-0.29.0/lib.rs"), "../wimit-0.29.0/lib.rs is not a path inside the crate"),
+            (("wimit", "find", "quorn", ".."), ".. is not a path inside the crate"),
+            (("wimit", "list", "/src"), "/src is not a path inside the crate"),
+            (("wimit", "list", "C:/src"), "C:/src is not a path inside the crate"),
+            (("wimit", "read", "src/lib.rs", "0"), "0 is not a line's number"),
+            (("wimit", "read", "src/lib.rs", "two"), "two is not a line's number"),
+            # More digits than Python reads as a number.
+            (("wimit", "read", "src/lib.rs", "9" * 5000), "999999999... is not a line's number"),
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.crate(*argv), (2, "", f"look: {why}\n"))
+
+    def test_a_form_it_has_not_or_a_word_too_many_is_usage(self) -> None:
+        for argv in (("wimit",), ("wimit", "open", "src/lib.rs"), ("wimit", "list", "src", "more"), ("wimit", "find"),
+                     ("wimit", "read"), ("wimit", "read", "src/lib.rs", "1", "2")):  # fmt: skip
+            with self.subTest(argv=argv):
+                code, said, error = self.crate(*argv)
+                self.assertEqual((code, said), (2, ""))
+                self.assertIn("python tools/look.py crate NAME", error)
+
+    def test_a_lock_that_is_not_there_or_does_not_parse_pins_nothing(self) -> None:
+        for text in (None, "[[package]\n", "package = 3\n"):
+            with self.subTest(text=text):
+                (self.root / "Cargo.lock").unlink(missing_ok=True)
+                if text is not None:
+                    (self.root / "Cargo.lock").write_text(text, encoding="utf-8")
+                code, said, error = self.crate("wimit", "list")
+                self.assertEqual((code, said), (2, ""))
+                self.assertIn("Cargo.lock", error)
+
+    def test_a_crate_cargo_has_not_unpacked_is_not_read(self) -> None:
+        self.assertEqual(
+            self.crate("unfetched", "list"),
+            (0, "0 paths: the source of unfetched 2.0.0 is not in cargo's registry on this machine\n", ""),
+        )
+        self.assertEqual(
+            self.crate("unfetched", "read", "src/lib.rs")[1],
+            "0 lines: the source of unfetched 2.0.0 is not in cargo's registry on this machine\n",
+        )
+        with mock.patch.dict(os.environ, {"CARGO_HOME": str(self.home / "none")}):
+            self.assertEqual(
+                self.crate("wimit", "list")[1],
+                "0 paths: the source of wimit 0.30.13 is not in cargo's registry on this machine\n",
+            )
+
+    def test_a_folder_is_the_pinned_crate_s_only_when_its_archive_has_the_lock_s_checksum(self) -> None:
+        unsure = "cargo's cache holds no archive of wimit 0.30.13 with the lock's checksum, so its source is not read"
+        # Another registry's crate of the same name and version, in a folder that sorts first: another archive.
+        other = self.registry.with_name("index.another-0000") / "wimit-0.30.13" / "src"
+        other.mkdir(parents=True)
+        (other / "lib.rs").write_text("// another registry's quorn\n", encoding="utf-8")
+        self.cache("wimit-0.30.13", "index.another-0000", b"another registry's archive")
+        code, said, _ = self.crate("wimit", "find", "quorn")
+        self.assertEqual((code, said.splitlines()[-1]), (0, "2 lines of wimit 0.30.13 hold quorn"))
+        self.assertNotIn("another registry", said)
+        # The same archive under two registries' folders: the first by name is read, and it is the same crate.
+        self.cache("wimit-0.30.13", "index.another-0000")
+        self.assertEqual(self.crate("wimit", "find", "quorn")[1], "src/lib.rs:1: // another registry's quorn\n"
+                         "1 lines of wimit 0.30.13 hold quorn\n")  # fmt: skip
+        # With the pinned registry's copy gone, the other registry's is not taken for it; nor is a folder whose
+        # archive cargo's cache no longer holds.
+        self.cache("wimit-0.30.13", "index.another-0000", b"another registry's archive")
+        (self.home / "registry" / "cache" / self.registry.name / "wimit-0.30.13.crate").unlink()
+        self.assertEqual(self.crate("wimit", "find", "quorn"), (0, f"0 lines: {unsure}\n", ""))
+        self.assertEqual(self.crate("wimit", "list"), (0, f"0 paths: {unsure}\n", ""))
+
+    def test_a_crate_whose_folder_or_archive_is_a_link_is_not_read(self) -> None:
+        # The link is stood in for, so that an account that cannot make one runs this.
+        why = "wimit 0.30.13 is reached through a link in cargo's registry, its folder or its archive, and is not read"
+        cache = self.home / "registry" / "cache" / self.registry.name
+        for tied in (self.registry / "wimit-0.30.13", cache / "wimit-0.30.13.crate"):
+            with self.subTest(tied=tied), mock.patch.object(look, "linked", lambda path, tied=tied: Path(path) == tied):
+                self.assertEqual(self.crate("wimit", "read", "src/lib.rs"), (0, f"0 lines: {why}\n", ""))
+                self.assertEqual(self.crate("wimit", "list"), (0, f"0 paths: {why}\n", ""))
+
+    @unittest.skipUnless(os.name == "nt", "a junction is Windows' own")
+    def test_a_junction_below_cargo_s_home_is_not_read_through_and_one_above_it_is(self) -> None:
+        import _winapi
+
+        why = "wimit 0.30.13 is reached through a link in cargo's registry, its folder or its archive, and is not read"
+        pinned, aside = self.registry / "wimit-0.30.13", self.registry / "aside"
+        # The pinned version's folder leads to the older version's, and its archive is still the pinned one's.
+        pinned.rename(aside)
+        _winapi.CreateJunction(str(self.registry / "wimit-0.29.0"), str(pinned))
+        self.assertEqual(self.crate("wimit", "find", "quorn"), (0, f"0 lines: {why}\n", ""))
+        pinned.rmdir()
+        # A registry's folder that leads to another registry's, whose crate of that name is another: the archive
+        # beside the first is the pinned one's, and the source behind it is not.
+        other = self.registry.with_name("index.other-4567")
+        (other / "wimit-0.30.13" / "src").mkdir(parents=True)
+        (other / "wimit-0.30.13" / "src" / "lib.rs").write_text("// another registry's quorn\n", encoding="utf-8")
+        self.cache("wimit-0.30.13", "index.other-4567", b"another registry's archive")
+        self.cache("wimit-0.30.13", "index.alias-0000")
+        _winapi.CreateJunction(str(other), str(self.registry.with_name("index.alias-0000")))
+        code, said, _ = self.crate("wimit", "find", "quorn")
+        self.assertEqual((code, said), (0, f"0 lines: {why}\n"))
+        # The other way about: the archives' folder leads to the pinned registry's, and the source beside it is not.
+        self.registry.with_name("index.alias-0000").rmdir()
+        (self.home / "registry" / "cache" / "index.other-4567" / "wimit-0.30.13.crate").unlink()
+        (self.home / "registry" / "cache" / "index.other-4567").rmdir()
+        _winapi.CreateJunction(
+            str(self.home / "registry" / "cache" / self.registry.name),
+            str(self.home / "registry" / "cache" / "index.other-4567"),
+        )
+        code, said, _ = self.crate("wimit", "find", "quorn")
+        self.assertEqual((code, said), (0, f"0 lines: {why}\n"))
+        self.assertNotIn("another registry", said)
+        # With the pinned folder back the crate is read from it, whatever link lies beside it; and a cargo home
+        # that is itself reached through a junction is read, since the link is above it.
+        aside.rename(pinned)
+        code, said, _ = self.crate("wimit", "find", "quorn")
+        self.assertEqual((code, said.splitlines()[-1]), (0, "2 lines of wimit 0.30.13 hold quorn"))
+        _winapi.CreateJunction(str(self.home), str(self.home.with_name("linked-home")))
+        with mock.patch.dict(os.environ, {"CARGO_HOME": str(self.home.with_name("linked-home"))}):
+            code, said, _ = self.crate("wimit", "find", "quorn")
+        self.assertEqual((code, said.splitlines()[-1]), (0, "2 lines of wimit 0.30.13 hold quorn"))
+
+    def test_a_folder_of_the_registry_that_cannot_be_read_stops_no_lookup_and_is_said(self) -> None:
+        # Stood in for: a folder whose metadata the account may not read, as kind_of() reports one.
+        real = look.kind_of
+        first = self.registry.with_name("index.another-0000")
+        first.mkdir()
+        with mock.patch.object(look, "kind_of", lambda path: "unread" if first in path.parents else real(path)):
+            code, said, _ = self.crate("wimit", "find", "quorn")
+            self.assertEqual((code, said.splitlines()[-1]), (0, "2 lines of wimit 0.30.13 hold quorn"))
+            self.assertEqual(
+                self.crate("unfetched", "list")[1],
+                "0 paths: a folder of cargo's registry could not be read, so the source of unfetched 2.0.0 was not "
+                "found\n",
+            )
+        src = self.registry / "wimit-0.30.13" / "src"
+        with mock.patch.object(look, "kind_of", lambda path: "unread" if path == src else real(path)):
+            self.assertEqual(
+                self.crate("wimit", "find", "quorn", "src")[1],
+                "0 lines of wimit 0.30.13 hold quorn under src; not listed, since the folder could not be read: src\n",
+            )
+        file = src / "lib.rs"
+        with mock.patch.object(look, "kind_of", lambda path: "unread" if path == file else real(path)):
+            self.assertEqual(
+                self.crate("wimit", "read", "src/lib.rs")[1], "0 lines: src/lib.rs of wimit 0.30.13 could not be read\n"
+            )
+
+    def test_kind_of_tells_what_cannot_be_told_from_what_is_not_there(self) -> None:
+        self.assertEqual(look.kind_of(self.registry), "folder")
+        self.assertEqual(look.kind_of(self.registry / "wimit-0.30.13" / "Cargo.toml"), "file")
+        self.assertEqual(look.kind_of(self.registry / "absent"), "none")
+        self.assertEqual(look.kind_of(self.registry / "wimit-0.30.13" / "Cargo.toml" / "under-a-file"), "none")
+        with mock.patch.object(Path, "stat", side_effect=PermissionError(13, "Permission denied")):
+            self.assertEqual(look.kind_of(self.registry), "unread")
+
+    def test_a_folder_that_cannot_be_listed_is_named(self) -> None:
+        walk = os.walk
+
+        def refused(top: Path, onerror: Callable[[OSError], None]) -> Iterator[tuple]:
+            # As os.walk does for a folder it may not list: the error goes to `onerror`, and the folder is passed over.
+            for found in walk(top, onerror=onerror):
+                if Path(found[0]).name == "src":
+                    onerror(PermissionError(13, "Permission denied", found[0]))
+                    found[1][:] = []
+                    continue
+                yield found
+
+        with mock.patch.object(look.os, "walk", refused):
+            self.assertEqual(
+                self.crate("wimit", "find", "quorn"),
+                (0, "0 lines of wimit 0.30.13 hold quorn; not listed, since the folder could not be read: src\n", ""),
+            )
+            self.assertEqual(
+                self.crate("wimit", "list")[1],
+                "Cargo.toml\n1 paths of wimit 0.30.13; not listed, since the folder could not be read: src\n",
+            )
+
+    def test_read_counts_its_budget_in_bytes(self) -> None:
+        wide = self.registry / "wimit-0.30.13" / "src" / "wide.rs"
+        wide.write_text("é" * 20 + "\n" + "é" * 20 + "\n", encoding="utf-8")
+        # Each line is 23 characters and 43 bytes as printed: two fit 50 characters, and one fits 50 bytes.
+        with mock.patch.object(look, "MOST", 50):
+            said = self.crate("wimit", "read", "src/wide.rs")[1]
+        self.assertEqual(
+            said, "1: " + "é" * 20 + "\nlines 1 to 1 of 2 of wimit 0.30.13 src/wide.rs; read on from line 2\n"
+        )
+
+    def test_a_link_out_of_the_crate_is_named_and_never_opened(self) -> None:
+        # The link is stood in for, so that an account that cannot make one runs this.
+        crate = self.registry / "wimit-0.30.13"
+        for tied in ("src", "src/window.rs"):
+            real, stood_in = look.linked, lambda path, tied=crate / tied: Path(path) == tied
+            with self.subTest(tied=tied), mock.patch.object(look, "linked", stood_in):
+                last = f"; not opened, being reached through a link: {tied}"
+                self.assertEqual(
+                    self.crate("wimit", "find", "size")[1].splitlines()[-1], f"0 lines of wimit 0.30.13 hold size{last}"
+                )
+                self.assertNotIn("src/window.rs", self.crate("wimit", "list")[1].splitlines()[:-1])
+                self.assertTrue(self.crate("wimit", "list")[1].endswith(last + "\n"))
+                self.assertEqual(
+                    self.crate("wimit", "read", tied)[1],
+                    f"0 lines: {tied} of wimit 0.30.13 is reached through a link, and is not opened\n",
+                )
+            self.assertIs(look.linked, real)
+
+    @unittest.skipUnless(os.name == "nt", "a junction is Windows' own")
+    def test_a_junction_out_of_the_crate_is_not_gone_into(self) -> None:
+        import _winapi
+
+        _winapi.CreateJunction(str(self.registry / "wimit-0.29.0"), str(self.registry / "wimit-0.30.13" / "older"))
+        code, said, _ = self.crate("wimit", "find", "quorn")
+        self.assertEqual(code, 0)
+        self.assertNotIn("older wimit", said)
+        self.assertEqual(
+            said.splitlines()[-1],
+            "2 lines of wimit 0.30.13 hold quorn; not opened, being reached through a link: older",
+        )
+        self.assertEqual(
+            self.crate("wimit", "read", "older/src/lib.rs")[1],
+            "0 lines: older/src/lib.rs of wimit 0.30.13 is reached through a link, and is not opened\n",
+        )
+        self.assertEqual(
+            self.crate("wimit", "list", "older")[1],
+            "0 paths of wimit 0.30.13 under older; not opened, being reached through a link: older\n",
+        )
 
 
 if __name__ == "__main__":

@@ -158,8 +158,12 @@ give the diff's last word because the diff would not open, or parsed and was ref
 unread or a tree that moved. Its `Fault:` lines are read all the same, from the whole answer: the fault is
 printed under the refusal and written to the review log with it.
 
-A `bug-reviewer` is given four lines more, to reach a caller the diff does not show: the reads its CLI has
-(dispatch.READS), since the three read with different calls; the file list, every path of
+Each is told the reads its CLI has (dispatch.READS), since the three read with different calls. For the
+`house-reviewer` that line is what names the lookup's `crate` verb, with which it holds a comment's claim about a
+crate the change calls to that crate's source as Cargo.lock pins it (#238); it is given none of the lists below,
+which issue #65 would give it.
+
+A `bug-reviewer` is given three lines more, to reach a caller the diff does not show: the file list, every path of
 the tree it reads; the names list, a row for each place a Python file uses a name the diff defines,
 changes or removes, and for each Rust name whose definition or `use` the diff changes, what tools/names.py
 prints of the Rust files for it; and the names folder, for a name the diff does not change. Both lists are
@@ -1465,8 +1469,9 @@ def prompt_for(
     """The brief, then the change as data. `earlier` is None on a first reading.
 
     `part` says which part of the change the diff holds, and is empty when it holds all of it. `aids` is
-    what aids_for() gives a bug-reviewer, and empty for any other brief. `kept` is the room, in characters, left
-    for what a follow-up adds after it (investigation()): the issue is cut to fit beside it.
+    the line that names the reads the reviewer's CLI has, and after it what aids_for() gives a bug-reviewer. `kept`
+    is the room, in characters, left for what a follow-up adds after it (investigation()): the issue is cut to fit
+    beside it.
     A list of earlier findings too long for the prompt is written beside the diff, whole, and named.
     """
     if len(stat) > STAT_MAX:
@@ -2257,7 +2262,9 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
             earlier = [found for found in unread_back(state) if found["vendor"] == vendor]
         if not within and (start, key) not in lists:
             lists[(start, key)] = aids_for(state["id"], start, key, folder, tree)
-        aids = "" if within else f"Your reads: {dispatch.READS[vendor]}\n{lists[(start, key)]}"
+        # Each is told what its CLI reads with; the lists are the bug-reviewer's alone.
+        reads = f"Your reads: {dispatch.READS[vendor]}\n"
+        aids = reads if within else reads + lists[(start, key)]
         parts[vendor] = (body, diff.relative_to(ROOT).as_posix(), lines, stat, earlier, given, part, aids)
         prompts[vendor] = prompt_for(*parts[vendor])
 
