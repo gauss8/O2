@@ -1,5 +1,6 @@
 """look: a worker's lookup. It lists the repository's files, finds the lines that hold a word, finds where a
-Python name is defined and what may call it, or prints what the harness's owners say about a word, and only reads.
+Python name is defined and what may call it, prints what the harness's owners say about a word, or cites the
+passages of the owners and the docs that best fit a few words, and only reads.
 
 Usage, from the repo root:
     python tools/look.py list [FOLDER]         every file under FOLDER, or every file of the repository
@@ -8,6 +9,9 @@ Usage, from the repo root:
                                                each place a Python file uses it, those under FOLDER alone
     python tools/look.py about WORD            each passage of an owner that holds WORD, as `path:line:` and its
                                                lines, kind by kind in OWNERS's order
+    python tools/look.py cite WORD [WORD ...]  the passages of the owners and of the docs that hold the WORDs,
+                                               one to CITE_WORDS of them, the best first, each as `path:line:`,
+                                               its kind and its heading, then its lines; at most CITE_LINES lines
 
 For a worker whose CLI has no tool of its own that lists a folder or searches. Antigravity's worker is the
 one today: in a headless run its CLI refuses every shell command that asks, and tools/dispatch.py allows it
@@ -46,19 +50,77 @@ its definition or marked `by name alone`, and the lines under the rows say what 
 name, or `OWNER.NAME` for the one a module or a class OWNER defines. Here it keeps nothing: it reads the
 record tools/names.py kept, when there is one, and writes none.
 
+`cite` (#271) reads what `about` reads and every Markdown file under docs/ (SOURCES): a design file, a study under
+docs/research/, a study moved to its archive/, each a kind of its own after `about`'s seven. A rule is cited only
+when the file that registers it is a source: one .gitignore names is loaded with the registry and left out. A
+passage is the one `about` draws, with the heading it is under, the nearest above it in its file; a heading's own
+line is no part of a passage here, and the passage it opens starts at the line below. It is for a question of a few
+words where `about` takes one: `cite subgroup size` where `about` would be asked for each. A WORD is looked for
+whatever its case and in its other forms, `limits` for `limit` (SQLite's porter stemmer), in a passage's lines and
+in its heading; a WORD with a mark in it, as a path has, is looked for as its parts in a row. The passages that
+hold every WORD are found first; when none does, those that hold one or more are, and the last line says so. They
+are ordered by SQLite's `bm25` rank, a word in a passage's lines weighing WEIGHTS[0] and one in its heading
+WEIGHTS[1], then by path and by line, so the same files give the same passages in the same order, on any machine
+with the same SQLite.
+
+Each passage is printed as `N. path:line: kind, under "heading"`, the line being its first in the file, and then
+its lines as `about` prints them. A passage of more than PASSAGE_LINES printed lines is cut to that many: its
+first, or, when the first of its lines that holds a WORD as it is typed is further down than those, fewer of
+its first and then KEPT_LINES from that line on; a line `... N lines not shown` stands wherever lines were left
+out. Under the first passage shown of a study come the study's caveats, `caveat, path:line:` and the lines, in
+the study's own words: the block that opens `> **Provenance.**`, the one that opens `> **Status:` when it is a
+block of its own, and for an archived study the passage under its title, which says what replaced it. A
+provenance block that ends on a colon goes on through the list under it, which says what the marks on the
+study's lines mean. A caveat is cut as a passage is, at CAVEAT_LINES, keeping the line that opens `> **Status:`.
+A later passage of the same study says `caveat above, at path:line`, and a caveat that is itself a passage
+found is printed under it again only when that says more: the list under it, or lines the passage was cut of.
+`cite` does not say which of a study's
+sources a passage rests on: it gives the passage's heading and what the study says of itself, and the reader
+tells them apart. The budget is CITE_LINES printed lines before the last line. Passages are printed whole
+entries alone, the best first, and printing stops before the first entry, its caveats with it, that would pass
+the budget; the longest entry there can be fits it. The last line then says how many passages there are, how
+many of each kind, how many are shown and how many of those were cut.
+
+The passages index is a SQLite file beside the logs, `o2-passages.sqlite` (INDEX) in the folder tools/gatelog.py's
+`log_dir()` gives, one for every worktree. It is a cache: the files are what is cited, and it may be deleted at any
+time. This script opens it to read alone and has no verb that writes it: `python tools/dispatch.py --passages`
+builds it for the checkout it is run in or brings it up to that checkout's files, and `--passages --rebuild`
+empties it first. A worker's rules do not let that command write: Claude's and agy's allow this script alone, and
+Codex's sandbox refuses the write. The index holds a snapshot for each checkout that built one: a full-text table
+of the checkout's passages, kept under a manifest, the digest of everything the passages are made from
+(`Read.manifest()`): each source's path, kind and bytes, every file under tools/ outside its tests, listed by git
+or not, which is where the check registry and this script are, the paths a link keeps unopened, and the versions of
+Python and SQLite. Every `cite` reads the checkout's sources and computes that manifest first. When the index holds
+a snapshot under it, the snapshot answers: it is found and searched in one transaction, it must hold as many
+passages as it was built with, and each passage it gives is held to its file as it is now, its line, heading and
+lines; but a rule, which is taken on the manifest's word, since the registry is not loaded again for it. A worker's
+throwaway copy has its lead's files and its lead's logs folder, so it finds its lead's snapshot. In every other
+case the same table is made in memory from the sources just read, and answers the same: no index, no snapshot of
+these files, as after an edit nobody committed, a rename, a deletion or in another worktree, a file that is no
+database or is damaged, one that keeps a write-ahead log, beside which a reader would make files, one another
+process holds for longer than INDEX_WAIT, a file of tools/ reached through a link, or a passage that is not what
+its file holds. Nothing is said of which way it went, since the passages and their order are the same. A Python
+with no SQLite, or a SQLite with no full-text search (FTS5), scans the same passages instead: a WORD is then held
+where its letters are, the order is by how many of the WORDs a passage holds, then how often, then path and line,
+and the last line says so.
+
 The last line is always the count: `3 paths`, `2 lines hold WORD`, or `4 passages hold WORD` and then how many
 of each kind. So a search that found nothing says `0 lines hold WORD`, or `0 passages hold WORD`, and exits 0,
 which is not a search that could not run. A file that could not be read is named on that line too, since a word
 it holds was not found. At most LIMIT lines are printed, and the last line then says how many there were; `about`
 prints whole passages alone, so it stops before the one that would pass LIMIT. A line of `find` is cut at WIDTH
-characters.
+characters. `cite` ends `3 passages hold each of WORD, WORD`, `hold one or more of WORD, WORD, and none holds
+each`, or `0 passages hold any of WORD, WORD`, and for one WORD as `about` does.
 
-Exit codes: 0 it listed, searched or looked, whatever it found; 2 usage, or a FOLDER outside the repository.
+Exit codes: 0 it listed, searched or looked, whatever it found; 2 usage, a FOLDER outside the repository, or a
+WORD of `cite` that holds no letter or digit.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
+import hashlib
 import io
 import json
 import os
@@ -69,6 +131,11 @@ import sys
 import textwrap
 import tokenize
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import sqlite3
+    from collections.abc import Callable
 
 sys.path[:0] = [str(Path(__file__).resolve().parent / "check")]
 
@@ -81,7 +148,10 @@ WIDTH = 200
 # How much of a file is read to tell that it is not text.
 SNIFF = 8192
 # Each verb, with the fewest and the most arguments it takes, itself among them.
-VERBS = {"list": (1, 2), "find": (2, 3), "name": (2, 3), "about": (2, 2)}
+# The most words `cite` takes, the most lines it prints before its last, the most of one passage and of one caveat,
+# and how many of those are kept for the lines from the first that holds a word, when that one is further down.
+CITE_WORDS, CITE_LINES, PASSAGE_LINES, CAVEAT_LINES, KEPT_LINES = 8, 80, 12, 12, 4
+VERBS = {"list": (1, 2), "find": (2, 3), "name": (2, 3), "about": (2, 2), "cite": (2, 1 + CITE_WORDS)}
 # The owners `about` reads, in the order it prints them: each kind's name, and which of the repository's files are
 # its own. The check rules are the registry's, read by RULES.
 TOOLS, CHECKS = "tool docstrings", "check rules"
@@ -94,6 +164,26 @@ OWNERS = (
     ("glossary", re.compile(r"docs/design/glossary\.md")),
     ("decisions", re.compile(r"docs/decisions/.*")),
 )
+# What `cite` reads: the owners, and then every Markdown file under docs/, each under the first kind that fits it.
+DESIGN, ARCHIVED, RESEARCH = "design", "archived research", "research"
+SOURCES = (
+    *OWNERS,
+    (DESIGN, re.compile(r"docs/design/.*\.md")),
+    (ARCHIVED, re.compile(r"docs/research/archive/.*\.md")),
+    (RESEARCH, re.compile(r"docs/research/.*\.md")),
+    ("docs", re.compile(r"docs/.*\.md")),
+)
+# A Markdown heading's line, and its text.
+HEADING = re.compile(r"\s*#{1,6} +(.*?)[ #]*")
+# How a research file's two blocks about itself open, as the `keep-docs` skill has them, and a list item's line.
+CAVEATS = ("> **Provenance.**", "> **Status:")
+ITEM = re.compile(r"\s*(?:[-*+] |\d{1,9}[.)] )")
+# The passages index's file, beside the logs, and what its tables are made as: an index made as another is emptied.
+INDEX, SCHEMA = "o2-passages.sqlite", "passages 1"
+# The seconds `cite` waits for a process that is writing the index, before it answers from the files alone.
+INDEX_WAIT = 0.25
+# What a word found in a passage's lines, and in its heading, weighs in its rank.
+WEIGHTS = (1.0, 0.5)
 # A Markdown line that opens a passage of its own: a list item, its number caught when it has one, or a heading.
 OPENS = re.compile(r"\s*(?:[-*+] |#{1,6} |(\d{1,9})[.)] )")
 # A Markdown fence: its marker, and what follows it on the line.
@@ -434,6 +524,453 @@ def about(word: str) -> None:
     print(f"{total} passages hold {word}{': ' + kinds if kinds else ''}{cut}{missed}")
 
 
+class Unbuilt(Exception):
+    """No snapshot of this checkout can be kept: the reason is its text."""
+
+
+class Read:
+    """What one `cite` read of the checkout: each source with its kind and its bytes, and what it did not open."""
+
+    def __init__(self) -> None:
+        # Each source that was opened, by its path: its kind and its bytes, None for one that could not be read.
+        self.sources: dict[str, tuple[str, bytes | None]] = {}
+        self.links: list[str] = []
+        self.unread: list[str] = []
+        for path in files(""):
+            kind = next((kind for kind, owns in SOURCES if owns is not None and owns.fullmatch(path)), None)
+            if kind is None:
+                continue
+            if linked(path):
+                self.links.append(path)
+                continue
+            try:
+                held: bytes | None = (ROOT / path).read_bytes()
+            except OSError:
+                held = None
+                self.unread.append(path)
+            self.sources[path] = (kind, held)
+        tied = links_under("tools")
+        self.links += [path for path in tied if path not in self.links]
+        # Whether a file of tools/ is reached through a link, which holds the check registry back.
+        self.tied = bool(tied)
+        self._texts: dict[str, str] = {}
+        self._held: dict[str, list[tuple[int, str, str]] | None] = {}
+        self._caveats: dict[str, list[tuple[int, list[str]]]] = {}
+
+    def text(self, path: str) -> str:
+        """One source's text, as `text_of()` gives a file's: nothing for one that is not text or was not read."""
+        if path not in self._texts:
+            held = self.sources[path][1] or b""
+            self._texts[path] = "" if b"\0" in held[:SNIFF] else held.decode("utf-8-sig", errors="replace")
+        return self._texts[path]
+
+    def held(self, path: str) -> list[tuple[int, str, str]] | None:
+        """One source's passages, each as its first line's number, its heading and its lines: None for a tool
+        that does not parse.
+
+        A Markdown passage's heading is the nearest heading line above it. That line is no part of a passage: one
+        that a heading opens with no blank line after it starts at the line below, and a heading alone is none.
+        """
+        if path not in self._held:
+            if self.sources[path][0] == TOOLS:
+                parsed = docstring(self.text(path))
+                found = None if parsed is None else [(line, "", "\n".join(block)) for line, block in parsed]
+            else:
+                found, heading = [], ""
+                for index, block in passages(self.text(path).splitlines(), markdown=True):
+                    opened = HEADING.fullmatch(block[0])
+                    if opened is not None:
+                        heading, index, block = opened[1], index + 1, block[1:]
+                    if block:
+                        found.append((index + 1, heading, "\n".join(block)))
+            self._held[path] = found
+        return self._held[path]
+
+    def registry(self) -> list[list[str]]:
+        """Each file the check registry may be loaded from, with the digest of its bytes: every file under tools/
+        as the folder holds it, whether git lists it or not, since Python imports what .gitignore names too; but
+        its tests, a compiled copy, which the registry is loaded without, and what a link reaches, which holds
+        the registry back and is in the links."""
+        found = []
+        for top, folders, names in os.walk(ROOT / "tools"):
+            base = Path(top).relative_to(ROOT).as_posix()
+            folders[:] = sorted(
+                name
+                for name in folders
+                if name != "__pycache__" and f"{base}/{name}" != "tools/tests" and not linked(f"{base}/{name}")
+            )
+            for name in sorted(names):
+                if linked(f"{base}/{name}"):
+                    continue
+                try:
+                    found.append([f"{base}/{name}", digest((Path(top) / name).read_bytes())])
+                except OSError:
+                    found.append([f"{base}/{name}", ""])
+        return found
+
+    def manifest(self) -> str:
+        """A digest of everything a snapshot's rows are made from: the Python and the SQLite that make them, each
+        source's path, kind and bytes, each file the check registry may be loaded from, and each path a link
+        keeps unopened. Two checkouts with one manifest have the same rows."""
+        import sqlite3
+
+        sources = [
+            [path, kind, None if held is None else digest(held)]
+            for path, (kind, held) in sorted(self.sources.items())
+        ]
+        made = [SCHEMA, sys.version, sqlite3.sqlite_version, sources, self.registry(), sorted(self.links)]
+        return hashlib.sha256(json.dumps(made).encode()).hexdigest()
+
+    def rows(self) -> tuple[list[tuple[str, str, int, str, str]], list[str], str]:
+        """Each passage of the checkout, as `(kind, path, line, heading, body)` in the order SOURCES gives the
+        kinds and then by path and line; the tools that do not parse; and why the check registry gave no rule, or
+        nothing when it gave them."""
+        found: dict[str, list[tuple[str, str, int, str, str]]] = {kind: [] for kind, _ in SOURCES}
+        broken: list[str] = []
+        for path, (kind, held) in sorted(self.sources.items()):
+            if held is None:
+                continue
+            parsed = self.held(path)
+            if parsed is None:
+                broken.append(path)
+                continue
+            found[kind] += [(kind, path, line, heading, body) for line, heading, body in parsed]
+        missing = ""
+        if self.tied:
+            missing = "the check registry, since a file of tools/ is reached through a link"
+        else:
+            registry = rules()
+            if registry is None:
+                missing = "the check registry, which could not be loaded"
+            else:
+                # A rule registered in a file that is no source, one .gitignore names, is not cited.
+                listed = [each for each in registry if each[0] in self.sources]
+                found[CHECKS] = [(CHECKS, path, line, "", "\n".join(block)) for path, line, block in listed]
+        return [row for kind, _ in SOURCES for row in found[kind]], broken, missing
+
+    def holds(self, kind: str, path: str, line: int, heading: str, body: str) -> bool:
+        """Whether a passage an index gave is one the source holds now: at that line, under that heading, with
+        those lines. A rule is taken on the manifest's word: the registry is not loaded again for it."""
+        if kind == CHECKS:
+            return True
+        if path not in self.sources or self.sources[path][0] != kind:
+            return False
+        return (line, heading, body) in (self.held(path) or [])
+
+    def caveats(self, path: str) -> list[tuple[int, list[str]]]:
+        """What a research file says of itself, as passages with their lines: its provenance block and its status
+        block, the first of each, and with them the first passage under an archived study's title, which says
+        what replaced it. A block that ends on a colon goes on through the list under it, which says what each
+        mark on a line of the study means. Nothing for a file of another kind."""
+        kind = self.sources[path][0]
+        if kind not in (RESEARCH, ARCHIVED):
+            return []
+        if path not in self._caveats:
+            held = [(line, heading, body.split("\n")) for line, heading, body in self.held(path) or []]
+            said = [0] if kind == ARCHIVED and held else []
+            for opening in CAVEATS:
+                said += [at for at, each in enumerate(held) if each[2][0].lstrip().startswith(opening)][:1]
+            found = []
+            for at in sorted(set(said)):
+                line, heading, block = held[at]
+                if block[-1].rstrip().endswith(":"):
+                    # The list straight under it, as far as the next heading or the next line that is no item.
+                    for _, under, item in held[at + 1 :]:
+                        if under != heading or ITEM.match(item[0]) is None:
+                            break
+                        block = block + item
+                found.append((line, block))
+            self._caveats[path] = found
+        return self._caveats[path]
+
+
+def digest(held: bytes) -> str:
+    """The digest of a file's bytes, the same whether its lines end CRLF or LF: a worker's copy is checked out with
+    LF, and a passage is the same lines either way."""
+    return hashlib.sha256(held.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def index_path() -> Path:
+    """The passages index: beside the logs, as the reads index of tools/dispatch.py is, one for every worktree."""
+    import gatelog
+
+    return gatelog.log_dir() / INDEX
+
+
+def fill(db: sqlite3.Connection, table: str, rows: list[tuple[str, str, int, str, str]]) -> None:
+    """Make the full-text table `table` of these passages, in the order they are given."""
+    db.execute(
+        f"CREATE VIRTUAL TABLE {table} USING fts5(body, heading, path UNINDEXED, line UNINDEXED, kind UNINDEXED,"
+        " tokenize = 'porter unicode61')"
+    )
+    held = [(body, heading, path, line, kind) for kind, path, line, heading, body in rows]
+    db.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?)", held)
+
+
+def matched(db: sqlite3.Connection, table: str, words: list[str]) -> tuple[list[tuple[str, str, int, str, str]], bool]:
+    """The passages of `table` that hold every word, best first, and True; or, when none does, those that hold
+    one or more, and False. A word is given as one quoted string, a quote in it doubled, so it is text and no
+    part of a query: a word with a mark in it, as a path has, is the phrase of its parts."""
+    asked = (
+        f"SELECT kind, path, line, heading, body FROM {table} WHERE {table} MATCH ?"
+        f" ORDER BY bm25({table}, {WEIGHTS[0]}, {WEIGHTS[1]}), path, line"
+    )
+    quoted = ['"' + word.replace('"', '""') + '"' for word in words]
+    every = db.execute(asked, (" AND ".join(quoted),)).fetchall()
+    if every or len(words) == 1:
+        return every, True
+    return db.execute(asked, (" OR ".join(quoted),)).fetchall(), False
+
+
+def scanned(
+    rows: list[tuple[str, str, int, str, str]], words: list[str]
+) -> tuple[list[tuple[str, str, int, str, str]], bool]:
+    """What `matched()` gives, for a Python whose SQLite has no full-text search: a word is held where its letters
+    are, whatever their case, and the passages are ordered by how many of the words each holds, then by how often
+    it holds them, then by path and line."""
+    lowered = [word.lower() for word in words]
+    held = []
+    for row in rows:
+        text = f"{row[3]}\n{row[4]}".lower()
+        counts = [text.count(word) for word in lowered]
+        if any(counts):
+            held.append((-sum(1 for count in counts if count), -sum(counts), row[1], row[2], row))
+    every = [each for each in held if each[0] == -len(words)]
+    return [each[4] for each in sorted(every or held)], bool(every) or not held
+
+
+def from_index(read: Read, words: list[str]) -> tuple[list[tuple[str, str, int, str, str]], bool, list[str]] | None:
+    """What the index's snapshot of this checkout gives for the words, with the tools the snapshot says do not
+    parse; None when the index has no snapshot of it, cannot be read, or gives what no snapshot holds.
+
+    The file is opened to read alone, and only as a database that keeps a rollback journal, which is how
+    `kept()`'s caller makes it: one that keeps a write-ahead log has files made beside it by a reader. The
+    snapshot is found and searched in one transaction, so that no other checkout's refresh comes between the two.
+    """
+    try:
+        import sqlite3
+    except ImportError:
+        return None
+    try:
+        path = index_path()
+        with path.open("rb") as file:
+            head = file.read(20)
+        if head[:16] != b"SQLite format 3\0" or head[18:20] != b"\1\1":
+            return None
+        address = f"{path.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(address, uri=True, timeout=INDEX_WAIT, isolation_level=None)) as db:
+            db.execute("BEGIN")
+            asked = "SELECT id, passages, said FROM snapshots WHERE manifest = ?"
+            snapshot = db.execute(asked, (read.manifest(),)).fetchone()
+            if snapshot is None:
+                return None
+            table = f"passages_{int(snapshot[0])}"
+            # A snapshot that lost a passage is no longer these files: it says how many it was built with.
+            if db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != snapshot[1]:
+                return None
+            found, every = matched(db, table, words)
+            broken = json.loads(snapshot[2])
+    except Exception:  # noqa: BLE001 - whatever the index could not do, the files answer
+        return None
+    # What a database that is damaged and still opens may give is no passage: a row of another shape is refused.
+    shapes = [tuple(type(each) for each in row) for row in found]
+    if any(shape != (str, str, int, str, str) for shape in shapes):
+        return None
+    if not isinstance(broken, list) or not all(isinstance(each, str) for each in broken):
+        return None
+    return found, every, broken
+
+
+def kept(db: sqlite3.Connection, empty: bool = False) -> tuple[int, int, int, bool]:
+    """Bring the index that `db` is up to this checkout, inside the caller's transaction, and give how many
+    passages its snapshot holds, of how many sources, how many checkouts the index holds, and whether the
+    snapshot was built now. `empty` drops every snapshot first. Raises Unbuilt when the check registry cannot be
+    loaded: a snapshot with no rule in it would answer for as long as the files stay as they are.
+
+    A snapshot is the passages of one manifest, and each checkout's folder names the one snapshot that is its
+    files' now: two worktrees with the same files share one, and it is dropped when no checkout names it. A
+    checkout whose folder is gone, a worktree removed, names none.
+
+    The lookup never calls this on the index's file: tools/dispatch.py's `--passages` does, with the file opened
+    to write.
+    """
+
+    def has(table: str) -> bool:
+        return bool(db.execute("SELECT count(*) FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0])
+
+    made = all(has(table) for table in ("made", "snapshots", "roots"))
+    if empty or not made or db.execute("SELECT stamp FROM made").fetchall() != [(SCHEMA,)]:
+        # Every full-text table by its name, whatever the table of snapshots says or whether there is one, and its
+        # own tables with it: a snapshot's table left behind would stand where the next one is made.
+        asked = "SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'passages_[0-9]*' AND sql LIKE ?"
+        for (table,) in db.execute(asked, ("CREATE VIRTUAL TABLE%",)).fetchall():
+            if table.removeprefix("passages_").isdecimal():
+                db.execute(f"DROP TABLE {table}")
+        for table in ("snapshots", "roots", "made"):
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+        db.execute("CREATE TABLE made (stamp TEXT)")
+        db.execute("INSERT INTO made VALUES (?)", (SCHEMA,))
+        db.execute(
+            "CREATE TABLE snapshots (id INTEGER PRIMARY KEY, manifest TEXT UNIQUE, sources INTEGER,"
+            " passages INTEGER, said TEXT)"
+        )
+        db.execute("CREATE TABLE roots (root TEXT PRIMARY KEY, snapshot INTEGER)")
+    read = Read()
+    manifest = read.manifest()
+    found = db.execute("SELECT id, passages FROM snapshots WHERE manifest = ?", (manifest,)).fetchone()
+    lost = None
+    if found is not None:
+        # A snapshot whose table is gone, or holds another count than it was built with, answers no query: it is
+        # built again, and each checkout that named it names the new one.
+        table = f"passages_{int(found[0])}"
+        if not has(table) or db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != found[1]:
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+            db.execute("DELETE FROM snapshots WHERE id = ?", (found[0],))
+            lost, found = found[0], None
+    if found is not None:
+        snapshot = found[0]
+    else:
+        rows, broken, missing = read.rows()
+        if missing and not read.tied:
+            raise Unbuilt(missing)
+        made_now = db.execute(
+            "INSERT INTO snapshots (manifest, sources, passages, said) VALUES (?, ?, ?, ?)",
+            (manifest, len(read.sources), len(rows), json.dumps(broken)),
+        )
+        snapshot = made_now.lastrowid
+        fill(db, f"passages_{int(snapshot)}", rows)
+        if lost is not None:
+            db.execute("UPDATE roots SET snapshot = ? WHERE snapshot = ?", (snapshot, lost))
+    # Written only where it is not so already: a refresh with nothing new leaves the file as it is.
+    here = ROOT.resolve().as_posix()
+    if db.execute("SELECT snapshot FROM roots WHERE root = ?", (here,)).fetchall() != [(snapshot,)]:
+        db.execute("INSERT OR REPLACE INTO roots VALUES (?, ?)", (here, snapshot))
+    for (root,) in db.execute("SELECT root FROM roots").fetchall():
+        if not Path(root).is_dir():
+            db.execute("DELETE FROM roots WHERE root = ?", (root,))
+    for (unnamed,) in db.execute("SELECT id FROM snapshots WHERE id NOT IN (SELECT snapshot FROM roots)").fetchall():
+        db.execute(f"DROP TABLE IF EXISTS passages_{int(unnamed)}")
+        db.execute("DELETE FROM snapshots WHERE id = ?", (unnamed,))
+    count, sources = db.execute("SELECT passages, sources FROM snapshots WHERE id = ?", (snapshot,)).fetchone()
+    return count, sources, db.execute("SELECT count(*) FROM roots").fetchone()[0], found is None
+
+
+def from_memory(
+    rows: list[tuple[str, str, int, str, str]], words: list[str]
+) -> tuple[list[tuple[str, str, int, str, str]], bool] | None:
+    """What `matched()` gives of a full-text table made in memory of these passages: None when this Python has no
+    SQLite, or its SQLite no full-text search."""
+    try:
+        import sqlite3
+    except ImportError:
+        return None
+    try:
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            fill(db, "passages", rows)
+            return matched(db, "passages", words)
+    except sqlite3.Error:
+        return None
+
+
+def found_for(read: Read, words: list[str]) -> tuple[list[tuple[str, str, int, str, str]], bool, list[str], str, str]:
+    """The passages that hold the words, best first; whether each holds every word; the tools that do not parse;
+    why the check registry gave no rule; and how they were found: `index`, `memory` or `scan`.
+
+    The index answers when it holds a snapshot of this checkout and each passage it gives is what the source
+    holds now. Else the same table is built in memory from the files just read, so the passages and their order
+    are the same either way. A Python with no SQLite, or a SQLite with no full-text search, scans.
+    """
+    # With a file of tools/ reached through a link, tools/gatelog.py may be one: the index's folder is not asked for.
+    given = None if read.tied else from_index(read, words)
+    if given is not None and all(row[2] >= 1 and read.holds(*row) for row in given[0]):
+        return given[0], given[1], given[2], "", "index"
+    rows, broken, missing = read.rows()
+    made = from_memory(rows, words)
+    if made is not None:
+        return *made, broken, missing, "memory"
+    return *scanned(rows, words), broken, missing, "scan"
+
+
+def cite(words: list[str]) -> None:
+    """Print the passages that hold the words, best first, inside the budget, and the count."""
+    read = Read()
+    found, every, broken, missing, how = found_for(read, words)
+    lowered = [word.lower() for word in words]
+    printed = shown = cut = 0
+    said: set[tuple[str, int]] = set()
+    for number, (kind, path, line, heading, body) in enumerate(found, 1):
+        under = f', under "{heading}"' if heading else ""
+        whole = shaped(body.split("\n"))
+        lines = [f"{number}. {path}:{line}: {kind}{under}"]
+        lines += cut_to(whole, PASSAGE_LINES, lambda each: any(word in each.lower() for word in lowered))
+        saying = set()
+        for at, block in read.caveats(path) if path in read.sources else []:
+            saying.add((path, at))
+            # The passage is this caveat, and was printed whole: it is not printed again under itself.
+            if at == line and "\n".join(block) == body and len(whole) <= PASSAGE_LINES:
+                continue
+            if (path, at) in said:
+                lines.append(f"  caveat above, at {path}:{at}")
+                continue
+            lines.append(f"  caveat, {path}:{at}:")
+            lines += cut_to(shaped(block), CAVEAT_LINES, lambda each: each.lstrip().startswith(CAVEATS[1]))
+        if printed + len(lines) > CITE_LINES:
+            break
+        for each in lines:
+            print(each)
+        printed += len(lines)
+        shown += 1
+        cut += len(whole) > PASSAGE_LINES
+        said |= saying
+    counts = {kind: sum(1 for row in found if row[0] == kind) for kind, _ in SOURCES}
+    kinds = ", ".join(f"{kind} {count}" for kind, count in counts.items() if count)
+    asked = ", ".join(words)
+    if len(words) == 1:
+        last = f"{len(found)} passages hold {asked}"
+    elif not found:
+        last = f"0 passages hold any of {asked}"
+    elif every:
+        last = f"{len(found)} passages hold each of {asked}"
+    else:
+        last = f"{len(found)} passages hold one or more of {asked}, and none holds each"
+    last += f": {kinds}" if kinds else ""
+    last += f"; the first {shown} are shown, at most {CITE_LINES} lines" if shown < len(found) else ""
+    last += f"; of those shown, {cut} cut to {PASSAGE_LINES} lines" if cut else ""
+    unread = read.unread + ([missing] if missing else [])
+    last += f"; not searched, since it could not be read: {', '.join(unread)}" if unread else ""
+    last += f"; not searched, since it does not parse as Python: {', '.join(broken)}" if broken else ""
+    last += f"; not opened, being reached through a link: {', '.join(read.links)}" if read.links else ""
+    last += "; ordered by count, since SQLite's full-text search could not be used" if how == "scan" else ""
+    print(last)
+
+
+def shaped(block: list[str]) -> list[str]:
+    """A passage's lines as they are printed: the indentation they share taken off, four spaces before each, and a
+    line longer than WIDTH broken."""
+    shared = min((len(each) - len(each.lstrip()) for each in block if each.strip()), default=0)
+    return [part for each in block for part in fitted(("    " + each[shared:]).rstrip())]
+
+
+def cut_to(lines: list[str], most: int, wanted: Callable[[str], bool]) -> list[str]:
+    """The lines printed of a passage: all of them when there are no more than `most`, else `most` of them, with
+    a line that counts those left out wherever some are. They are the passage's first, and when the first line
+    that is `wanted` is further down than those, the last KEPT_LINES of them are that line and what follows it."""
+    if len(lines) <= most:
+        return lines
+    at = next((index for index, each in enumerate(lines) if wanted(each)), 0)
+    if at < most:
+        return [*lines[:most], f"    ... {len(lines) - most} lines not shown"]
+    tail = lines[at : at + KEPT_LINES]
+    head = most - len(tail)
+    after = len(lines) - at - len(tail)
+    return [
+        *lines[:head],
+        f"    ... {at - head} lines not shown",
+        *tail,
+        *([f"    ... {after} lines not shown"] if after else []),
+    ]
+
+
 def main(argv: list[str]) -> int:
     least, most = VERBS.get(argv[0] if argv else "", (1, 0))
     if not least <= len(argv) <= most:
@@ -442,6 +979,15 @@ def main(argv: list[str]) -> int:
     if argv[0] == "about":
         # No FOLDER: its one argument is WORD, whatever it holds.
         about(argv[1])
+        return 0
+    if argv[0] == "cite":
+        bare = [word for word in argv[1:] if not any(letter.isalnum() for letter in word)]
+        if bare:
+            print(f"look: {bare[0]} holds no letter or digit to look for", file=sys.stderr)
+            return 2
+        # This script only reads: Python is not to leave a compiled copy of what is imported for it.
+        sys.dont_write_bytecode = True
+        cite(argv[1:])
         return 0
     given = argv[-1] if len(argv) == most else ""
     folder = within(given)

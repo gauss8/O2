@@ -13,6 +13,10 @@ Usage, from the repo root:
     python tools/dispatch.py --index [--rebuild]
                                         build the reads index, or bring it up to the logs, and print what it
                                         holds, in counts; `--rebuild` empties it first
+    python tools/dispatch.py --passages [--rebuild]
+                                        build the lookup's passages index for this checkout, or bring it up to
+                                        its files, and print what it holds, in counts; `--rebuild` empties it
+                                        first
     python tools/dispatch.py --issue NN what issue NN's work used, from its first record through its landing:
                                         model runs and their tokens, and the work no hook counts tokens for,
                                         by stage, role, vendor and model. Counts alone
@@ -21,12 +25,12 @@ Every run of a vendor's model by a harness tool goes through `run()`, so one log
 model did. tools/council.py is its first caller.
 
 Every worker may do one set of things, whatever its CLI: read a file, list a folder, search what files hold,
-and run tools/look.py's four verbs (`list`, `find`, `name`, `about`), which do the same for a CLI that has no
-tool of its own for one, and print what the harness's owners say about a word. Each CLI, unmodified and signed
-in with its own plan, holds that set with its own rules:
+and run tools/look.py's five verbs (`list`, `find`, `name`, `about`, `cite`), which do the same for a CLI that
+has no tool of its own for one, and print what the harness's owners and the docs say about a word. Each CLI,
+unmodified and signed in with its own plan, holds that set with its own rules:
     claude    claude -p     the prompt on stdin. Its Read, Glob and Grep tools, and the Bash tool, are the
                             only tools it has (`--tools`); allow rules (`--allowedTools`) let through
-                            the lookup's four verbs and no other command; with `--permission-prompts
+                            the lookup's five verbs and no other command; with `--permission-prompts
                             none` a call no rule allows is refused, the worker is told not to retry, and
                             the run goes on. Claude Code runs its own short list of commands that only
                             read, inside the working folder, without a rule; no flag takes that away.
@@ -259,6 +263,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent / "check")]
 
 import gatelog  # noqa: E402
 import launch  # noqa: E402
+import look as lookup_module  # noqa: E402
 import pins  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -322,8 +327,13 @@ LOOK = (ROOT / "tools" / "look.py").as_posix()
 
 def lookup(look: str) -> str:
     """The one shell command a worker's rule allows, as a regular expression: the lookup at `look` with one of its
-    four verbs, each of which only reads, and arguments that are plain words."""
-    return rf"python {re.escape(look)} (list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?|about {PLAIN})"
+    five verbs, each of which only reads, and arguments that are plain words: for `cite`, as many as the lookup
+    takes."""
+    more = lookup_module.CITE_WORDS - 1
+    return (
+        rf"python {re.escape(look)} "
+        rf"(list( {PLAIN})?|(find|name) {PLAIN}( {PLAIN})?|about {PLAIN}|cite {PLAIN}( {PLAIN}){{0,{more}}})"
+    )
 
 
 # agy's allow rule, for this checkout's lookup. On a Windows shell agy holds a rule against the whole command
@@ -343,15 +353,17 @@ WHOLE_LINE = sys.platform == "win32" and PLAIN_PATHS
 # `--dangerously-bypass-hook-trust` runs them unreviewed. What that flag reaches in a worker's run is these
 # calls and no other hook: the user's config is not loaded, and the project's stays unread.
 CODEX_HOOKS = ("SessionStart", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "SessionEnd")
-# The lookup's four verbs, as READS gives them to a worker that runs them by a rule.
+# The lookup's five verbs, as READS gives them to a worker that runs them by a rule.
 LOOK_VERBS = (
     f"`python {LOOK} list FOLDER` prints the files under a folder of this repository, `python {LOOK} find WORD "
     f"FOLDER` prints `path:line: text` for each line that holds WORD, `python {LOOK} name NAME FOLDER` prints "
     f"where a Python file defines NAME, with its signature, and each place one uses it, and `python {LOOK} about "
     "WORD` prints each passage that holds WORD of what owns a rule of the harness: the tools' docstrings, the check "
-    "rules, the skills, the briefs, the AGENTS.md files, the glossary and the rulings. FOLDER is a path from the "
-    "repository root and optional in the first three; `about` takes WORD alone. FOLDER, WORD and NAME are "
-    "letters, digits and `_ . / : -` alone."
+    f"rules, the skills, the briefs, the AGENTS.md files, the glossary and the rulings, and `python {LOOK} cite "
+    f"WORD WORD` prints the passages of those and of every Markdown file under docs/ that hold each of one to "
+    f"{lookup_module.CITE_WORDS} WORDs, the best first, each with its kind, its heading and, for research, what "
+    "its file says of how far it was checked. FOLDER is a path from the repository root and optional in the "
+    "first three; `about` takes WORD alone. FOLDER, WORD and NAME are letters, digits and `_ . / : -` alone."
 )
 # How many bytes of one command's output a Codex worker is shown before the middle is cut: about 10,000 tokens,
 # Codex counting a token as about 4 bytes. The module's docstring has how it was measured, and on which model.
@@ -972,7 +984,7 @@ def _command(
         if PLAIN_PATHS and re.fullmatch(PLAIN, look):
             # A trailing ` *` matches the bare verb too. Claude Code holds a rule to each command of a chain, and a
             # redirect to where it may write: a write outside the working folder asks, and here nobody can answer.
-            verbs = [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name", "about")]
+            verbs = [f"Bash(python {look} {verb} *)" for verb in ("list", "find", "name", "about", "cite")]
             tools = ["--tools", "Read,Glob,Grep,Bash", "--allowedTools", *verbs, *tools[2:]]
         ask = ["-p", "--model", model, "--effort", effort, "--output-format", "json", "--no-session-persistence"]
         return [*ask, *tools, "--permission-prompts", "none"], prompt
@@ -1701,22 +1713,25 @@ class _Logs:
         return gatelog.sources(gatelog.SESSIONS, sweep=not swept)
 
 
-def _database() -> sqlite3.Connection:
-    """The index's file, opened to read and to write, and made when it is not there."""
+def _database(path: Path | None = None) -> sqlite3.Connection:
+    """An index's file, opened to read and to write, and made when it is not there: the reads index's, or the one
+    at `path`."""
     import sqlite3
 
-    address = f"{index_path().resolve().as_uri()}?mode=rwc"
+    address = f"{(path or index_path()).resolve().as_uri()}?mode=rwc"
     return sqlite3.connect(address, uri=True, timeout=INDEX_WAIT, isolation_level=None)
 
 
-def _drop_index() -> None:
-    """Delete an index's file that is no database, the journal a killed process left beside it first.
+def _drop_index(path: Path | None = None) -> None:
+    """Delete an index's file that is no database, the reads index's or the one at `path`, the journal a killed
+    process left beside it first.
 
     Only for a file SQLite cannot open as one: an index it can open is emptied where it is, inside a
     transaction, so that no process that has the file open is left writing a file no one will read.
     """
-    for path in (index_path().with_name(INDEX + "-journal"), index_path()):
-        path.unlink(missing_ok=True)
+    file = path or index_path()
+    for each in (file.with_name(file.name + "-journal"), file):
+        each.unlink(missing_ok=True)
 
 
 def _damaged(error: BaseException) -> bool:
@@ -2058,6 +2073,60 @@ def index(argv: list[str]) -> int:
             f"  {title:12} {files:3} file(s), {read:14,} bytes indexed, {rows:9,} record(s) with an id, "
             f"{rejected:5,} line(s) passed over"
         )
+    return 0
+
+
+# --- the lookup's passages index: `--passages`
+
+
+def passages(argv: list[str]) -> int:
+    """The `--passages` command: build the lookup's passages index for this checkout or bring it up to its
+    files, and print what it holds.
+
+    tools/look.py has what the index is, and fills it: the lookup opens the file to read alone, so this command
+    is the one place the file is written. It is opened, held and dropped as the reads index is, and a file that
+    is no database is deleted and built again, since no query of the lookup would mend it.
+    """
+    if argv not in ([], ["--rebuild"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        import sqlite3
+    except ImportError as error:
+        print(f"dispatch: the passages index was not written ({type(error).__name__}: {error})")
+        return 1
+    path = lookup_module.index_path()
+
+    def brought() -> tuple[int, int, int, bool]:
+        with contextlib.closing(_database(path)) as db:
+            # The lookup reads only an index that keeps a rollback journal: beside one with a write-ahead log a
+            # reader makes files. A file found keeping that log is put back; one that keeps none is not written.
+            if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+                db.execute("PRAGMA journal_mode = DELETE")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                held = lookup_module.kept(db, empty=bool(argv))
+                db.execute("COMMIT")
+                return held
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    db.execute("ROLLBACK")
+                raise
+
+    try:
+        try:
+            count, sources, snapshots, built = brought()
+        except sqlite3.DatabaseError as error:
+            if not _damaged(error):
+                raise
+            _drop_index(path)
+            count, sources, snapshots, built = brought()
+    except (sqlite3.Error, OSError, lookup_module.Unbuilt) as error:
+        print(f"dispatch: the passages index was not written ({type(error).__name__}: {error})")
+        return 1
+    print(f"the passages index: {path}, {path.stat().st_size:,} bytes")
+    print(f"  this checkout   {count:6,} passage(s) of {sources:4,} source(s), {'built' if built else 'as it was'}")
+    print(f"  in all          {snapshots:6,} checkout(s) held")
     return 0
 
 
@@ -2629,6 +2698,8 @@ if __name__ == "__main__":
         sys.exit(reads(sys.argv[2:]))
     if sys.argv[1:2] == ["--index"]:
         sys.exit(index(sys.argv[2:]))
+    if sys.argv[1:2] == ["--passages"]:
+        sys.exit(passages(sys.argv[2:]))
     if sys.argv[1:2] == ["--issue"]:
         sys.exit(issue_usage(sys.argv[2:]))
     sys.exit(tally())

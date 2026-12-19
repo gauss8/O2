@@ -32,6 +32,7 @@ sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 import dispatch  # noqa: E402
 import gatelog  # noqa: E402
 import launch  # noqa: E402
+import look as lookup  # noqa: E402
 
 ANSWER = "the answer that must stay out of reach"
 SAVED = "0b1e2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -303,8 +304,10 @@ class Flags(unittest.TestCase):
         self.assertEqual(arguments[arguments.index("--tools") + 1], "Read,Glob,Grep,Bash")
         start = arguments.index("--allowedTools") + 1
         look = (self.COPY / "tools" / "look.py").as_posix()
-        verbs = ("list", "find", "name", "about")
-        self.assertEqual(arguments[start : start + 4], [f"Bash(python {look} {verb} *)" for verb in verbs])
+        verbs = ("list", "find", "name", "about", "cite")
+        self.assertEqual(arguments[start : start + 5], [f"Bash(python {look} {verb} *)" for verb in verbs])
+        # The five verbs of the copy's lookup are every command a rule allows: no other script, and no other verb.
+        self.assertEqual([word for word in arguments if word.startswith("Bash(")], arguments[start : start + 5])
         self.assertFalse([word for word in arguments if word.startswith("Read(") or word == "Read"])
         self.assertNotIn("--dangerously-skip-permissions", arguments)
 
@@ -327,6 +330,70 @@ class Flags(unittest.TestCase):
     def test_codex_keeps_its_read_profile(self) -> None:
         arguments = self.command("chatgpt")
         self.assertEqual(arguments[1 : 1 + len(dispatch._profile())], dispatch._profile())
+
+
+class CiteRule(unittest.TestCase):
+    """The lookup's `cite` as a worker runs it (#271): the one shape of command a rule allows, which only reads."""
+
+    def allowed(self, line: str) -> bool:
+        return re.fullmatch(dispatch.LOOKUP, line) is not None
+
+    def test_the_rule_takes_cite_with_one_to_eight_plain_words_and_no_command_that_keeps_the_index(self) -> None:
+        cite = f"python {dispatch.LOOK} cite"
+        most = lookup.CITE_WORDS
+        self.assertEqual(most, 8)
+        self.assertTrue(self.allowed(f"{cite} subgroup"))
+        self.assertTrue(self.allowed(f"{cite} docs/design/harness.md subgroup_size a:b x-y"))
+        self.assertTrue(self.allowed(f"{cite} " + " ".join(["word"] * most)))
+        self.assertFalse(self.allowed(f"{cite} " + " ".join(["word"] * (most + 1))))
+        self.assertFalse(self.allowed(cite))
+        self.assertFalse(self.allowed(f"{cite} "))
+        # Nothing a shell reads as more than a word: no quote, no second command, no redirect, no substitution.
+        for more in ('"a b"', "'a'", "a; b", "a | b", "a > out", "a && b", "$(b)", "`b`", "a\nb", "(a)", "a  b", "*"):
+            self.assertFalse(self.allowed(f"{cite} {more}"), more)
+        # The lookup has no verb that builds or refreshes the index, and the rule names no other script.
+        for verb in ("index", "refresh", "build", "kept", "--passages", "--index", "--rebuild"):
+            self.assertFalse(self.allowed(f"python {dispatch.LOOK} {verb}"), verb)
+            self.assertFalse(self.allowed(f"python {dispatch.LOOK} {verb} word"), verb)
+        other = dispatch.LOOK.replace("look.py", "dispatch.py")
+        self.assertFalse(self.allowed(f"python {other} --passages"))
+        self.assertFalse(self.allowed(f"python {other} --passages --rebuild"))
+        self.assertFalse(self.allowed(f"{cite} word && python {other} --passages"))
+        for vendor in dispatch.READS:
+            self.assertNotIn("--passages", dispatch.READS[vendor])
+
+    def test_a_cite_run_as_its_own_process_leaves_the_index_s_folder_byte_for_byte_as_it_was(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        index = folder / lookup.INDEX
+        env = {name: value for name, value in os.environ.items() if name not in dispatch.git_locals()}
+        env |= {gatelog.LOGS: str(folder)}
+
+        def cited() -> tuple[int, str]:
+            # As a worker types it: this checkout's lookup, by its whole path, from another folder.
+            asked = [sys.executable, dispatch.LOOK, "cite", "lookup", "passage"]
+            done = launch.run(asked, cwd=folder, env=env, capture_output=True, text=True, encoding="utf-8", check=False)
+            return done.returncode, done.stdout
+
+        def held() -> dict[str, bytes]:
+            return {file.name: file.read_bytes() for file in folder.iterdir()}
+
+        # No index: the files answer, and none is made.
+        first = cited()
+        self.assertEqual(first[0], 0)
+        self.assertRegex(first[1].splitlines()[-1], r"^[1-9][0-9]* passages hold each of lookup, passage: ")
+        self.assertEqual(held(), {})
+        # A file that is no database is left as it is.
+        index.write_bytes(b"this is no database " * 400)
+        before = held()
+        self.assertEqual((cited(), held()), (first, before))
+        # The index as `--passages` builds it for this checkout answers, and is not written by the answer.
+        index.unlink()
+        with mock.patch.object(gatelog, "log_dir", return_value=folder), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dispatch.passages([]), 0)
+            self.assertEqual(lookup.found_for(lookup.Read(), ["lookup", "passage"])[-1], "index")
+        before = held()
+        self.assertEqual(list(before), [lookup.INDEX])
+        self.assertEqual((cited(), held()), (first, before))
 
 
 # A stand-in CLI, run as `python -c`: it writes a file in its working folder, spools a hook record there as a
