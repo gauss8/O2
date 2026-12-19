@@ -1698,9 +1698,11 @@ the gate was not tried.
   a finding that names a test file still needs a changed line within 30 lines of it. When any file is left out,
   the not-due reason ends "; N lines of tests and skill copies left out". When none of (1) to (3) holds, it does
   not read again: its report says so and why, and the stamp names its fixes under "fixed, and not read back by
-  the reviewer that raised it". There is never a third reading
-  (`READINGS = 2`). What is still open after a reading goes to Tyler. A fix that no reading has read back is named
-  when the stamp is written.
+  the reviewer that raised it". A change is read at most twice, a restart included: `READINGS = 2`, counted
+  over every review of its branch (Tyler, 2026-12-18, issue #263). A reviewer that has read it twice reads
+  nothing more; one that has read it once reads, as its second, only the diff since the tree it read. What is
+  still open after a reading goes to Tyler. A fix that no reading has read back is named when the stamp is
+  written.
 - **A prose change.** When every path the change touches outside `docs/` is a `.md` file outside `crates/` and
   `tools/` (a skill, a brief, an instruction file), one reviewer reads it, once (Tyler, 2026-12-14): the first of
   `FAST` in `tools/review.py`, ChatGPT then Claude then Gemini, that did not write it. Its fixes are not read back,
@@ -1709,7 +1711,8 @@ the gate was not tried.
   (Tyler, 2026-12-14): carbon averaged 395 s a reading against ChatGPT's 82 s, and set every review's pace.
 - **One change, read by both.** A fix is marked on the tree that holds it, and only a fix not yet read back
   lets the tree differ from the one last read. A tree that changed for any other reason, or before both
-  reviewers had read it, is another change, and a restart reads it whole. A report on a tree that moved
+  reviewers had read it, is another change: a restart reads what changed since each reviewer last read, and a
+  stamp names what was not read back once no reviewer would read again. A report on a tree that moved
   while its reviewer read does not count. A restart drops no finding unanswered. When the base has moved, the
   lead answers each open finding by `--fixed N` or `--dismiss N WHY`, as "The stamp" below has it, and then runs
   `--restart`.
@@ -1730,7 +1733,8 @@ the gate was not tried.
   What the lead does when the base moves: the bare step on a moved base says so. The lead answers
   each finding still open with `--fixed N`, or with `--dismiss N WHY`, and then runs `--restart`. The restart
   drops the answered review, printing its dismissals and keeping its answers as `outcome` records in the review
-  log; the new review's stamp does not name them. It then reads the change afresh from where the branch now
+  log; the new review carries on each fix its reviewer has not read back, and its stamp names those. It then
+  reads what changed since each reviewer last read, within its cap, from where the branch now
   leaves `origin/main`. A restart still drops no finding unanswered. A `--fixed` on a moved base is judged by
   `fixed_since()` in `tools/review.py`: each path of the tree is held to what the move makes of the tree its
   reviewer read, by a three-way carry of mode and object, and by `git merge-file` for a file both changed. So a
@@ -1824,7 +1828,9 @@ the gate was not tried.
 - The commits on the branch do not reach main. The hook still holds each to the subject shape, because a
   pull request with one commit takes its title from that commit.
 - The landing gate runs before the push. Each reviewer's report is then posted on the pull request as a
-  comment, with what became of each finding, so the record of the review sits beside the change.
+  comment, with what became of each finding, so the record of the review sits beside the change. A reading
+  made in an earlier review of the same change is marked as such, and a finding carried over from one names
+  the review it was raised in (issue #263).
 - A squash puts the branch's tree on main only when the branch already holds main's head. Otherwise main
   gets a tree `verify` never saw.
 - `main` takes no push. A ruleset on GitHub requires the pull request and refuses a force push or a
