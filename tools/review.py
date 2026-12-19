@@ -7,7 +7,8 @@ Usage, from the repo root:
         --author VENDOR                       who wrote the change, when it is not the tool running this
         --issue NN                            the issue the change is for, when the branch does not name it
         --without VENDOR                      go on without a reviewer that cannot answer: on Tyler's word only
-        --restart                             drop the review that is open and read the change afresh
+        --restart                             drop the review that is open and open another, in which each reviewer
+                                              reads only what it has not, and never past its cap (step 4)
         --timeout SECONDS                     how long one reviewer may take
     python tools/review.py --fixed N [N ...]  record that findings were fixed
     python tools/review.py --dismiss N WHY    record that a finding is dismissed, with the lead's reason
@@ -29,7 +30,8 @@ The next step is the first of these that applies:
        change touches crates/, the author's vendor runs the `house-reviewer` brief beside them, on that
        brief's tier: it holds the change to .agents/skills/house-review/SKILL.md, and what that asks for is
        a context that never saw the author's view, not another vendor. No reviewer is shown another's
-       report, and each vendor has one brief in a review.
+       report, and each vendor has one brief in a review. A reviewer that read the change in an earlier review
+       of it does not read it whole again: step 4 says what it reads.
     2. A reviewer has not reported. It is run again. A run that failed is tried once more by itself; a
        vendor whose CLI is missing, that ran out of time, or whose report cannot be parsed has not reviewed.
        Run again after another reviewer's answer to the round was written (its reading saved, or its report
@@ -62,6 +64,21 @@ The next step is the first of these that applies:
        reads every change first, and the stamp names its fixes as not read back. No reviewer reads in its
        place: one that reads its own fixes again is given the whole diff since it read, Gemini's fixes in it,
        and one with no fix of its own does not read again.
+       The cap holds across every review of the change, a restart included (Tyler, 2026-12-18, #263): a change is
+       read at most twice by each reviewer, a vendor and its brief, and no flag and no word reads it a third time.
+       The change is its branch, which names its issue, so `--issue` never moves the count; a new review on a
+       detached HEAD, which no branch names, is refused, as is one when the review log cannot be read. When a
+       review opens, begin() gives each reviewer every reading it made of the change in earlier reviews, from the
+       review log and from the review it replaces, so a record the log lost still counts (earlier()); and each
+       fix of theirs it has not read since it was marked. Then, at the open, a reviewer new to the change reads it
+       whole; one with a reading and under its cap (cap(): READINGS, and one for Gemini's bug-reviewer and for
+       every reviewer of a prose change) reads as its second reading only the diff since the tree it last read,
+       told its fixes from the earlier review (since(); when the branch has moved on origin/main, the paths the
+       change touches as that tree held them, put back on this one, so main's own move is not in it); and one at
+       its cap reads nothing. Where a restart would give no reviewer a reading, a tree that changed again, by a
+       fix or by a move of where the branch left origin/main, gets the stamp in place of a request for --restart,
+       written for where the branch leaves origin/main now; and the stamp names, for each reviewer, what changed
+       since its last reading as not read back (unread_change()). --without still only waives.
     5. The stamp is written, and the dismissals print for the lead's report to Tyler.
 
 While reviewers read side by side, each report is previewed as it comes in: once its run has ended, its
@@ -180,12 +197,17 @@ What is refused, each with a line that says why:
         marked again once its reviewer has read the fix; and a stamp while a fix not yet read back was
         marked on another tree
     a tree that changed since it was last read when no fix is waiting to be read back, or while one
-        reviewer has still to read it: every reviewer reads the one change, so --restart reads it
+        reviewer has still to read it: every reviewer reads the one change, so --restart reads it; but once no
+        reviewer would read again, the stamp names it as not read back instead (step 4)
     a report on a tree that changed while its reviewer read: what it read is not one tree
-    a stamp when where the branch left origin/main moved while the change was read, as a fetch can move it
+    a stamp when where the branch left origin/main moved while the change was read, as a fetch can move it,
+        unless no reviewer would read again (step 4)
     a review opened on another branch, or from another place on origin/main; but its own branch moved onto a
         newer origin/main still answers its findings, with --fixed and --dismiss, and --restart then reads the
-        change from there (#239)
+        change from there (#239); with every finding answered and no reviewer that would read again, the step
+        goes on to the stamp
+    a new review on a detached HEAD, or when the review log cannot be read: how often each reviewer read the
+        change cannot be counted
     a restart while a finding is neither fixed nor dismissed: a finding is never dropped unanswered
     a stamp for a change that touches crates/ from a review that began before it did, and so has no
         `house-reviewer`: --restart reads it with one
@@ -194,9 +216,11 @@ What is refused, each with a line that says why:
 Where things are kept, none of it committed:
     the open review        `o2-review.json` in this worktree's git directory
     the stamp              `o2-reviewed-tree` beside verify's record: the key, the base's key, the whole tree,
-                           the reviewers with each reading and what it gave as unread and as its fault, who
-                           was waived, each fix no reviewer read back, and the counts. One read by a single
-                           bug-reviewer stands only for a change that is prose from the base it is asked from
+                           the reviewers with each reading and what it gave as unread and as its fault, earlier
+                           reviews' readings of the change among them, who was waived, each fix no reviewer read
+                           back (an earlier review's named by its id), for each reviewer what changed since its
+                           last reading (`unread_change`), the earlier reviews' ids, and the counts. One read by a
+                           single bug-reviewer stands only for a change that is prose from the base it is asked from
     a scratch clone        `o2-scratch/<worktree>-<path>-<tree>` in the system's temporary folder, which is
                            refused inside the repo where reviewers read: named by this worktree's folder, a hash
                            of its path and the first 12 characters of the tree's hash, it holds the change
@@ -205,7 +229,8 @@ Where things are kept, none of it committed:
     the review log         `o2-review-YYYY-MM.jsonl` beside the run log: each reading with its unread, its
                            fault and the ids of its attempts, each finding and each outcome under the reviewer's
                            vendor, model and brief, each waiver, and the lead's records; each names the review's
-                           issue and branch
+                           issue and branch, and a reading names the tree it read, where its diff began and its
+                           base: what a later review of the change counts
     each run               tools/dispatch.py's log, kind `review`, tagged with the review's id and the round,
                            and a follow-up with `step: follow-up`, written once every run of its reading has
                            ended; its stub, as it ends
@@ -214,7 +239,8 @@ Where things are kept, none of it committed:
                            deleted as it ends
 
 The tally, --tally, reads the review log and tools/dispatch.py's run log, starts no model and writes nothing. It
-prints a row for each review in the review log, then one for each reviewer, a vendor and its brief, and model;
+prints a row for each review in the review log, then one for each reviewer, a vendor and its brief, and model, then
+a line for each change, its branch, with how many times each reviewer read it in every review of it (changes());
 `--tally ID` prints one review in full, with each finding, lead record and attempt a count rests on.
     defects        Inside one review, the findings that the lead's records join are one defect, and a finding
                    nobody joined is one of its own. Two findings of one round, in one file, at most WINDOW lines
@@ -1402,34 +1428,211 @@ def seen(entry: dict, made: dict[int, dict]) -> tuple[str, str]:
 
 
 def last_key(state: dict, vendor: str) -> str:
-    """The key of the tree `vendor` last read, or nothing if it has not read."""
+    """The key of the tree `vendor` last read, or nothing if it has not read, or read a tree no record names: a
+    reading logged before readings named their tree (#263)."""
     readings = state["reviewers"][vendor]["readings"]
-    return readings[-1]["key"] if readings else ""
+    return (readings[-1].get("key") or "") if readings else ""
 
 
 def stale_for(state: dict, vendor: str, key: str) -> bool:
     """Whether what `vendor` reads differs between the tree it last read and `key`.
 
-    For the house-reviewer that is the part under crates/: an edit elsewhere gives it nothing to read.
+    For the house-reviewer that is the part under crates/: an edit elsewhere gives it nothing to read. A tree
+    that is not known, or no longer kept, is taken to differ.
     """
     last = last_key(state, vendor)
     if last == key:
         return False
-    return role(state["reviewers"][vendor]) != HOUSE or housed(last, key)
+    return role(state["reviewers"][vendor]) != HOUSE or not is_tree(last) or housed(last, key)
 
 
-def fixed_since(state: dict, vendor: str, key: str, base: str) -> bool:
+def read_here(state: dict, vendor: str) -> bool:
+    """Whether `vendor` has read in this review, and not only in earlier reviews of the change."""
+    reviewer = state["reviewers"][vendor]
+    return len(reviewer["readings"]) > reviewer.get("earlier", 0)
+
+
+def read_count(state: dict, vendor: str) -> int:
+    """How many times `vendor` has read the change: its readings, or the round of the last, whichever is more. Since
+    #263 a reading's round counts every reading of the change, so a reading whose record was lost still counts
+    once a later one's survives; an older record's round counted one review's alone, and its readings say more."""
+    readings = state["reviewers"][vendor]["readings"]
+    rounds = [made["round"] for made in readings if isinstance(made.get("round"), int)]
+    return max(len(readings), *rounds) if rounds else len(readings)
+
+
+def cap(state: dict, vendor: str, base: str, key: str) -> int:
+    """How many readings of the change `vendor` makes at most, in every review of it together (Tyler, 2026-12-18):
+    READINGS; one for a vendor of ONCE as the bug-reviewer, and for every reviewer while the change is prose."""
+    if (vendor in ONCE and role(state["reviewers"][vendor]) == BUG) or prose(base, key):
+        return 1
+    return READINGS
+
+
+def since(state: dict, vendor: str, base: str, key: str) -> str:
+    """The tree the diff since `vendor`'s last reading starts from, for the tree `key` measured from `base`.
+
+    It is the tree it last read when that reading measured from `base`. When the branch has since moved on
+    origin/main, it is the change it read carried onto `base` (put_back()): so the diff holds what the change does
+    now that it did not then, and not main's own move, though one tree is read from two bases (Tyler, 2026-12-09).
+    With no reading, or a reading whose tree is not known or no longer kept, it is `base`: the whole change. With a
+    move of main's that meets the change at a Python name, it is the whole change too, and what was read of it and
+    is gone (put_back()).
+    """
+    readings = state["reviewers"][vendor]["readings"]
+    if not readings:
+        return base
+    last = readings[-1]
+    read, was = last.get("key") or "", last.get("base") or state["base"]
+    if not is_tree(read):
+        return base
+    if was == base:
+        return read
+    if not is_tree(was) or not is_tree(base):
+        return base
+    # Where main's move meets the change at a Python name, as a caller of a name the change changes, what the two do
+    # together is in no diff of the change alone: a bug-reviewer is given the whole change from `base`, with the
+    # names list that shows such a caller, as the stamp would not carry across the move either (meeting()). The
+    # house-reviewer reads crates/ alone, which no Python name reaches.
+    if role(state["reviewers"][vendor]) != HOUSE and meeting(was, base, base, key):
+        return put_whole(read, was, base, key)
+    return put_back(read, was, base, key)
+
+
+@by_object
+def put_back(read: str, was: str, base: str, key: str) -> str:
+    """carried_tree() of the change read, carried onto `base`."""
+    return carried_tree(read, was, base, key, whole=False)
+
+
+@by_object
+def put_whole(read: str, was: str, base: str, key: str) -> str:
+    """carried_tree() with `whole`: `base`, and what was read of the change and is gone."""
+    return carried_tree(read, was, base, key, whole=True)
+
+
+def carried_tree(read: str, was: str, base: str, key: str, whole: bool) -> str:
+    """The change from `was` to `read` carried onto `base`: `base` with each path that change touches as carried_on()
+    makes it. Made in an index file of its own, so the worktree's is not touched.
+
+    Where no clean merge says, as for a conflict or a binary file, the path is as `read` held it when `key` holds it
+    as `base` does, so the diff shows a part of the change that was read and is gone; and as `base` holds it
+    otherwise, so the diff gives the whole of the change to it, a side of a conflict kept included. With `whole`, each
+    path is as `base` holds it, but one the change touched when it was read and `key` now holds as `base` does: the
+    diff is then the whole change, and the parts of it that were read and are gone."""
+    old, made, new, now_at = files_of(was), files_of(read), files_of(base), files_of(key)
+    empty = "0" * len(base)
+    rows = []
+    for path in sorted(changed_paths(was, read)):
+        gone = now_at.get(path) == new.get(path)
+        if whole:
+            now = made.get(path) if gone else new.get(path)
+        else:
+            try:
+                now = carried_on(old.get(path), made.get(path), new.get(path))
+            except subprocess.CalledProcessError:
+                now = UNTOLD
+            if now is UNTOLD:
+                now = made.get(path) if gone else new.get(path)
+        rows.append(f"0 {empty}\t{path}\0" if now is None else f"{now[0]} {now[1]}\t{path}\0")
+    with tempfile.TemporaryDirectory() as folder:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(folder) / "index")}
+
+        def run(*args: str, stdin: str | None = None) -> str:
+            asked = ["git", *args]
+            done = launch.run(asked, cwd=ROOT, env=env, input=stdin, capture_output=True, text=True, check=True)
+            return done.stdout
+
+        run("read-tree", base)
+        run("update-index", "-z", "--index-info", stdin="".join(rows))
+        return run("write-tree").strip()
+
+
+def owed_from(state: dict, vendor: str, base: str, key: str) -> str:
+    """The tree `vendor` would read from if it read the tree `key` from `base` now, or "" when it reads no more.
+
+    With no reading of the change it reads the whole of it, from `base`. With fewer readings than its cap() it
+    reads the diff since its last (since()), when that holds anything for it: under crates/ for the house-reviewer.
+    At its cap it reads nothing, whatever command is given: there is never a third reading.
+    """
+    reviewer = state["reviewers"][vendor]
+    if not reviewer["readings"]:
+        return base
+    if read_count(state, vendor) >= cap(state, vendor, base, key):
+        return ""
+    start = since(state, vendor, base, key)
+    if start == key or (role(reviewer) == HOUSE and not housed(start, key)):
+        return ""
+    return start
+
+
+def owed_now(state: dict, live: list[str], base: str, key: str) -> dict[str, str]:
+    """Each live reviewer owed a reading at the open of this review, and the tree it reads from: one that has not
+    read in this review and that owed_from() gives a tree."""
+    due = {}
+    for vendor in live:
+        if not read_here(state, vendor):
+            start = owed_from(state, vendor, base, key)
+            if start:
+                due[vendor] = start
+    return due
+
+
+def raised_as(found: dict) -> str:
+    """For a finding carried from an earlier review of the change, a clause naming the review and its number there;
+    "" for one raised in this review."""
+    of = found.get("of")
+    return f"  (raised in review {of[0]} as finding {of[1]})" if of else ""
+
+
+def named_paths(paths: list[str]) -> str:
+    """The first PATHS_NAMED of `paths`, and how many more."""
+    return ", ".join(paths[:PATHS_NAMED]) + (f" and {len(paths) - PATHS_NAMED} more" if paths[PATHS_NAMED:] else "")
+
+
+def unread_change(state: dict, base: str, key: str) -> list[dict]:
+    """For each reviewer that read, what changed since its last reading and it has not read: the tree and base it
+    last read and the paths that differ, under crates/ alone for the house-reviewer. None for one that read this
+    tree from this base."""
+    rows = []
+    for vendor, reviewer in state["reviewers"].items():
+        readings = reviewer["readings"]
+        if not readings:
+            continue
+        last = readings[-1]
+        read, was = last.get("key") or "", last.get("base") or state["base"]
+        if (read, was) == (key, base):
+            continue
+        start = since(state, vendor, base, key)
+        paths = sorted(changed_paths(start, key))
+        if role(reviewer) == HOUSE:
+            paths = [path for path in paths if path.startswith(f"{HOUSED}/")]
+        if paths:
+            rows.append({"vendor": vendor, "brief": role(reviewer), "read": read, "base": was, "paths": paths})
+    return rows
+
+
+def fixed_since(state: dict, vendor: str, key: str, base: str, read: tuple[str, str] | None = None) -> bool:
     """Whether a fix can have been made to what `vendor` reads since it last read, for the tree `key` measured from
     `base`: what it reads differs from the tree it last read, as stale_for() asks; and when the branch has moved to
-    another place on origin/main since the review opened, so main's files moved the tree too, the tree is not what
-    main's move makes of the tree it read, path by path, as carried_on() gives each, or where that cannot be said, the
-    path is not as it was read (#239).
+    another place on origin/main since that reading, so main's files moved the tree too, the tree is not what main's
+    move makes of the tree it read, path by path, as carried_on() gives each, or where that cannot be said, the path
+    is not as it was read (#239). `read`, the tree and base of another reading, is measured from in its place: a
+    finding carried from an earlier review is measured from the reading that raised it (#263).
     """
-    if not stale_for(state, vendor, key):
-        return False
-    if base == state["base"]:
+    if read is None:
+        if not stale_for(state, vendor, key):
+            return False
+        last = state["reviewers"][vendor]["readings"][-1]
+        was_key, was_base = last_key(state, vendor), last.get("base") or state["base"]
+    else:
+        was_key, was_base = read
+        if was_key == key:
+            return False
+    if base == was_base:
         return True
-    was_base, was_key = state["base"], last_key(state, vendor)
+    if not (is_tree(was_key) and is_tree(was_base)):
+        return True
     old, was, new, now = (files_of(tree) for tree in (was_base, was_key, base, key))
     house = role(state["reviewers"][vendor]) == HOUSE
     for path in changed_paths(was_base, was_key) | changed_paths(base, key):
@@ -1587,7 +1790,7 @@ def read_before(state: dict, vendor: str) -> list[str]:
     that is read again after a refusal. A run log that cannot be read is said, and the open review alone then
     decides.
     """
-    turn = len(state["reviewers"][vendor]["readings"]) + 1
+    turn = read_count(state, vendor) + 1
     try:
         runs = dispatch.entries()
     except OSError as error:
@@ -1601,8 +1804,11 @@ def read_before(state: dict, vendor: str) -> list[str]:
         and (run.get("tags") or {}).get("round") == str(turn)
         and run.get("status") == "ok"
     }
+    # A reading of an earlier review of the change was of another round of answers.
     saved = {
-        other for other, them in state["reviewers"].items() if any(made["round"] == turn for made in them["readings"])
+        other
+        for other, them in state["reviewers"].items()
+        if any(made["round"] == turn for made in them["readings"][them.get("earlier", 0) :])
     }
     return sorted((answered | saved) - {vendor, None})
 
@@ -1679,6 +1885,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
         stat = git("diff", "--no-color", "--stat=120", start, key, *scope)
         earlier = None
         if state["reviewers"][vendor]["readings"]:
+            # Its fixes carried from an earlier review of the change among them (earlier()).
             earlier = [found for found in unread_back(state) if found["vendor"] == vendor]
         if not within and (start, key) not in lists:
             lists[(start, key)] = aids_for(state["id"], start, key, folder, tree)
@@ -1697,7 +1904,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
 
     def tags_of(vendor: str) -> dict[str, str]:
         reviewer = state["reviewers"][vendor]
-        return {"review": state["id"], "round": str(len(reviewer["readings"]) + 1), "brief": role(reviewer)}
+        return {"review": state["id"], "round": str(read_count(state, vendor) + 1), "brief": role(reviewer)}
 
     def one(vendor: str) -> list[dispatch.Run]:
         """Every attempt of one reviewer's reading, in order: the last is the one that is judged."""
@@ -1711,7 +1918,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
     alone = {vendor: read_before(state, vendor) for vendor in prompts}
     for vendor, others in alone.items():
         if others:
-            turn = len(state["reviewers"][vendor]["readings"]) + 1
+            turn = read_count(state, vendor) + 1
             saved = f"{', '.join(others)}'s answer to it was written before"
             print(f"-- {vendor} reads round {turn} alone: {saved}. {ALONE}")
 
@@ -1811,7 +2018,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
         dispatch.release(finished)
         for vendor, mine in made.items():
             reviewer = state["reviewers"][vendor]
-            facts = {"vendor": vendor, "brief": role(reviewer), "round": len(reviewer["readings"]) + 1}
+            facts = {"vendor": vendor, "brief": role(reviewer), "round": read_count(state, vendor) + 1}
             for ended_as in mine:
                 why = {"why": ended_as["output"]} if ended_as["outcome"] == NOT_RUN else {}
                 log("try", state, **facts, n=ended_as["n"], outcome=ended_as["outcome"], exit=ended_as["exit"],
@@ -1839,7 +2046,7 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
         print(f"!! the tree outside {UNREVIEWED}/ changed while the reviewers read: {VOID}")
     for vendor, (done, report, fault) in runs.items():
         reviewer = state["reviewers"][vendor]
-        turn = len(reviewer["readings"]) + 1
+        turn = read_count(state, vendor) + 1
         if moved and not isinstance(report, str):
             report = f"the tree outside {UNREVIEWED}/ changed while it read, so what it read is not one tree"
         mine = made.get(vendor, [])
@@ -1872,15 +2079,23 @@ def read(state: dict, due: dict[str, str], key: str, timeout: int, tree: str = "
             if note:
                 print(f"-- {vendor}'s finding at {entry['path']}:{entry['line']} {note}")
         reading = {"round": turn, "model": done.model, "from": due[vendor], "key": key, "at": now()}
+        reading |= {"base": state["base"], "review": state["id"]}
         reviewer["readings"].append({**reading, "seconds": spent, "unread": unread, "fault": fault, **extra})
         state["read"] = key
-        said = {"findings": len(found), "unread": unread, "fault": fault, "runs": attempts[vendor]}
-        log("reading", state, **facts, status="ok", **said, apart=apart, **extra)
+        entries = []
         for entry in found:
             number = len(state["findings"]) + 1
             raised = {"n": number, "vendor": vendor, "model": done.model, "round": turn, "key": key}
-            entry = {**raised, **entry, "outcome": "open", "reason": ""}
-            state["findings"].append(entry)
+            entries.append({**raised, **entry, "outcome": "open", "reason": ""})
+            state["findings"].append(entries[-1])
+        # The reading is saved before it is logged: a step that cannot save it stops here, and one whose log record is
+        # lost still has it in the review, which a later review of the change counts (earlier()).
+        save(state)
+        said = {"findings": len(found), "unread": unread, "fault": fault, "runs": attempts[vendor]}
+        # Its tree, where its diff began and its base: a later review of the change counts it, and reads from it.
+        read_at = {"key": key, "from": due[vendor], "base": state["base"]}
+        log("reading", state, **facts, status="ok", **said, apart=apart, **extra, **read_at)
+        for entry in entries:
             named = ("n", "path", "line", "claim", "fails", "evidence")
             log("finding", state, **{name: entry[name] for name in named}, **facts)
         read_in = f"{vendor} {done.model}, the {role(reviewer)}, read it in {spent} s"
@@ -1910,6 +2125,8 @@ def show(state: dict) -> None:
     print(f"== review {state['id']}: {state['author']} wrote the change")
     for vendor, reviewer in reviewers.items():
         read_it = f"{len(reviewer['readings'])} reading(s)" if reviewer["readings"] else "has not reported"
+        if reviewer.get("earlier"):
+            read_it += f", {reviewer['earlier']} of them in earlier reviews of the change"
         print(f"   {vendor} {reviewer['model']}, the {role(reviewer)}: {WAIVED if reviewer['waived'] else read_it}")
     for line in faults(reviewers):
         print(f"-- {line}")
@@ -1917,7 +2134,8 @@ def show(state: dict) -> None:
         missing = "" if (ROOT / found["path"]).is_file() else "  (no file at this path)"
         # A finding raised before #102 has no `evidence`, and says nothing of it.
         how = f"  [{found['evidence']}]" if found.get("evidence") else ""
-        print(f"{found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['outcome']}{how}{missing}")
+        ended = f"{found['outcome']}{how}{missing}{raised_as(found)}"
+        print(f"{found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {ended}")
         print(f"     Claim: {found['claim']}\n     Fails: {found['fails']}")
         if found["reason"]:
             print(f"     Dismissed: {found['reason']}")
@@ -1945,12 +2163,30 @@ def branch() -> str:
         return ""
 
 
-def begin(args: argparse.Namespace, base: str, key: str) -> dict | int:
-    """A new review of the tree `key`, from the key the branch left origin/main at; or the exit code if none starts."""
+def begin(args: argparse.Namespace, base: str, key: str, replaced: dict | None = None) -> dict | int:
+    """A new review of the tree `key`, from the key the branch left origin/main at; or the exit code if none starts.
+
+    Each reviewer is given every reading it made of the change in earlier reviews, from the review log and from
+    `replaced`, the review this one replaces, whether dropped or stamped; and the fixes of earlier reviews that it
+    has not read since they were marked (earlier()).
+    """
     author = args.author or gatelog.who()["tool"]
     if author not in VENDORS:
         print(f"review: no tool names itself here, so say who wrote the change: --author {'|'.join(VENDORS)}")
         return 2
+    here = branch()
+    if not here:
+        print(
+            "review: HEAD is detached, so no branch names the change, and how often each reviewer has read it cannot "
+            "be counted: check out the issue's branch"
+        )
+        return 1
+    try:
+        records = entries()
+    except OSError as error:
+        print(f"review: the review log could not be read ({error}), so how often each reviewer has read this change")
+        print("   is not known, and no review starts")
+        return 1
     light = prose(base, key)
     if light:
         briefs = {next(vendor for vendor in FAST if vendor != author): BUG}
@@ -1958,7 +2194,8 @@ def begin(args: argparse.Namespace, base: str, key: str) -> dict | int:
         briefs = {vendor: BUG for vendor in VENDORS if vendor != author}
     if housed(base, key):
         briefs[author] = HOUSE
-    reviewers = {}
+    before, carried, reviews = earlier(records, here, replaced)
+    reviewers: dict[str, dict] = {}
     for vendor, runs in briefs.items():
         tier, _ = brief(runs)
         try:
@@ -1967,32 +2204,159 @@ def begin(args: argparse.Namespace, base: str, key: str) -> dict | int:
             print(f"review: harness/models.toml gives no `{tier}` row for {vendor}; a row is Tyler's word")
             return 1
         model = dispatch.models()[vendor][name]
-        reviewers[vendor] = {"brief": runs, "name": name, "model": model, "waived": "", "readings": []}
+        made = before.get((vendor, runs), [])
+        reviewers[vendor] = {
+            "brief": runs, "name": name, "model": model, "waived": "", "readings": made, "earlier": len(made)
+        }  # fmt: skip
     number = args.issue if args.issue is not None else commits.current_issue()
     # Every worktree shares the logs, so the second alone does not tell two reviews apart.
     review = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}"
+    # A finding of an earlier review left open, or fixed and not read back, is this review's to close and to name:
+    # numbered anew, with the review and number it was raised as. One of a reviewer not asked here is not carried.
+    findings = []
+    for found in carried:
+        reviewer = reviewers.get(found["vendor"])
+        if reviewer is None or reviewer["brief"] != found.pop("brief"):
+            if found["outcome"] == "open":
+                # Never dropped unanswered: its reviewer is asked here only with the author the change had then.
+                print(
+                    f"review: finding {found['of'][1]} of review {found['of'][0]}, {found['vendor']}'s, is open, and "
+                    f"{found['vendor']} is no reviewer of this change with {author} as its author: give the --author "
+                    "that review had, then answer it"
+                )
+                return 1
+            continue
+        findings.append({**found, "n": len(findings) + 1, "seen": reviewer["earlier"]})
     return {
         "id": review,
         "author": author,
         "issue": number,
-        "branch": branch(),
+        "branch": here,
         "base": base,
         "read": "",
         "reviewers": reviewers,
-        "findings": [],
+        "findings": findings,
         "stamped": "",
         "prose": light,
+        "earlier": reviews,
     }
 
 
-def stamp(state: dict, tree: str, key: str) -> int:
-    """Write the stamp for the tree and print what the lead reports to Tyler."""
+def earlier(records: list[dict], here: str, replaced: dict | None) -> tuple[dict, list[dict], list[str]]:
+    """What earlier reviews of the change on the branch `here` left: each reviewer's readings, oldest first, by its
+    vendor and brief; each fix marked in one whose reviewer has not read since; and the reviews' ids.
+
+    The change is the branch, which names its issue (Tyler, 2026-12-18): `--issue` never moves the count. A reading
+    is a `reading` record of the review log whose status is `ok`, joined to the readings `replaced` holds: a reading
+    the log lost is put back where `replaced` has it in its reviewer's order, and a tree its record lacks is taken
+    from there. A finding is carried on, as the findings of the new review, when no outcome answers it, or when its
+    last outcome is `fixed` and its reader has not read since: in `replaced`, as unread_back() says, and otherwise
+    when no reading of that reader comes after the outcome in the log's order. An outcome given in a later review
+    names the finding it answers (`of`), as does the finding carried; and a fix keeps the tree it was marked on.
+    """
+    mine = [(at, record) for at, record in enumerate(records) if record.get("branch") == here]
+    rows: dict[tuple[str, str], list[tuple[tuple, dict, float | None]]] = {}
+    for at, record in mine:
+        if record.get("kind") != "reading" or record.get("status") != "ok":
+            continue
+        made = {
+            "round": record.get("round"), "model": record.get("model", ""), "from": record.get("from", ""),
+            "key": record.get("key", ""), "base": record.get("base", ""), "at": record.get("at", ""),
+            "seconds": record.get("seconds"), "unread": record.get("unread", ""),
+            "fault": record.get("fault", NOT_GIVEN), "review": record.get("review", ""),
+        }  # fmt: skip
+        rows.setdefault(reader(record), []).append(((made["review"], made["round"]), made, float(at)))
+    for vendor, reviewer in ((replaced or {}).get("reviewers") or {}).items():
+        held = rows.setdefault((vendor, role(reviewer)), [])
+        after = -1
+        kept = [
+            {**made, "review": made.get("review") or replaced["id"], "base": made.get("base") or replaced["base"]}
+            for made in reviewer.get("readings") or []
+        ]
+        for index, made in enumerate(kept):
+            ident = (made["review"], made.get("round"))
+            found = next((place for place, row in enumerate(held) if row[0] == ident), None)
+            if found is not None:
+                ident, logged, at = held[found]
+                held[found] = (ident, {**logged, **{name: value for name, value in made.items() if value}}, at)
+                after = found
+                continue
+            if after < 0:
+                # Before the first later reading the log holds, or last when it holds none.
+                later = {(one["review"], one.get("round")) for one in kept[index + 1 :]}
+                after = next((place for place, row in enumerate(held) if row[0] in later), len(held)) - 1
+            held.insert(after + 1, (ident, made, None))
+            after += 1
+    readings: dict[tuple[str, str], list[dict]] = {}
+    # Where each reading stands in the log's order: one the log lost, just after the one before it.
+    stands: dict[tuple[str, str], list[float]] = {}
+    for who, held in rows.items():
+        readings[who] = [made for _, made, _ in held]
+        last = -1.0
+        for _, _, at in held:
+            last = at if at is not None else last + 1e-6
+            stands.setdefault(who, []).append(last)
+    raised: dict[tuple, dict] = {}
+    answered: dict[tuple, tuple[float, str, str]] = {}
+    for at, record in mine:
+        if record.get("kind") == "finding":
+            raised[(record.get("review"), record.get("n"))] = record
+        elif record.get("kind") == "outcome":
+            of = record.get("of")
+            where = tuple(of) if isinstance(of, list) and len(of) == 2 else (record.get("review"), record.get("n"))
+            answered[where] = (float(at), str(record.get("outcome", "")), str(record.get("marked", "")))
+    # What the review replaced says of its own findings, and of those it carried, is the latest word on them.
+    held_by: dict[tuple, tuple[str, str, bool]] = {}
+    if replaced:
+        unread = unread_back(replaced)
+        for found in replaced["findings"]:
+            where = tuple(found.get("of") or (replaced["id"], found["n"]))
+            raised.setdefault(where, {**found, "brief": role(replaced["reviewers"][found["vendor"]])})
+            held_by[where] = (found["outcome"], found.get("marked", ""), found in unread)
+    carried = []
+    for where, found in raised.items():
+        who = reader(found)
+        if where in held_by:
+            outcome, marked, unread_fix = held_by[where]
+        elif where in answered:
+            at, outcome, marked = answered[where]
+            unread_fix = not any(stood > at for stood in stands.get(who, []))
+        else:
+            outcome, marked, unread_fix = "open", "", False
+        if outcome == "open" or (outcome == "fixed" and unread_fix):
+            named = ("model", "round", "path", "line", "through", "claim", "fails", "evidence")
+            # The tree and base of the reading that raised it: a fix is measured from there (close(), calls_for()).
+            raised_on = next(
+                (
+                    made
+                    for made in readings.get(who, [])
+                    if (made["review"], made.get("round")) == (where[0], found.get("round"))
+                ),
+                {},
+            )
+            carried.append({
+                "of": list(where), "vendor": who[0], "brief": who[1],
+                "key": found.get("key") or raised_on.get("key") or "", "base": raised_on.get("base") or "",
+                **{name: found[name] for name in named if name in found},
+                "outcome": outcome, "reason": "", "marked": marked if outcome == "fixed" else "",
+            })  # fmt: skip
+    reviews = list(dict.fromkeys(made["review"] for held in readings.values() for made in held if made["review"]))
+    return readings, carried, reviews
+
+
+def stamp(state: dict, tree: str, key: str, base: str | None = None) -> int:
+    """Write the stamp for the tree and print what the lead reports to Tyler.
+
+    `base` is where the branch leaves origin/main now; the review's own base when not given. It differs from the
+    review's only once no reviewer would read again (#263), and the stamp then names the move as not read back.
+    """
+    base = base or state["base"]
     reviewers, findings = state["reviewers"], state["findings"]
     count = {outcome: sum(found["outcome"] == outcome for found in findings) for outcome in ("fixed", "dismissed")}
     held = {
         "key": key,
-        # The open review is refused on another base (elsewhere()), so this is the base every reading measured from.
-        "base": state["base"],
+        # Every reading measured from the review's base, unless no reviewer would read again once the branch moved.
+        "base": base,
         "tree": tree,
         "head": git("rev-parse", "HEAD").strip(),
         "at": now(),
@@ -2010,9 +2374,14 @@ def stamp(state: dict, tree: str, key: str) -> int:
         ],
         "waived": [vendor for vendor, reviewer in reviewers.items() if reviewer["waived"]],
         # Each fix no reviewer read back, as a prose change's never are: the stamp names them, not just counts them.
+        # One carried from an earlier review of the change names the review and number it was raised as (`of`).
         "unread_back": [
-            {name: found[name] for name in ("n", "vendor", "path", "line", "claim")} for found in unread_back(state)
+            {name: found[name] for name in ("n", "of", "vendor", "path", "line", "claim") if name in found}
+            for found in unread_back(state)
         ],
+        # For each reviewer, what changed since its last reading and it did not read: never read a third time (#263).
+        "unread_change": unread_change(state, base, key),
+        "earlier": state.get("earlier") or [],
         **count,
     }
     write(STAMP, json.dumps(held) + "\n")
@@ -2028,11 +2397,17 @@ def stamp(state: dict, tree: str, key: str) -> int:
         ("dismissed, for the report to the dev:", [found for found in findings if found["outcome"] == "dismissed"]),
         ("fixed, and not read back by the reviewer that raised it:", unread_back(state)),
     ]
+    if held["earlier"]:
+        print(f"   readings of earlier reviews of the change are counted: {', '.join(held['earlier'])}")
+    for row in held["unread_change"]:
+        said = f"{row['vendor']} ({row['brief']}) has not read what changed since its last reading"
+        print(f"   {said}, and the stamp names it as not read back: {named_paths(row['paths'])}")
     for title, rows in sections:
         if rows:
             print(f"   {title}")
         for found in rows:
-            print(f"   {found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}  {found['claim']}")
+            where = f"{found['n']:3}  {found['vendor']}  {found['path']}:{found['line']}"
+            print(f"   {where}  {found['claim']}{raised_as(found)}")
             if found["reason"]:
                 print(f"        why: {found['reason']}")
     met_by = faults(reviewers)
@@ -2099,6 +2474,8 @@ def step(args: argparse.Namespace, tree: str) -> int:
     if base is None:
         return 1
     state = load()
+    # The review a new one replaces: its readings count for the change, whether or not the log kept each.
+    replaced = state
     # With nothing left to review an open review ends here too, and never with a finding unanswered.
     if state and not state["stamped"] and (args.restart or base == key):
         unclosed = [found["n"] for found in state["findings"] if found["outcome"] == "open"]
@@ -2118,7 +2495,8 @@ def step(args: argparse.Namespace, tree: str) -> int:
             return 0
         if how == STALE:
             print(f"   {stale_why(held, key, base)}")
-        started = begin(args, base, key)
+        # A review of another branch is no reading of this change.
+        started = begin(args, base, key, replaced if replaced and replaced.get("branch") == branch() else None)
         if isinstance(started, int):
             return started
         state = started
@@ -2126,7 +2504,7 @@ def step(args: argparse.Namespace, tree: str) -> int:
     elif args.author and args.author != state["author"]:
         print(f"review: review {state['id']} is open with {state['author']} as the author: --restart to change it")
         return 2
-    elif elsewhere(state, base):
+    elif not capped_move(state, base, key) and elsewhere(state, base):
         return 1
     reviewers = state["reviewers"]
     if state.get("prose") and not prose(base, key):
@@ -2162,7 +2540,7 @@ def step(args: argparse.Namespace, tree: str) -> int:
     def still_open() -> bool:
         """Save the review; if a reviewer or a finding still stands in the stamp's way, print it."""
         save(state)
-        owed = [vendor for vendor in live if not reviewers[vendor]["readings"]]
+        owed = list(owed_now(state, live, base, key))
         waiting = [found for found in state["findings"] if found["outcome"] == "open"]
         if not owed and not waiting:
             return False
@@ -2173,18 +2551,36 @@ def step(args: argparse.Namespace, tree: str) -> int:
             print(f"no stamp: {len(waiting)} finding(s) neither fixed nor dismissed: --fixed N, or --dismiss N WHY")
         return True
 
-    first = {vendor: state["base"] for vendor in live if not reviewers[vendor]["readings"]}
+    # Owed at the open: a reviewer new to the change reads the whole of it; one that read it in an earlier review
+    # reads the diff since, as its second reading, when under its cap; one at its cap reads nothing (#263).
+    first = owed_now(state, live, base, key)
+    # A fix carried from an earlier review is held to the tree it was marked on before its reviewer reads: a reading
+    # of the diff since would count as reading it back, though the fix were undone (#263).
+    moved_fix = [found["n"] for found in unread_back(state) if found.get("of") and found["marked"] != key]
+    if first and moved_fix:
+        save(state)  # the review stays open, so the lead can mark each again
+        numbers = ", ".join(str(number) for number in moved_fix)
+        print(f"no stamp: marked fixed on another tree than this one: {numbers}. Mark each again, or dismiss it")
+        return 1
     if first:
-        ahead = [vendor for vendor in live if vendor not in first and last_key(state, vendor) != key]
+        ahead = [vendor for vendor in live if read_here(state, vendor) and last_key(state, vendor) != key]
         if ahead:
             print(
                 f"no stamp: {', '.join(first)} has still to read, and the tree has changed since "
                 f"{', '.join(ahead)} read it. Every reviewer reads the one change: --restart"
             )
             return 1
+        for vendor in first:
+            if reviewers[vendor]["readings"]:
+                print(f"   {vendor} reads the diff since it last read this change, as its second reading")
         read(state, first, key, args.timeout, tree)
     if still_open():
         return 1
+    for vendor in live:
+        readings = reviewers[vendor]["readings"]
+        if not read_here(state, vendor) and readings and read_count(state, vendor) >= cap(state, vendor, base, key):
+            times = read_count(state, vendor)
+            print(f"   {vendor} has read this change {times} time(s), its most, and reads no more (#263)")
     pending = unread_back(state)
     other = [found["n"] for found in pending if found["marked"] != key]
     if other:
@@ -2192,11 +2588,13 @@ def step(args: argparse.Namespace, tree: str) -> int:
         print(f"no stamp: marked fixed on another tree than this one: {numbers}. Mark each again, or dismiss it")
         return 1
     # The last tree anyone read may move only for a fix, and every fix not yet read back is marked on this tree.
-    # That holds for the whole tree, whether or not the move gives the reviewers still live anything to read.
-    if any(last_key(state, vendor) != key for vendor in live) and state["read"] != key and not pending:
+    # That holds for the whole tree, whether or not the move gives the reviewers still live anything to read. Once
+    # no reviewer would read again, the change goes on the stamp as not read back instead (#263).
+    changed = any(last_key(state, vendor) != key for vendor in live) and state["read"] != key and not pending
+    if changed and any(owed_from(state, vendor, base, key) for vendor in live):
         print(
             f"no stamp: the tree outside {UNREVIEWED}/ has changed since it was read, and no fix is waiting to "
-            "be read back. It is another change: --restart reads it afresh"
+            "be read back. It is another change: --restart reads what changed since each reviewer read"
         )
         return 1
     # A prose change is read once: its fixes are not read back, and the stamp lists them as such.
@@ -2211,14 +2609,15 @@ def step(args: argparse.Namespace, tree: str) -> int:
                     f"   {vendor} does not read again, and the stamp names its fixes as not read back: its "
                     f"{BUG} reads a change once (Tyler, 2026-12-15)"
                 )
-            elif vendor in raised and len(reviewers[vendor]["readings"]) < READINGS:
-                due, why = calls_for(state, vendor, key)
+            elif vendor in raised and read_count(state, vendor) < READINGS:
+                start = owed_from(state, vendor, base, key)
+                due, why = calls_for(state, vendor, key) if start else (False, "nothing it reads changed since it read")
                 if due:
                     print(f"   {vendor} reads the fixes since it read: {why}")
-                    second[vendor] = last_key(state, vendor)
+                    second[vendor] = start
                 else:
                     print(f"   {vendor} does not read again, and the stamp names its fixes as not read back: {why}")
-            elif vendor in raised:
+            elif vendor in raised and read_here(state, vendor):
                 print(f"   {vendor} has read this change {READINGS} times and reads no more: there is no third reading")
         if second:
             read(state, second, key, args.timeout, tree)
@@ -2228,14 +2627,40 @@ def step(args: argparse.Namespace, tree: str) -> int:
                 print("no stamp: a second reading is still owed. Run this again; --without is the dev's word")
                 return 1
     # A fetch while the reviewers read can move where the branch left main with the tree unchanged: a stamp for
-    # the base they read from would be stale as soon as it was written.
-    if left_main() != state["base"]:
+    # the base they read from would be stale as soon as it was written. Once no reviewer would read again, the stamp
+    # is for where the branch leaves main now, and names the move as not read back (#263).
+    now_base = left_main()
+    if now_base is None:
+        return 1
+    # From where the branch leaves main now the change may hold more than prose, or touch crates/: the reviewers
+    # that owes are asked for, as at the start of the step.
+    if now_base != state["base"] and state.get("prose") and not prose(now_base, key):
+        print(f"no stamp: review {state['id']} began on a prose change, and from where the branch now leaves {MAIN}")
+        print("   it holds more than prose. Both reviewers are owed: --restart reads it with them")
+        return 1
+    if now_base != state["base"] and housed(now_base, key) and HOUSE not in map(role, reviewers.values()):
+        print(f"no stamp: from where the branch now leaves {MAIN} the change touches {HOUSED}/, and review")
+        print(f"   {state['id']} has no {HOUSE}. A house review is owed: --restart reads the change with one")
+        return 1
+    if now_base != state["base"] and any(owed_from(state, vendor, now_base, key) for vendor in live):
         print(
             f"no stamp: where the branch left {MAIN} moved while the change was read, so the readings measured it "
             f"from another base: --restart reads it from where it left {MAIN} now"
         )
         return 1
-    return stamp(state, tree, key)
+    return stamp(state, tree, key, now_base)
+
+
+def capped_move(state: dict, base: str, key: str) -> bool:
+    """Whether the open review, on this branch and measured from another place on origin/main than `base`, goes on
+    to its stamp in place of asking for --restart: no finding is open, and no live reviewer would read again (#263)."""
+    here = branch()
+    if not here or state["branch"] != here or state["base"] == base:
+        return False
+    if any(found["outcome"] == "open" for found in state["findings"]):
+        return False
+    live = [vendor for vendor, reviewer in state["reviewers"].items() if not reviewer["waived"]]
+    return not any(owed_from(state, vendor, base, key) for vendor in live)
 
 
 def close(args: argparse.Namespace) -> int:
@@ -2270,7 +2695,12 @@ def close(args: argparse.Namespace) -> int:
         if found["outcome"] == "fixed" and found not in unread_back(state):
             print(f"review: finding {number} is fixed and its reviewer has read the fix: it is not marked again")
             return 1
-        if not fixed_since(state, found["vendor"], key, base):
+        # A finding carried from an earlier review is measured from the reading that raised it: its reviewer may have
+        # read the fix since, at the open of this review, before the lead could mark it (#263).
+        raised_on = (
+            (found["key"], found["base"]) if found.get("of") and found.get("key") and found.get("base") else None
+        )
+        if not fixed_since(state, found["vendor"], key, base, raised_on):
             house = role(state["reviewers"][found["vendor"]]) == HOUSE
             what = f"under {HOUSED}/" if house else f"outside {UNREVIEWED}/"
             since = (
@@ -2286,7 +2716,14 @@ def close(args: argparse.Namespace) -> int:
         # The tree it was marked on, and how often its reviewer had read by then: a fix is unread until that
         # reviewer reads again, and until then it is what lets the tree differ from the one last read.
         found["marked"], found["seen"] = key, len(state["reviewers"][found["vendor"]]["readings"])
-        facts = {"vendor": found["vendor"], "model": found["model"], "brief": role(state["reviewers"][found["vendor"]])}
+        facts = {
+            "vendor": found["vendor"],
+            "model": found.get("model", ""),
+            "brief": role(state["reviewers"][found["vendor"]]),
+        }
+        # The tree a fix was marked on, and for a finding carried from an earlier review the one it answers, so a later
+        # review of the change carries it on as it stands (earlier()).
+        facts |= {"marked": key} | ({"of": found["of"]} if found.get("of") else {})
         log("outcome", state, n=number, **facts, outcome=outcome, reason=reason)
     save(state)
     show(state)
@@ -2318,6 +2755,9 @@ def status() -> int:
         return 0
     if how == STAMPED:
         print(f"the stamp is for this tree from where it left {MAIN}: {key[:12]}, review {held['review']}")
+        for row in held.get("unread_change") or []:
+            paths = named_paths(row.get("paths") or [])
+            print(f"   not read back by {row.get('vendor')}, since its last reading: {paths}")
         return 0
     if how == STALE:
         print(f"the stamp is stale: {stale_why(held, key, base)}")
@@ -2667,6 +3107,10 @@ def tally(wanted: str) -> int:
     runs = dispatch.entries()
     reviews: dict[str, list[dict]] = {}
     for record in records:
+        of = record.get("of")
+        # An outcome given in a later review to a finding it carried on is the outcome of the review that raised it.
+        if record.get("kind") == "outcome" and isinstance(of, list) and len(of) == 2 and isinstance(of[0], str):
+            record = {**record, "review": of[0], "n": of[1]}
         if isinstance(record.get("review"), str):
             reviews.setdefault(record["review"], []).append(record)
     tagged: dict[str, list[dict]] = {}
@@ -2711,6 +3155,7 @@ def tally(wanted: str) -> int:
         )
     print()
     reviewers(rows)
+    changes(records)
     early = sum(not row["recorded"] for row in rows)
     untimed = sum(not row["timed"] for row in rows)
     unjoined = sum(len(row["unjoined"]) for row in rows)
@@ -2791,6 +3236,30 @@ def reviewers(rows: list[dict]) -> None:
             f"{shown['unresolved']:>10} {shown['unique']:>6} {shown['shared']:>6} {number(held['attempts'], tried):>8} "
             f"{number(held['failed'], tried):>6} {number(held['seconds'], 'time' not in doubt):>8}"
         )
+    print()
+
+
+def changes(records: list[dict]) -> None:
+    """Print a line for each change in the review log, its branch, with how many times each reviewer, a vendor and
+    its brief, read it in every review of it (#263). A record that names no branch is of the issue it names alone,
+    or of no change known. A change some reviewer read more than READINGS times is marked."""
+    read: dict[str, Counter[tuple[str, str]]] = {}
+    issues: dict[str, set] = {}
+    for record in records:
+        if record.get("kind") != "reading" or record.get("status") != "ok":
+            continue
+        named = record.get("branch") or (f"issue {record['issue']}" if record.get("issue") else "no change known")
+        read.setdefault(named, Counter())[reader(record)] += 1
+        if record.get("branch") and record.get("issue"):
+            issues.setdefault(named, set()).add(record["issue"])
+    if not read:
+        return
+    print(f"readings of each change, by reviewer: `*` marks one read more than {READINGS} times by a reviewer")
+    for named, counts in read.items():
+        number = "".join(f" (#{issue})" for issue in sorted(issues.get(named, ()), key=str))
+        each = ", ".join(f"{vendor} {brief} {count}" for (vendor, brief), count in sorted(counts.items()))
+        mark = "*" if max(counts.values()) > READINGS else " "
+        print(f"{mark} {named}{number}: {each}")
     print()
 
 
@@ -2878,6 +3347,9 @@ def judge(args: argparse.Namespace) -> int:
         review = state["id"]
     mine = [record for record in entries() if record.get("review") == review]
     numbers = {record["n"] for record in mine if record.get("kind") == "finding"}
+    # A finding carried from an earlier review has no record of its own here: the review held names it (#263).
+    if state is not None:
+        numbers |= {found["n"] for found in state["findings"]}
     if not mine:
         print(f"review: review {review} is not in the review log")
         return 1
@@ -3054,6 +3526,8 @@ def summary(tree: str) -> str | None:
     ]
     if held.get("unread_back"):
         said.append(f"{len(held['unread_back'])} fix(es) not read back")
+    if held.get("unread_change"):
+        said.append(f"{len(held['unread_change'])} reviewer(s) with a change since their last reading not read back")
     if held.get("waived"):
         said.append(f"{WAIVED}: {', '.join(held['waived'])}")
     if met_by:

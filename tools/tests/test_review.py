@@ -952,8 +952,18 @@ class MovedBase(Review):
     def test_another_branch_answers_no_finding(self) -> None:
         self.answered_elsewhere(detached=False)
 
-    def test_a_detached_head_names_no_branch_and_answers_no_finding_from_another_base(self) -> None:
-        self.answered_elsewhere(detached=True)
+    def test_a_detached_head_names_no_branch_and_opens_no_review(self) -> None:
+        # No branch names the change, so how often each reviewer read it cannot be counted (#263).
+        self.put(AFTER)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Issue #{NUMBER}: give area() a docstring")
+        self.git("switch", "-q", "--detach")
+        self.change({})
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("HEAD is detached, so no branch names the change", out)
+        self.assertEqual(self.runs.calls, [])
+        self.assertIsNone(review.load())
 
 
 class Preview(Review):
@@ -1085,16 +1095,18 @@ class Preview(Review):
                 seen: list[str] = []
                 self.runs.held[OTHERS[1]] = lambda seen=seen: seen.append(self.lead_reads(f"-- {TESTED} has ended"))
                 # Both reviewers read afresh in each case: a preview is owed only while another still reads.
-                code, out = self.step(*(("--restart",) if review.load() else ()))
+                code, out = self.step()
                 self.assertEqual(code, 1, out)
                 self.assertIn(f"-- {TESTED} has ended and gives no preview: ", seen[0])
                 self.assertIn(MALFORMED[case][1], seen[0])
                 self.assertNotIn("-- preview:", out)
                 self.assertIn(f"no stamp: {TESTED} has not reported", out)
                 self.assert_unstamped()
-                # The other reviewer's finding is kept; it is closed so that the next case can start afresh.
-                code, said = self.main("--dismiss", "1", "a stand-in's finding, closed between cases")
-                self.assertEqual(code, 0, said)
+                # Each case is a change no reviewer has read: a restart would count the reading the other gave
+                # (#263), so the review and the log that counts it are both cleared between cases.
+                review.kept(review.STATE).unlink()
+                for kept in self.logs.glob(review.LOG.format(month="*")):
+                    kept.unlink()
 
     def moved(self, answer: str) -> str:
         """The first reviewer gives `answer` and is previewed; the lead then edits the worktree. The output."""
@@ -1783,20 +1795,26 @@ class Stamp(Review):
             self.assertEqual([hit.rule for hit in hits], ["review-stamp"], hits)
             self.assertIn("`git fetch origin`", hits[0].message)
         self.git("update-ref", "refs/remotes/origin/main", landed)
-        # The step reads the change afresh from the new base, and the diff now shows main's change undone.
+        # The change now undoes main's change, a Python file, so the two meet at its names and the reviewer outside
+        # ONCE reads the whole change from the new base as its second reading; the vendor of ONCE, at its cap, does
+        # not, so the stamp names that change as not read back by it (#263).
         calls = len(self.runs.calls)
-        for vendor in OTHERS:
-            self.runs.script(vendor, scripted(GOOD))
+        again_by = next(vendor for vendor in OTHERS if vendor not in review.ONCE)
+        once = next(vendor for vendor in OTHERS if vendor in review.ONCE)
+        self.runs.script(again_by, scripted(GOOD))
         code, out = self.step()
         self.assertEqual(code, 0, out)
         self.assertIn("measured this tree from base", out)
-        fresh = self.runs.calls[calls:]
-        self.assertEqual(sorted(call["vendor"] for call in fresh), sorted(OTHERS))
-        for call in fresh:
-            diff = re.search(r"^The diff: `([^`]+)`", call["prompt"], re.MULTILINE)
-            self.assertIn("-LANDED = True", (self.root / diff[1]).read_text(encoding="utf-8"))
+        (fresh,) = self.runs.calls[calls:]
+        self.assertEqual(fresh["vendor"], again_by)
+        self.assertIn("Reading: the second", fresh["prompt"])
+        diff = re.search(r"^The diff: `([^`]+)`", fresh["prompt"], re.MULTILINE)
+        text = (self.root / diff[1]).read_text(encoding="utf-8")
+        self.assertIn("-LANDED = True", text)
         again = self.assert_stamped(out)
         self.assertEqual(again["base"], review.key_of(landed))
+        unread = [(row["vendor"], row["paths"]) for row in again["unread_change"]]
+        self.assertEqual(unread, [(once, ["tools/landed.py", "tools/sample.py"])])
         self.assertEqual(self.pushed(), [])
 
     def stamped_then_moved(
@@ -2139,6 +2157,416 @@ ALONE = "O2_TEST_REVIEW_ALONE"
 CHILD_TIMEOUT = 600
 
 
+class Cap(Review):
+    """A change is read at most twice by each reviewer, a restart included (Tyler, 2026-12-18, #263): the readings
+    are counted over every review of the change, its branch, from the review log."""
+
+    # Fixes of the finding FOUND names, tools/sample.py:3; a file no finding names, which calls for a second reading.
+    FIX = {"tools/sample.py": 'def area(w, h):\n    """The area of a rectangle."""\n    return w * h\n'}
+    EXTRA = {"tools/extra.py": "SIGNED = True\n"}
+    REASON = "the issue asks for the unsigned area"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.again = next(vendor for vendor in OTHERS if vendor not in review.ONCE)
+        self.once = next(vendor for vendor in OTHERS if vendor in review.ONCE)
+
+    def first(self, finding: bool = True) -> None:
+        """Commit AFTER on the branch and have both reviewers read it once: the reviewer outside ONCE raises a
+        finding at tools/sample.py:3 when `finding`, the other none."""
+        self.put(AFTER)
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Issue #{NUMBER}: give area() a docstring")
+        self.change({})
+        self.runs.script(self.again, scripted(found_by(self.again) if finding else GOOD))
+        self.runs.script(self.once, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1 if finding else 0, out)
+
+    def twice(self) -> None:
+        """first(), then a fix that calls for a second reading, which raises finding 2 at tools/extra.py:1; the
+        review stays open on it. The reviewer outside ONCE has read the change twice, the other once."""
+        self.first()
+        self.change({**self.FIX, **self.EXTRA})
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        self.runs.script(self.again, scripted(found_at("tools/extra.py:1")))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{self.again} reads the fixes since it read", out)
+        self.assertEqual(len(review.load()["reviewers"][self.again]["readings"]), 2)
+
+    def ran(self) -> list[str]:
+        return [call["vendor"] for call in self.runs.calls]
+
+    def test_a_restart_after_two_readings_runs_no_reviewer(self) -> None:
+        self.twice()
+        opened = review.load()["id"]
+        self.change({**self.FIX, "tools/extra.py": "SIGNED = False\n"})
+        code, out = self.main("--fixed", "2")
+        self.assertEqual(code, 0, out)
+        calls = len(self.runs.calls)
+        code, out = self.step("--restart")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.runs.calls), calls, "no reviewer reads a third time, nor Gemini a second")
+        self.assertIn(f"dropped review {opened}", out)
+        self.assertIn(f"{self.again} has read this change 2 time(s), its most, and reads no more", out)
+        held = self.assert_stamped(out)
+        self.assertEqual(held["earlier"], [opened])
+        # The fix of finding 2, which its reviewer did not read back, is carried on and named with the review it
+        # was raised in.
+        self.assertEqual(
+            [(found.get("of"), found["n"], found["vendor"]) for found in held["unread_back"]],
+            [([opened, 2], 1, self.again)],
+        )
+        self.assertIn(f"(raised in review {opened} as finding 2)", out)
+        unread = {row["vendor"]: row["paths"] for row in held["unread_change"]}
+        self.assertEqual(unread, {self.again: ["tools/extra.py"], self.once: ["tools/extra.py", "tools/sample.py"]})
+        counts = [len(row["readings"]) for row in held["reviewers"] if row["vendor"] == self.again]
+        self.assertEqual(counts, [2])
+        # --without lets the review go on without a reviewer, and reads nothing either. The fix carried on is
+        # marked again on each tree it stands in, as any fix not read back is.
+        self.change({**self.FIX, "tools/extra.py": "SIGNED = None\n"})
+        code, out = self.step("--restart", "--without", self.once)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no stamp: marked fixed on another tree than this one: 1.", out)
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        code, out = self.step("--without", self.once)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.runs.calls), calls)
+        # Another issue named by a flag does not move the count: the branch names the change.
+        self.change({**self.FIX, "tools/extra.py": "SIGNED = 0\n"})
+        code, out = self.main("--author", AUTHOR, "--issue", "9999", "--restart")
+        self.assertEqual(code, 1, out)
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        code, out = self.main("--author", AUTHOR, "--issue", "9999")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.runs.calls), calls)
+
+    def test_a_restart_after_one_reading_reads_only_the_diff_since(self) -> None:
+        self.first()
+        self.change(self.FIX)
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        calls = len(self.runs.calls)
+        self.runs.script(self.again, scripted(GOOD))
+        code, out = self.step("--restart")
+        self.assertEqual(code, 0, out)
+        # The vendor of ONCE has read its one reading; the other reads its second, of what changed since.
+        self.assertEqual(self.ran()[calls:], [self.again])
+        prompt = self.runs.calls[-1]["prompt"]
+        self.assertIn("Reading: the second", prompt)
+        # It is told its own finding of the review the restart dropped.
+        self.assertIn(f"tools/sample.py:3: {claim_of(self.again)}", prompt)
+        diff = (self.root / re.search(r"^The diff: `([^`]+)`", prompt, re.MULTILINE)[1]).read_text(encoding="utf-8")
+        self.assertIn("-    return abs(w * h)\n+    return w * h\n", diff)
+        self.assertNotIn('+    """The area of a rectangle."""', diff)
+        held = self.assert_stamped(out)
+        readings = {row["vendor"]: [made["round"] for made in row["readings"]] for row in held["reviewers"]}
+        self.assertEqual(readings, {self.again: [1, 2], self.once: [1]})
+        logged = [record for record in self.logged() if record["kind"] == "reading" and record["vendor"] == self.again]
+        self.assertEqual([record["round"] for record in logged], [1, 2])
+        self.assertEqual(logged[1]["from"], logged[0]["key"])
+        self.assertEqual(logged[1]["key"], held["key"])
+
+    def test_after_two_readings_a_tree_changed_with_no_fix_is_stamped_in_place_of_a_restart(self) -> None:
+        self.twice()
+        code, out = self.main("--dismiss", "2", self.REASON)
+        self.assertEqual(code, 0, out)
+        self.change({**self.FIX, **self.EXTRA, "tools/more.py": "MORE = True\n"})
+        calls = len(self.runs.calls)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("--restart", out)
+        self.assertEqual(len(self.runs.calls), calls)
+        held = self.assert_stamped(out)
+        unread = {row["vendor"]: row["paths"] for row in held["unread_change"]}
+        self.assertEqual(unread[self.again], ["tools/more.py"])
+        self.assertIn("tools/more.py", unread[self.once])
+
+    def test_after_one_reading_a_tree_changed_with_no_fix_still_asks_for_a_restart(self) -> None:
+        self.first()
+        code, out = self.main("--dismiss", "1", self.REASON)
+        self.assertEqual(code, 0, out)
+        self.change({"tools/more.py": "MORE = True\n"})
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("It is another change: --restart", out)
+        self.assert_unstamped()
+
+    def test_after_two_readings_a_moved_base_is_stamped_in_place_of_a_restart(self) -> None:
+        self.twice()
+        code, out = self.main("--dismiss", "2", self.REASON)
+        self.assertEqual(code, 0, out)
+        # Main lands a file, and the branch takes it in keeping its own side: from the new base the change undoes it.
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Issue #{NUMBER}: the fixes")
+        landed = MovedBase.lands(self, {"tools/landed.py": "LANDED = True\n"})
+        self.git("update-ref", "refs/remotes/origin/main", landed)
+        self.git("merge", "-q", "-s", "ours", "--no-edit", landed)
+        self.change({})
+        calls = len(self.runs.calls)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("--restart", out)
+        self.assertEqual(len(self.runs.calls), calls)
+        held = self.assert_stamped(out)
+        self.assertEqual(held["base"], review.key_of(landed))
+        # The change now undoes main's Python file, so the two meet at its names: the whole change is unread.
+        unread = {row["vendor"]: row["paths"] for row in held["unread_change"]}
+        self.assertEqual(unread[self.again], ["tools/extra.py", "tools/landed.py", "tools/sample.py"])
+        self.assertIn("tools/landed.py", unread[self.once])
+
+    def test_after_one_reading_a_moved_base_still_asks_for_a_restart(self) -> None:
+        self.first()
+        code, out = self.main("--dismiss", "1", self.REASON)
+        self.assertEqual(code, 0, out)
+        landed = MovedBase.lands(self, {"tools/landed.py": "LANDED = True\n"})
+        self.git("update-ref", "refs/remotes/origin/main", landed)
+        self.git("merge", "-q", "-s", "ours", "--no-edit", landed)
+        self.change({})
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("then --restart reads the change from where it leaves", out)
+
+    def test_another_branch_s_readings_are_not_counted(self) -> None:
+        self.twice()
+        code, out = self.main("--dismiss", "2", self.REASON)
+        self.assertEqual(code, 0, out)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        # The same issue on a new branch is a new change (Tyler, 2026-12-18): each reviewer reads it whole.
+        review.kept(review.STATE).unlink()
+        review.kept(review.STAMP).unlink()
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", f"Issue #{NUMBER}: the fixes")
+        self.git("switch", "-q", "-c", f"{NUMBER}-later")
+        self.change({"tools/later.py": "LATER = True\n"})
+        calls = len(self.runs.calls)
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(self.ran()[calls:]), sorted(OTHERS))
+        self.assertTrue(all("Reading: the first" in call["prompt"] for call in self.runs.calls[calls:]))
+
+    def test_a_review_log_that_cannot_be_read_opens_no_review(self) -> None:
+        self.change(AFTER)
+        with mock.patch.object(review, "entries", side_effect=PermissionError("denied")):
+            code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("the review log could not be read", out)
+        self.assertEqual(self.runs.calls, [])
+        self.assertIsNone(review.load())
+
+    def test_a_reading_the_log_lost_still_counts(self) -> None:
+        self.first()
+        self.change(self.FIX)
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        # The log loses every record: the review it replaces still holds both readings.
+        for kept in self.logs.glob(review.LOG.format(month="*")):
+            kept.unlink()
+        self.runs.script(self.again, scripted(GOOD))
+        calls = len(self.runs.calls)
+        code, out = self.step("--restart")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran()[calls:], [self.again])
+        self.assertIn("Reading: the second", self.runs.calls[-1]["prompt"])
+
+    def test_a_finding_an_earlier_review_left_open_is_carried_on_and_holds_the_stamp(self) -> None:
+        # The review is lost, as one left in another worktree is, with finding 2 unanswered: a new review counts
+        # the readings, runs no reviewer, and still owes an answer to the finding.
+        self.twice()
+        opened = review.load()["id"]
+        review.kept(review.STATE).unlink()
+        calls = len(self.runs.calls)
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(self.runs.calls), calls)
+        self.assertIn("no stamp: 1 finding(s) neither fixed nor dismissed", out)
+        self.assertIn(f"(raised in review {opened} as finding 2)", out)
+        code, out = self.main("--dismiss", "1", self.REASON)
+        self.assertEqual(code, 0, out)
+        outcome = [record for record in self.logged() if record["kind"] == "outcome"][-1]
+        self.assertEqual(outcome["of"], [opened, 2])
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assert_stamped(out)
+        # The tally gives the answer to the review that raised the finding.
+        code, out = self.main("--tally", opened)
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\n\s+2  chatgpt  round 2  tools/extra\.py:1  dismissed\n")
+        # Answered in the review after, it is carried on no further.
+        review.kept(review.STATE).unlink()
+        review.kept(review.STAMP).unlink()
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(review.load()["findings"], [])
+
+    def test_an_open_finding_of_a_reviewer_not_asked_now_opens_no_review(self) -> None:
+        self.twice()
+        review.kept(review.STATE).unlink()
+        code, out = self.main("--author", self.again, "--issue", str(NUMBER))
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{self.again} is no reviewer of this change with {self.again} as its author", out)
+        self.assertIsNone(review.load())
+
+    def test_a_carried_open_finding_fixed_before_its_reviewer_reads_is_marked_fixed(self) -> None:
+        self.first()
+        review.kept(review.STATE).unlink()
+        self.change(self.FIX)
+        self.runs.script(self.again, scripted(GOOD))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no stamp: 1 finding(s) neither fixed nor dismissed", out)
+        # Its reviewer read the fix as its second reading; the fix is measured from the reading that raised it.
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        # --confirmed and the other lead records take its number here.
+        code, out = self.main("--confirmed", "1", "the sign was lost on area(-2, 3)")
+        self.assertEqual(code, 0, out)
+        code, out = self.step()
+        self.assertEqual(code, 0, out)
+
+    def test_a_carried_open_finding_is_not_fixed_by_a_rebase_alone(self) -> None:
+        self.first()
+        review.kept(review.STATE).unlink()
+        landed = MovedBase.lands(self, {"tools/landed.py": "LANDED = True\n"})
+        self.git("update-ref", "refs/remotes/origin/main", landed)
+        self.git("rebase", "-q", "origin/main")
+        self.change({})
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("so finding 1 is not fixed", out)
+
+    def test_a_carried_fix_undone_before_a_restart_is_held_before_its_reviewer_reads(self) -> None:
+        self.first()
+        self.change(self.FIX)
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 0, out)
+        # The fix is undone and another file changed: the reviewer's second reading would show only that file.
+        self.change({**AFTER, "tools/more.py": "MORE = True\n"})
+        calls = len(self.runs.calls)
+        code, out = self.step("--restart")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no stamp: marked fixed on another tree than this one: 1.", out)
+        self.assertEqual(len(self.runs.calls), calls)
+        # The review stays open on it: marking it again is the lead's word on this tree, as for any fix not read back.
+        self.assertEqual(review.load()["findings"][0]["outcome"], "fixed")
+
+    def test_a_reading_s_round_counts_one_whose_record_was_lost(self) -> None:
+        state = {"reviewers": {"v": {"brief": review.BUG, "readings": [{"round": 2, "key": ""}]}}}
+        self.assertEqual(review.read_count(state, "v"), 2)
+        state["reviewers"]["v"]["readings"] = [{"round": 1}, {"round": 1}]
+        self.assertEqual(review.read_count(state, "v"), 2)
+
+    def test_a_carried_fix_marked_on_another_tree_is_marked_again_before_the_stamp(self) -> None:
+        self.twice()
+        named = ("tools/sample.py", "tools/extra.py")
+        read_last = {path: (self.root / path).read_text(encoding="utf-8") for path in named}
+        self.change({**self.FIX, "tools/extra.py": "SIGNED = False\n"})
+        code, out = self.main("--fixed", "2")
+        self.assertEqual(code, 0, out)
+        code, out = self.step("--restart")
+        self.assertEqual(code, 0, out)
+        # The fix is undone, to the tree its reviewer last read, and the review is opened again.
+        self.change(read_last)
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no stamp: marked fixed on another tree than this one: 1.", out)
+        code, out = self.main("--status")
+        self.assertEqual(code, 1, out)
+        # Nothing has changed since its reviewer last read, so the fix cannot be marked again: it is undone.
+        code, out = self.main("--fixed", "1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("so finding 1 is not fixed", out)
+
+    def test_a_reading_the_log_lost_is_put_back_in_its_order_and_its_tree_kept(self) -> None:
+        later = {"kind": "reading", "status": "ok", "branch": BRANCH, "vendor": "v", "brief": review.BUG,
+                 "review": "r1", "round": 2, "model": "m"}  # fmt: skip
+        first = {"round": 1, "model": "m", "key": "k1", "base": "b", "review": "r0"}
+        second = {"round": 2, "model": "m", "key": "k2", "base": "b", "review": "r1"}
+        replaced = {"id": "r1", "base": "b", "findings": [],
+                    "reviewers": {"v": {"brief": review.BUG, "readings": [first, second], "earlier": 1}}}  # fmt: skip
+        readings, carried, reviews = review.earlier([later], BRANCH, replaced)
+        self.assertEqual([made["key"] for made in readings[("v", review.BUG)]], ["k1", "k2"])
+        self.assertEqual((carried, reviews), ([], ["r0", "r1"]))
+
+    def test_a_conflict_or_a_binary_file_gives_the_whole_of_its_change_to_read(self) -> None:
+        def tree(files: dict[str, str]) -> str:
+            self.put(files)
+            self.git("add", "--all")
+            return review.key_of(self.git("write-tree"))
+
+        # The branch keeps its side of a conflict, or a resolution of its own: the whole of its change to the file is
+        # read, main's side included. It takes main's side: what was read of it and is gone is read.
+        for name, was, read, base, now, seen in (
+            ("conflict", "1\n2\n3\n", "1\nX\n3\n", "1\nY\n3\n", "1\nX\n3\n", 2),
+            ("resolved", "1\n2\n3\n", "1\nX\n3\n", "1\nY\n3\n", "1\nXY\n3\n", 2),
+            ("binary", "\0a", "\0b", "\0c", "\0b", 2),
+            ("main's side taken", "1\n2\n3\n", "1\nX\n3\n", "1\nY\n3\n", "1\nY\n3\n", 1),
+        ):
+            with self.subTest(name=name):
+                trees = [tree({"tools/f.bin": text}) for text in (was, read, base, now)]
+                made = review.put_back(trees[1], trees[0], trees[2], trees[3])
+                self.assertEqual(review.files_of(made)["tools/f.bin"], review.files_of(trees[seen])["tools/f.bin"])
+
+    def test_main_s_new_caller_of_a_name_the_change_changes_is_read(self) -> None:
+        def tree(files: dict[str, str]) -> str:
+            self.put(files)
+            self.git("add", "--all")
+            return review.key_of(self.git("write-tree"))
+
+        was = tree({})
+        read = tree(AFTER)
+        self.put(BEFORE)
+        base = tree({"tools/landed.py": "from sample import area\n\nB = area(1, 2)\n"})
+        key = tree(AFTER)
+        state = {"base": was, "reviewers": {"v": {"brief": review.BUG, "readings": [{"key": read, "base": was}]}}}
+        # The change alone is the one that was read, so no diff of it shows the caller: the whole change is read.
+        self.assertEqual(review.put_back(read, was, base, key), key)
+        self.assertEqual(review.since(state, "v", base, key), base)
+        self.assertEqual(review.owed_from(state, "v", base, key), base)
+        # A part of the change that was read and is now main's again is read as gone, beside the whole change.
+        (self.root / "tools/landed.py").unlink()
+        self.put(BEFORE)
+        was_more = tree({"tools/other.py": "X = 1\n"})
+        read_more = tree({**AFTER, "tools/other.py": "X = 2\n"})
+        self.put({**BEFORE, "tools/other.py": "X = 1\n"})
+        base_more = tree({"tools/landed.py": "from sample import area\n\nB = area(1, 2)\n"})
+        key_more = tree(AFTER)
+        state = {"base": was_more, "reviewers": {"v": {"brief": review.BUG,
+                 "readings": [{"key": read_more, "base": was_more}]}}}  # fmt: skip
+        start = review.files_of(review.since(state, "v", base_more, key_more))
+        self.assertEqual(start["tools/other.py"], review.files_of(read_more)["tools/other.py"])
+        self.assertEqual(start["tools/sample.py"], review.files_of(base_more)["tools/sample.py"])
+        state = {"base": was, "reviewers": {"v": {"brief": review.BUG, "readings": [{"key": read, "base": was}]}}}
+        # The house-reviewer reads crates/ alone, which no Python name reaches: the move is carried as ever.
+        state["reviewers"]["v"] = {"brief": review.HOUSE, "readings": [{"key": read, "base": was}]}
+        self.assertEqual(review.since(state, "v", base, key), key)
+
+    def test_a_house_reviewer_s_tree_git_no_longer_holds_is_taken_to_differ(self) -> None:
+        self.change(AFTER)
+        key = review.key_of(verify.working_tree())
+        state = {"base": key, "reviewers": {"v": {"brief": review.HOUSE, "readings": [{"key": "f" * len(key)}]}}}
+        self.assertTrue(review.stale_for(state, "v", key))
+
+    def test_the_tally_shows_each_change_s_readings_by_reviewer(self) -> None:
+        self.twice()
+        code, out = self.main("--tally")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"  {BRANCH} (#{NUMBER}): ", out)
+        line = next(line for line in out.splitlines() if f" {BRANCH} (#{NUMBER}): " in line)
+        self.assertIn(f"{self.again} {review.BUG} 2", line)
+        self.assertIn(f"{self.once} {review.BUG} 1", line)
+        self.assertTrue(line.startswith(" "), "no reviewer read it more than twice")
+
+
 class SideBySide(unittest.TestSuite):
     """This file's tests, each run by unittest in a process of its own, as many at once as the machine has cores.
 
@@ -2344,8 +2772,11 @@ class Tries(Review):
             ({"sign": review.SHOWN, "square": 0}, "try 2", "[inferred]"),
         ):
             with self.subTest(exits=exits, seen=seen):
-                # Each case is a review of its own.
+                # Each case is a review of its own, of a change no reviewer has read: the log that would count the
+                # readings of the case before is cleared too (#263).
                 review.kept(review.STATE).unlink(missing_ok=True)
+                for kept in self.logs.glob(review.LOG.format(month="*")):
+                    kept.unlink()
                 self.sandboxed.clear()
                 self.runs.calls.clear()
                 self.change(AFTER)

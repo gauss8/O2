@@ -91,6 +91,10 @@ What is posted of a review (tools/review.py), read from the stamp for the pushed
 it in this checkout: for each reviewer the brief it ran, the vendor, the model, each reading with what it
 left unread and what it gave as its fault, and each finding with where it is, its claim, how it fails,
 whether it was fixed or dismissed, the reason for a dismissal, and whether its reviewer read the fix back.
+A reading of an earlier review of the change, which the review counts toward its cap (#263), names that
+review, and the comment says that review's findings are not on the page, but for those it left open or fixed
+and not read back, which the review carried on as its own and names with the review they were raised in; the
+files changed since the reviewer's last reading that it did not read, as the stamp names them, are posted too.
 A reviewer waived on the dev's word gets a comment that says so. It is a comment and never a GitHub review
 or an approval. A reviewer's and the lead's words sit in a fenced block, so a `@name` in them notifies nobody
 and a `#NN` links nothing.
@@ -618,8 +622,15 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
     )
     if not readings:
         return f"{head}This reviewer did not read the change: it was {review.WAIVED}.\n", None
+    # A reading of an earlier review of the change counts toward its cap (#263). That review's findings are not here,
+    # but for each it left open or fixed and not read back, which this review carried on and names.
+    before = [reading for reading in readings if reading.get("review", state["id"]) != state["id"]]
+    unread = [row for row in stamp.get("unread_change") or [] if row.get("vendor") == vendor]
     head += f"{len(readings)} reading(s) and {len(findings)} finding(s)"
     head += f": {count['fixed']} fixed, {count['dismissed']} dismissed." if findings else "."
+    if before:
+        head += f" {len(before)} of the readings were in an earlier review of the change, whose findings are not here"
+        head += " but for those it carried on."
     if reviewer["waived"]:
         head += f" After that it was {review.WAIVED}."
     head += "\n\n"
@@ -627,6 +638,7 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
     said = [text for reading in readings for text in (reading["unread"], reading.get("fault", review.NOT_GIVEN))]
     for found in findings:
         said += [f"{found['path']}:{found['line']}", found["claim"], found["fails"], found["reason"]]
+    said += [path for row in unread for path in row.get("paths") or []]
 
     def withheld(fault: str) -> tuple[str, str]:
         return f"{head}The text of this report is withheld from this page: {fault}.\n", fault
@@ -637,11 +649,14 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
     unread_back = review.unread_back(state)
     lines = []
     for reading in readings:
-        first = f"Reading {reading['round']}, by {reading['model']}, {reading['at']}, {reading['seconds']} s. Unread: "
-        lines.append(filled(first, reading["unread"], "    "))
+        where = f" in review {reading['review']}" if reading in before else ""
+        first = f"Reading {reading['round']}{where}, by {reading['model']}, {reading['at']}, {reading['seconds']} s. "
+        lines.append(filled(first + "Unread: ", reading["unread"], "    "))
         lines.append(filled(f"    {review.FAULT}: ", reading.get("fault", review.NOT_GIVEN), "    "))
     for found in findings:
         outcome = f"raised in reading {found['round']}; {found['outcome']}"
+        if found.get("of"):
+            outcome = f"raised in reading {found['round']} of review {found['of'][0]}; {found['outcome']}"
         if found in unread_back:
             outcome += ", and its reviewer has not read the fix"
         lines += ["", filled(f"{found['n']:3}  ", f"{found['path']}:{found['line']}  {outcome}", "     ")]
@@ -651,6 +666,8 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
             lines.append(filled("     Dismissed: ", found["reason"], "     "))
     if not findings:
         lines += ["", "Findings: none"]
+    for row in unread:
+        lines += ["", filled("Not read: what changed since its last reading, in ", ", ".join(row["paths"]), "    ")]
     # A fence shows what it holds, but not a character no page shows: that is written out, so none is hidden.
     text = leaks.shown("\n".join(lines))
     # The fence is longer than any run of backticks inside it, so no text of a model's can close it.

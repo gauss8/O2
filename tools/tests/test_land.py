@@ -412,6 +412,34 @@ class Planted(Pushed):
         self.assertGreater(comment.index("<!--"), fence)
         self.assertGreater(comment.index("@someone"), fence)
 
+    def test_a_review_s_comment_names_the_readings_and_fixes_of_earlier_reviews(self) -> None:
+        # A review whose reviewer read the change in an earlier review and is at its cap (#263): it read nothing
+        # in this one, and the stamp names its fix and its unread change.
+        before = {"round": 1, "model": "m", "at": "then", "seconds": 1, "unread": "none", "fault": "none",
+                  "review": "r0"}  # fmt: skip
+        again = {**before, "round": 2, "at": "later"}
+        # Finding 3 of review r0, fixed there and not read back, carried on as this review's finding 1.
+        found = {"vendor": "v", "n": 1, "of": ["r0", 3], "round": 2, "path": "tools/a.py", "line": 7, "claim": "A b.",
+                 "fails": "C d.", "reason": "", "outcome": "fixed", "seen": 2, "marked": "k"}  # fmt: skip
+        state = {"id": "r1", "author": "claude", "reviewers": {"v": {"readings": [before, again], "waived": False,
+                 "model": "m", "earlier": 2}}, "findings": [found]}  # fmt: skip
+        stamp = {
+            "key": "0" * 40,
+            "unread_change": [{"vendor": "v", "brief": "bug-reviewer", "paths": ["tools/a.py", "tools/b.py"]}],
+        }
+        comment, withheld = land.comment_for("v", stamp, state)
+        self.assertIsNone(withheld, comment)
+        self.assertIn("2 reading(s) and 1 finding(s): 1 fixed, 0 dismissed. 2 of the readings were in an", comment)
+        self.assertIn("Reading 2 in review r0, by m", comment)
+        self.assertIn("tools/a.py:7 raised in reading 2 of review r0; fixed, and its reviewer has not read", comment)
+        self.assertIn("Not read: what changed since its last reading, in tools/a.py, tools/b.py", comment)
+        # A reading of this review names no review.
+        state["reviewers"]["v"]["readings"] = [{**before, "review": "r1"}]
+        state["findings"] = []
+        comment, _ = land.comment_for("v", {"key": "0" * 40}, state)
+        self.assertIn("Reading 1, by m", comment)
+        self.assertNotIn("earlier review", comment)
+
     def test_the_reviewers_read_nothing_of_the_record(self) -> None:
         held = verify.read_evidence()
         self.assertIn("docs/planted.md", held["lines"])
