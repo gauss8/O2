@@ -29,9 +29,10 @@ sol = "gpt-6.2-sol"
 [gemini] # agy --model NAME-EFFORT
 carbon = "gemini-4-carbon"
 neon = "gemini-4-neon"
+helium = "gemini-helium"
 
 [tier]
-small = { claude = "haiku" }
+small = { claude = "haiku", gemini = "helium" }
 medium = { claude = "sonnet", chatgpt = "sol", gemini = "neon" }
 # Gemini's large row is neon, not carbon (Tyler, 2026-12-14): as a reviewer carbon took 395 s a reading on average
 # against astra's 82 s, and set the pace of every review.
