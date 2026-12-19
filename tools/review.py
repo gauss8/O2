@@ -106,7 +106,9 @@ What a reviewer is given: the brief; the diff, as a file under local/review/, be
 (dispatch.MAX_PROMPT) and a worker reads nothing outside the repo; the files it changes; and the issue's
 title and body when the account gh runs as wrote it. On a second reading, its own findings that were marked
 fixed. Never the author's account of the change, so never a reason for a dismissal. The `house-reviewer`'s
-diff holds what the change does under crates/ and nothing else: its rulebook is for the code there.
+diff holds what the change does under crates/ and nothing else: its rulebook is for the code there. A
+`house-reviewer` that has not yet read is no longer asked once the change stops touching crates/, and a line says
+so; one that has read stays, since its findings are still the lead's to close.
 
 What a reviewer gives back beside its findings: what it left unread, and under `Fault:` what its environment
 did to it, a tool call that was refused or failed, a command that printed nothing, a file its brief names
@@ -180,6 +182,12 @@ change of main's that reaches it leaves the stamp stale. The stamp is not rewrit
 of origin/main is measured from its own base again.
 A push is refused without it: the pre-push hook runs the `review-stamp` check (tools/check/reviewed.py),
 which reads the stamp through standing() here.
+
+A --fixed on a branch that has moved on origin/main is judged by fixed_since(), path by path: each path is held
+to what the move makes of the tree its reviewer read, its mode and its object each carried on alone, and by git's
+three-way merge for a file both changed. So a rebase alone fixes nothing, nor does a part of the change that
+origin/main also lands, nor a conflict resolved to the side the reviewer read. A rename on origin/main of a file
+the change edits is not followed, so a --fixed there is taken on the lead's word.
 
 What is refused, each with a line that says why:
     a tree with neither a focused nor a full pass: no reviewer runs, no stamp is written and no scratch clone
@@ -391,7 +399,7 @@ PROSE = ".md"
 CODE = (HOUSED, "tools")
 REASON_WORDS = 3
 WAIVED = "waived on the dev's word"
-# What the lead does with a fault a reviewer met: docs/design/harness.md, "Skills and agents", has the rule.
+# What the lead does with a fault a reviewer met: "A worker's fault" in .agents/skills/work-issue/build.md.
 FAULT_NEXT = "It is a lead and stops no stamp: put right what the build can, and name it in the build report."
 STAT_MAX = 6000
 EARLIER_MAX = 6000
@@ -1867,7 +1875,7 @@ def preview(reviewer: dict, vendor: str, done: dispatch.Run, report: tuple, firs
 
     It goes to this command's output, and to no file while a reviewer reads: what the lead's CLI keeps of that
     output is in a folder a Codex worker is refused (tools/dispatch.py, `_unread()`), and Claude Code's and agy's
-    workers were refused every path outside the checkout when tried (docs/design/harness.md, "The landing gate").
+    workers were refused every path outside the checkout when tried (docs/research/2026-12-18-harness-cut.md).
     The full output file is written only once every run has ended, and none is there while they read (main()).
     """
     found, unread, fault = report

@@ -18,7 +18,12 @@ each month, `o2-gate-YYYY-MM.jsonl`. Nothing deletes one. A record is one of thr
 
 Each has the time, the source (the command line, a git hook, another tool) and who ran it: the tool, its
 session id, and whether it is a worker tools/dispatch.py started. A run also has the branch and the issue
-that branch is for, and `parent`, the id of the verify run that started it, if one did.
+that branch is for, and `parent`, the id of the verify run that started it, if one did. The branch is the one
+checked out in the worktree whose tools/ ran, wherever the command was typed; a branch not named `NN-short-name`,
+and a detached HEAD, name no issue (tools/check/commits.py). A hit names no issue of its own: it is the issue of
+the run its `run` names, and a hit that names no run, as tools/issue.py logs its hits, is no issue's. A run whose
+process is killed outright leaves no record; one stopped from the keyboard leaves a record whose result is
+`unfinished`.
 
 The tool is read from what each vendor's CLI puts in the environment of a command it runs; `who()` lists
 the names. A run from a person's own terminal carries none of them, so its record says `unnamed`, and the
@@ -28,6 +33,8 @@ that session's own record.
 A tool's sandbox may refuse a write into the git directory, as Codex's and Antigravity's do. The record
 then goes to a spool in this worktree's `local/`, which git ignores, and the next run that can write to the
 git directory moves every worktree's spool into the log. A worktree removed before that loses its spool.
+Those sandboxes refuse a write into the user's folder too. A hook runs outside its CLI's sandbox, and writes to
+the log itself.
 
 The session log is kept beside it the same way, `o2-session-YYYY-MM.jsonl`: what a session did between
 gates, as tools/hook.py reads it from each tool's hook events. Its records are a session's start or end, a
@@ -59,7 +66,9 @@ it. The tally is a lead for Tyler's ruling on a rule, never a verdict.
 
 The first-pass rate counts attempts. An attempt is the runs of verify by one tool on one branch up to and
 including a pass, and it passed first time when it has no failure in it. A run on a tree that has already
-passed, as the pre-push hook's is, is a repeat and is left out.
+passed, as the pre-push hook's is, is a repeat and is left out. Per step of verify the tally gives its runs and
+how often a run stopped there; a run that skipped a step does not count it. Focused runs of verify are tallied
+apart from full runs, under a heading of their own.
 """
 
 from __future__ import annotations

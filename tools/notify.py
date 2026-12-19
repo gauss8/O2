@@ -20,7 +20,7 @@ to ignore the four that want him.
 
 How the pop-up is raised: Windows PowerShell 5.1, which Windows ships, is run once with a fixed script that
 calls Windows' own notification API. Nothing is installed. The pop-up's text reaches the script through the
-environment, so no word of it is ever run.
+environment, so no word of it is ever run. PowerShell 7 cannot raise it. A pop-up takes about 1.3 seconds.
 
 What this script writes, and it writes nothing else: one value in the registry of the user who runs it,
     HKEY_CURRENT_USER\\Software\\Classes\\AppUserModelId\\O2.Harness    DisplayName = O2

@@ -4,7 +4,7 @@
 //! run draws the same cases from a fixed seed, count and generator, and writes nothing to disk.
 //! `PROPTEST_RNG_SEED` and `PROPTEST_CASES` replace the seed and count for the properties, to replay a run.
 //! `config()`, which every property is built from, refuses an environment that would check no case or draw
-//! with another generator, so the refusal holds however a run is filtered. Design: `docs/design/harness.md`.
+//! with another generator, so the refusal holds however a run is filtered. Design: `docs/design/editor.md`.
 
 use std::cell::RefCell;
 use std::ops::{Range, RangeInclusive};

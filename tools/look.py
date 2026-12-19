@@ -10,9 +10,9 @@ Usage, from the repo root:
                                                lines, kind by kind in OWNERS's order
 
 For a worker whose CLI has no tool of its own that lists a folder or searches. Antigravity's worker is the
-one today: its plan mode declines every shell command, and tools/dispatch.py allows it this one, by the
-exact shape LOOKUP there gives, which names this file by its whole path. Any CLI's worker may run it, from
-any folder: what it lists and searches is the repository this file is in.
+one today: in a headless run its CLI refuses every shell command that asks, and tools/dispatch.py allows it
+this one, by the exact shape LOOKUP there gives, which names this file by its whole path. Any CLI's worker may
+run it, from any folder: what it lists and searches is the repository this file is in.
 
 A file is one git tracks here or would track: the working tree as it stands, with what .gitignore names
 left out, so nothing under local/ is listed or searched. FOLDER is a path from the repo root, a file's

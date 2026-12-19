@@ -145,7 +145,8 @@ dev's ruling of 2026-12-16, issue #227). A plan has no rows.
                 file that period was not given (BUILT keeps them across periods). --land commits those paths alone and
                 pushes them, and --next refuses while such a change waits that this period has not tried. Before
                 it commits, --land holds the subject to `Issue #NN: what changed` and to the push's `issue-open`
-                rule: each `#NN` in it an open issue (unopened(), issue #180)
+                rule: each `#NN` in it an open issue (unopened(), issue #180). --land refuses with under LEAST
+                seconds of the time left, or with no run left
     pick        --candidates holds each ready issue to the script's test: `harness`, or `engine` when the plan says
                 `Engine: yes`, and never `engine` when it does not; no sub-issue,
                 one to MOST_BOXES open boxes under "Done when", no gate file its body says it changes that the period
@@ -157,9 +158,9 @@ dev's ruling of 2026-12-16, issue #227). A plan has no rows.
                 Done-when box only the dev can check in person (a desktop check, a screenshot, a timing on the
                 target card) holds nothing back and is never ticked, but moved to CHECKS, the dev's checks issue,
                 with the command to run and what to look for. For an `engine` issue the prompt says its code under
-                `crates/` is a builder's, started as "A builder" in docs/design/harness.md says, and --next asks
-                ENGINE_RUNS to be left. The main agent starts the lead as a fresh native subagent, and --watch in
-                the background
+                `crates/` is a builder's, started as "A builder" in the work-issue skill's build.md says, and
+                --next asks ENGINE_RUNS to be left. The main agent starts the lead as a fresh native subagent,
+                and --watch in the background
     end         --watch ends on a stop or a spent limit, and says to stop the lead. --done records the outcome:
                 `built` only with a build report that leaves nothing open, `question` only once the issue is
                 labelled `needs-dev`
@@ -1807,9 +1808,10 @@ def lead_prompt(number: int, title: str, period: dict, engine: bool = False) -> 
     where = main_root().as_posix()
     builder = (
         "- This is an `engine` issue: its code under `crates/` is a `builder`'s, never yours. Start one and read its "
-        'report back as "A builder" in `docs/design/harness.md` says: a native subagent of type `general-purpose`, '
-        "never a fork, with neither `model` nor `effort` and no `isolation`, writing in this worktree, its brief "
-        "`harness/agents/builder.md`. A gate file the build needs is yours, and only if given above.\n"
+        'report back as "A builder" in `.agents/skills/work-issue/build.md` says: a native subagent of type '
+        "`general-purpose`, never a fork, with neither `model` nor `effort` and no `isolation`, writing in this "
+        "worktree, its brief `harness/agents/builder.md`. A gate file the build needs is yours, and only if given "
+        "above.\n"
         if engine
         else ""
     )

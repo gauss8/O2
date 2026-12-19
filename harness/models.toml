@@ -9,7 +9,9 @@
 # two vendors took under thirty seconds.
 #
 # [tier] is what a brief's `tier:` means: the tier, then each vendor's row for it. A tier is listed once a
-# brief that is run needs it.
+# brief that is run needs it. No tier maps to `inherit`, so no row here passes a session's model down. In Claude
+# Code the lead, whose .claude/agents/lead.md asks for `model: inherit`, and each native subagent a lead starts
+# with no model given, as a builder or a reader is, run on the session's model, whatever tier its brief names.
 
 [effort]
 claude = "high"

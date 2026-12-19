@@ -102,8 +102,8 @@ Codex and Antigravity do not.
 
 ## Where things are
 
-- `docs/design/` — how things are, kept current. `harness.md`: the harness, its build order, what earns
-  a ruling an entry. `glossary.md`: one word per thing.
+- `docs/design/` — how things are, kept current. `harness.md`: the layout, each owner and what it
+  holds, what is not checked. `glossary.md`: one word per thing.
 - `docs/decisions/` — Tyler's rulings, a file per day: add, never rewrite.
 - `docs/research/` — one dated file each. Its header says how far its claims were checked: read that
   first.

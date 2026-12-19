@@ -38,7 +38,8 @@ switched off to be a clean run.
   power-of-two shared array padded by one element, workgroup sizes in multiples of 64, a thousand or more
   workgroups in a heavy pass. Each is a guess for the profiler to test. A Slang author does not choose a
   kernel's register count; the Radeon GPU Profiler shows it.
-- **Already ruled**, and in `docs/design/harness.md`: `ash` 0.38 on Vulkan 1.3, Slang with layouts from
+- **Already ruled**, and in `docs/design/harness.md` as it then stood (since 2026-12-18: the root `AGENTS.md`
+  and `docs/research/2026-12-18-harness-cut.md`): `ash` 0.38 on Vulkan 1.3, Slang with layouts from
   its reflection, the workspace split, the validation layer, the Radeon tools and RenderDoc.
 - **Not in the stack**: `egui` for a debug UI, and shader hot reload "on day one". Hot reload runs `slangc`
   while the engine runs, which the build-time rule does not cover. Both are Tyler's to decide.

@@ -1,7 +1,8 @@
 """Check the commits on a branch: each subject's shape, the issue it names, and that the branch holds main.
 
 The to-dos are GitHub's issues, and each lands on main as one squashed commit whose subject is its pull
-request's title. GitHub links a commit into an issue's timeline by the `#NN` in its subject, and
+request's title, to which GitHub adds the pull request's number: `Issue #NN: what changed (#PP)`. GitHub links
+a commit into an issue's timeline by the `#NN` in its subject, and
 `git log --grep` finds an issue's commit by the same prefix. The commits on a branch are held to the shape
 too, because a pull request with one commit takes its title from that commit.
 

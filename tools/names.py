@@ -104,7 +104,8 @@ prints for NAME. It is named by a hash of the tree it was made from, so one made
 and not written twice; its INDEX lists the names, and says which have no file and which Python files were
 not read. tools/review.py writes one for the tree a reviewer reads, with write_folder(), and makes its
 names list from the same reading: touched(), uses_of() and renamed(); rust_touched(), RustTree and
-rust_answer(). A folder written without the Rust names is written again with them.
+rust_answer(). A folder written without the Rust names is written again with them. Nothing removes an old folder
+under local/names/: it goes when its worktree does. The `tracer` is not given the folder: not built.
 
 What is kept, none of it committed: `local/names/facts.json`, what each file read for names defines and uses,
 by the hash of the file's content and its kind. A file that has not changed is not parsed again, and one that has, or is
