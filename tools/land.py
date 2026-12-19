@@ -685,16 +685,14 @@ def comment_for(vendor: str, stamp: dict, state: dict) -> tuple[str, str | None]
 
 def posted() -> set[tuple[int, str, str]]:
     """The pull request, review and vendor of each comment this clone has posted."""
-    path = log_path().with_name(POSTED)
-    if not path.is_file():
-        return set()
     found = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # A line cut short by a crash is passed over by the reader, and a row that lacks a field here: at worst its
+    # comment is posted a second time.
+    for row in gatelog.read([log_path().with_name(POSTED)], "land"):
         try:
-            row = json.loads(line)
             found.add((row["pr"], row["review"], row["vendor"]))
-        except (ValueError, KeyError, TypeError):
-            continue  # a line cut short by a crash: at worst its comment is posted a second time
+        except (KeyError, TypeError):
+            continue
     return found
 
 

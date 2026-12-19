@@ -18,17 +18,26 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 
+import dispatch  # noqa: E402
+import doctor  # noqa: E402
 import gatelog  # noqa: E402
+import land  # noqa: E402
 import launch  # noqa: E402
+import review  # noqa: E402
 
 MONTH = "2026-06"
+AT = f"{MONTH}-01T12:00:00+0000"
+# What a damaged line holds, which no reader may print.
+SECRET = "the-prompt-that-must-not-be-printed"
 # The processes that append at once, and the records each appends.
 WRITERS, EACH = 8, 150
 # One writer's process: it points the log at the folder it is given and appends its records one call at a time,
@@ -138,6 +147,167 @@ class Reading(Logs):
         self.assertEqual(said, "")
 
 
+class EveryReader(Logs):
+    """The one reader behind each entry point (#232): the same damaged file gives each the same records, in order."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.now = time.time()
+        self.month = time.strftime("%Y-%m", time.localtime(self.now))
+
+    def damaged(self) -> bytes:
+        """Five good records, one each with an LF end, a CRLF end, U+2028 in a string as it is, a bare CR between
+        tokens, and a last one with no end; between them a line that is not UTF-8, a torn line and a line whose NaN is
+        no JSON, each holding SECRET, which no diagnostic may print."""
+
+        def good(i: int) -> dict:
+            # The fields every reader asks of a record: land.py's, doctor.py's and a session record's.
+            return record(i, t=self.now - 60 + i, tool="claude", session=f"s{i}", pr=1, review="r", vendor=f"v{i}")
+
+        def line(i: int, **more: object) -> bytes:
+            return json.dumps(good(i) | more, ensure_ascii=False).encode()
+
+        return b"".join(
+            [
+                line(0) + b"\n",
+                line(1) + b"\r\n",
+                b'{"secret": "' + SECRET.encode() + b'\xff"}\n',
+                line(2, target="a b") + b"\n",
+                b'{"i": 3, "secret": "' + SECRET.encode() + b'", "at": "cut\n',
+                line(3).replace(b", ", b",\r", 1) + b"\n",
+                b'{"i": 9, "t": NaN, "secret": "' + SECRET.encode() + b'"}\n',
+                line(4),
+            ]
+        )
+
+    def through(self, name: str, read: Callable[[], object]) -> tuple[object, str]:
+        """What `read` gives with the damaged file at `name` in the log folder, and what it said on stderr."""
+        path = self.logs / name
+        path.write_bytes(self.damaged())
+        said = io.StringIO()
+        with mock.patch.object(gatelog, "_sweep"), contextlib.redirect_stderr(said):
+            found = read()
+        path.unlink()
+        self.assertIn(f"passed over 3 line(s) of {path} that are no record", said.getvalue())
+        self.assertNotIn(SECRET, said.getvalue())
+        return found, said.getvalue()
+
+    def test_each_entry_point_keeps_the_same_records_in_order_and_says_the_file_and_count(self) -> None:
+        # Each file, how it is read, and the name its reader says on stderr: review.py reads through dispatch.py.
+        names = [
+            (gatelog.SESSIONS.format(month=MONTH), lambda: gatelog.entries(gatelog.SESSIONS), "gatelog"),
+            (dispatch.NAME.format(month=MONTH), dispatch.entries, "dispatch"),
+            (review.LOG.format(month=MONTH), review.entries, "dispatch"),
+        ]
+        for name, read, reader in names:
+            with self.subTest(name):
+                found, said = self.through(name, read)
+                self.assertEqual([entry["i"] for entry in found], [0, 1, 2, 3, 4])
+                self.assertEqual(found[2]["target"], "a b")
+                self.assertTrue(said.startswith(f"{reader}: "), said)
+
+    def test_land_keeps_what_it_posted_from_the_same_records(self) -> None:
+        found, said = self.through(land.POSTED, land.posted)
+        self.assertEqual(found, {(1, "r", f"v{i}") for i in range(5)})
+        self.assertTrue(said.startswith("land: "), said)
+
+    def test_doctor_reads_the_same_sessions_from_a_months_log(self) -> None:
+        with mock.patch.object(doctor, "worktrees", return_value=[]):
+            found, said = self.through(gatelog.SESSIONS.format(month=self.month), lambda: doctor.recent(self.now))
+        self.assertEqual(sorted(session for _, session in found), [f"s{i}" for i in range(5)])
+        self.assertTrue(said.startswith("doctor: "), said)
+
+    def test_a_file_that_is_not_there_is_none_and_one_that_cannot_be_read_is_the_callers(self) -> None:
+        self.assertEqual(gatelog.read([self.logs / "absent.jsonl"], "t"), [])
+        with self.assertRaises(OSError):
+            gatelog.read([self.logs], "t")  # a folder: read_bytes fails, and not because it is missing
+
+
+class Linking(unittest.TestCase):
+    """Records joined by their ids alone (#232): never by their times, which here are all one."""
+
+    def test_two_workers_of_one_session_stay_apart_and_a_workers_record_with_no_id_joins_none(self) -> None:
+        a = record(0, session="s1", worker=True, dispatch_id="a" * 32)
+        b = record(1, session="s1", worker=True, dispatch_id="b" * 32)
+        lost = record(2, session="s1", worker=True)
+        lead = record(3, session="s1", worker=False, agent="x")
+        a2 = record(4, session="s1", worker=True, dispatch_id="a" * 32)
+        by_id, orphans, rest = gatelog.by_run([a, b, lost, lead, a2])
+        self.assertEqual(by_id, {"a" * 32: [a, a2], "b" * 32: [b]})
+        self.assertEqual((orphans, rest), ([lost], [lead]))
+
+    def gate_log(self) -> list[dict]:
+        def run(kind: str, made: str, **more: object) -> dict:
+            facts = {"rules": ["r"]} if kind == "check" else {}
+            facts |= {"at": AT, "kind": kind, "run": made, "result": "pass", "tool": "claude", "tree": made}
+            return facts | more
+
+        def hit(made: str, line: int = 1) -> dict:
+            return {"at": AT, "kind": "hit", "run": made, "rule": "r", "path": "p", "line": line}
+
+        twice = run("check", "c3", parent="v1", hits=1)
+        return [
+            run("verify", "v1"),
+            # Each hit to its own check, and each check to its verify.
+            run("check", "c1", parent="v1", result="fail", hits=2),
+            hit("c1", 1),
+            hit("c1", 2),
+            run("check", "c2", parent="v1", hits=0),  # passed: no hit, and still listed
+            hit(""),  # names no run, as tools/issue.py logs its hits
+            hit("gone"),  # names a run no record has
+            twice,
+            hit("c3"),
+            dict(twice),  # moved in twice by a sweep: one record (Tyler, 2026-12-18)
+            run("check", "c4", parent="v1", hits=1),
+            run("check", "c4", parent="v1", result="fail", hits=1),  # two that differ: the link is ambiguous
+            hit("c4"),
+            run("check", "c5", parent="", hits=0),  # from the command line: no parent
+            run("check", "c6", parent="v9", hits=0),  # its verify left no record
+            run("verify", "v2", result="pass"),
+            run("verify", "v2", result="fail"),
+            run("check", "c7", parent="v2", hits=0),
+            run("check", "c8", parent="v1", result="fail", hits=2),  # one of its hits was lost
+            hit("c8"),
+        ]
+
+    def test_each_hit_links_to_its_check_and_each_check_to_its_verify_and_each_gap_says_why(self) -> None:
+        log = self.gate_log()
+        joined = gatelog.links(log)
+        made = [check["run"] for check in joined.checks]
+        self.assertEqual(made, ["c1", "c2", "c3", "c4", "c4", "c5", "c6", "c7", "c8"])
+        hits = {check["run"] + str(place): [hit["line"] for hit in joined.hits_of[place]] for place, check in
+                enumerate(joined.checks)}  # fmt: skip
+        self.assertEqual(hits["c10"], [1, 2])
+        self.assertEqual(hits["c21"], [])
+        self.assertEqual(hits["c32"], [1])
+        self.assertEqual((hits["c43"], hits["c44"]), ([], []))
+        self.assertEqual(hits["c88"], [1])
+        pairs = zip(joined.verify_of, joined.unparented, strict=True)
+        parents = [verify["run"] if verify else why for verify, why in pairs]
+        no, none, two = gatelog.NO_ID, gatelog.NO_RECORD, gatelog.TWO_RECORDS
+        self.assertEqual(parents, ["v1", "v1", "v1", "v1", "v1", no, none, two, "v1"])
+        self.assertEqual([(hit["run"], why) for hit, why in joined.unlinked], [("", no), ("gone", none), ("c4", two)])
+        # c4's two records are ambiguous, so neither is judged short of the hit that names their id.
+        self.assertEqual([joined.checks[place]["run"] for place in joined.short], ["c8"])
+
+    def test_the_tally_prints_each_gap_beside_the_rules(self) -> None:
+        said = io.StringIO()
+        with mock.patch.object(gatelog, "entries", return_value=self.gate_log()), contextlib.redirect_stdout(said):
+            self.assertEqual(gatelog.tally(), 0)
+        printed = said.getvalue()
+        # Nine check runs: c3's record moved in twice counts once.
+        self.assertRegex(printed, r"(?m)^r +9 +5 +7  2026-06-01$")
+        for line in (
+            "1 hit(s) name no run",
+            "1 hit(s) name a check run that no record has.",
+            "1 hit(s) name a check run that two different records have.",
+            "1 check run(s) count a number of hits other than the hits that name them.",
+            "1 check run(s) name a verify run that no record has.",
+            "1 check run(s) name a verify run that two different records have.",
+        ):
+            self.assertIn(line, printed)
+
+
 class Appending(Logs):
     def test_records_appended_at_once_by_several_processes_each_land_whole(self) -> None:
         writers = []
@@ -191,7 +361,7 @@ class Light(unittest.TestCase):
     def test_a_hook_event_loads_neither_subprocess_nor_the_shared_way(self) -> None:
         # tools/hook.py's import of this module, in a process of its own, as a hook event makes it.
         asked = f"import sys; sys.path.insert(0, {str(TOOLS)!r}); import gatelog; "
-        asked += "print(sorted(name for name in ('subprocess', 'launch') if name in sys.modules))"
+        asked += "print(sorted(name for name in ('subprocess', 'launch', 'dataclasses') if name in sys.modules))"
         done = launch.run([sys.executable, "-c", asked], capture_output=True, text=True, check=True)
         self.assertEqual(done.stdout.strip(), "[]")
 

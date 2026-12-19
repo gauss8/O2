@@ -689,6 +689,8 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
 - Every gate record names the CLI, its session id, and whether `dispatch.py` started it as a worker. A
   worker's gate records and hook records carry its run's `dispatch_id`, which `dispatch.py` puts in the
   worker's environment as `O2_DISPATCH_ID`. A run whose record has no id is not joined to its tool calls.
+  `--reads` and `--issue` group the session records by `dispatch_id` alone, through `gatelog.by_run()`, so two
+  workers of one session stay apart and a worker record with no id joins no run.
 - It is read from what each CLI sets in the environment of a command a session runs: `CLAUDECODE`
   for Claude Code, `CODEX_THREAD_ID` for Codex, `ANTIGRAVITY_CONVERSATION_ID` for Antigravity. No setting
   of ours puts a name there. Each was tried once, on Claude Code 2.1.339, Codex 0.174.0 and Antigravity
@@ -719,8 +721,15 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
 - Each append is one write that the system places at the end of the file: a handle opened to append data
   alone on Windows, `O_APPEND` on POSIX. So records that several processes append at once each land whole,
   on a line of their own.
-- A reader of a log passes over a line that is not a JSON object, a record cut short, a blank line or a line
-  that is not UTF-8. It says on stderr how many lines it passed over and in which file. Lines split at LF alone.
+- Every reader of these logs goes through `gatelog.read()`, the one log reader: the gate log and session log, the run
+  log, the held-run stubs, the review log, the record of posted comments that `tools/land.py` keeps, and the spools and
+  session logs that `tools/doctor.py` reads. A caller still chooses its files and filters its records.
+- The log reader splits lines at LF alone, so a bare CR or a U+2028 inside a record is not a line end. It passes over a
+  line that is not UTF-8, not JSON (NaN and Infinity included), nested too deep, not a JSON object, or blank. It says on
+  stderr how many lines it passed over and in which file, and never a line's content.
+- The identifiers that link records: a worker's session records carry its model run's `dispatch_id`; a hit's `run` is
+  the `run` of the check that found it; a check's `parent` is the `run` of the verify that started it. Nothing is joined
+  by time.
 
 **The tally**, `python tools/gatelog.py`
 
@@ -730,6 +739,11 @@ hooks, through `tools/hook.py`. What each CLI's hook gives:
   on one branch up to and including a pass. A run on a tree that already passed, as the one `pre-push`
   makes is, is a repeat and is left out.
 - How many records name no CLI.
+- The links between records, which `gatelog.links()` joins by the identifiers above: each hit to the check its `run`
+  names, and each check to the verify its `parent` names. A link that names no id, finds no record, or finds two
+  different records is a gap, and the tally prints each kind. A check whose id two records share is not judged on its
+  hit count. A check or verify record written twice with equal fields is one record, in the links and in the counts
+  above, so a repeat from a spool sweep that failed part-way is not a broken link (Tyler, 2026-12-18).
 - `python tools/gatelog.py --sessions`, per CLI: sessions by model, skill loads by skill, native subagent runs
   by type, and tool calls by name with how many failed. A call counts as failed when its end says so, or
   when it started and never ended.
