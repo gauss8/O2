@@ -1,5 +1,6 @@
 """The tests of tools/gatelog.py's reading and appending: a line of a log that is no record is passed over and said,
-and records that several processes append at once each land whole on a line of their own.
+each record is found again by the bytes of its line, and records that several processes append at once each land
+whole on a line of their own.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -145,6 +146,64 @@ class Reading(Logs):
         found, said = self.read()
         self.assertEqual(len(found), 3)
         self.assertEqual(said, "")
+
+
+class Ranges(unittest.TestCase):
+    """`located()` (#270): what `parsed()` gives, each record with the bytes of its line, so that a reader which
+    keeps two numbers can open one record of a log and no other."""
+
+    # Each line without its LF, and the `i` of the record it holds, or None when it is no record.
+    LINES = (
+        (b'{"i": 0}', 0),
+        (b'{"i": 1}\r', 1),  # a CRLF end: the CR is the line's
+        (b"", None),
+        (b"[1]", None),
+        ('{"i": 2, "target": "a\u2028b"}'.encode(), 2),
+        (b"\xff\xfe torn", None),
+        (b'{"i":\r3}', 3),
+        (b'{"i": 9, "t": NaN}', None),
+        (b'{"i": 4, "at": "cut', None),
+        (b'{"i": 5}', 5),
+    )
+
+    def held(self, data: bytes) -> list[int]:
+        """The `i` of each record `located()` finds in `data`, once each range is seen to hold its record alone."""
+        found, rejected = gatelog.located(data)
+        self.assertEqual(([entry for _, _, entry in found], rejected), gatelog.parsed(data))
+        for start, stop, entry in found:
+            self.assertEqual(gatelog.parsed(data[start:stop]), ([entry], 0))
+            self.assertNotIn(b"\n", data[start:stop])
+            self.assertTrue(start == 0 or data[start - 1 : start] == b"\n", "a range starts inside a line")
+            self.assertIn(data[stop : stop + 1], (b"\n", b""), "a range stops inside a line")
+        self.assertEqual([start for start, _, _ in found], sorted(start for start, _, _ in found))
+        return [entry["i"] for _, _, entry in found]
+
+    def test_each_record_is_recovered_by_its_range_in_order_with_the_count_of_lines_that_are_none(self) -> None:
+        data = b"".join(line + b"\n" for line, _ in self.LINES)
+        self.assertEqual(self.held(data), [0, 1, 2, 3, 5])
+        self.assertEqual(gatelog.located(data)[1], 5)
+        # The ranges alone, read from a file as a reader that kept them would.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "log.jsonl"
+            path.write_bytes(data)
+            with path.open("rb") as log:
+                for start, stop, entry in gatelog.located(data)[0]:
+                    log.seek(start)
+                    self.assertEqual(gatelog.parsed(log.read(stop - start)), ([entry], 0))
+
+    def test_a_last_line_with_no_end_is_a_line_and_nothing_after_the_last_lf_is_none(self) -> None:
+        whole = b'{"i": 0}\n{"i": 1}'
+        self.assertEqual(self.held(whole), [0, 1])
+        self.assertEqual(gatelog.located(whole)[0][-1][:2], (9, len(whole)))
+        torn = b'{"i": 0}\n{"i": 1, "at": "cu'
+        self.assertEqual(self.held(torn), [0])
+        self.assertEqual(gatelog.located(torn)[1], 1)
+        for data in (b"", b'{"i": 0}\n'):
+            with self.subTest(data):
+                self.assertEqual(gatelog.located(data)[1], 0)
+                self.assertEqual(self.held(data), [0] if data else [])
+        # An empty line before the end is a line, and no record.
+        self.assertEqual(gatelog.located(b"\n"), ([], 1))
 
 
 class EveryReader(Logs):

@@ -141,6 +141,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   `tools/gatelog.py` tallies it.
 - **log reader** — `gatelog.read()`, the one reader of the harness's JSON lines logs. Every tool that reads one
   of them goes through it; the tool still chooses its files and filters the records.
+- **reads index** — `o2-reads.sqlite`, the SQLite file beside the logs that says where each model run's records are in
+  the run log and the session log, so that `--reads ID` opens those alone. A cache that can be deleted, never the
+  history. Built by the first `--reads ID`, or by `python tools/dispatch.py --index`. See
+  `docs/research/2026-12-19-reads-index.md`.
 - **slow tier** — the gates too slow for every push, run on request and never by `pre-push`.
 - **in-person check** — Tyler's own look at how a scene looks and feels, at his machine. It is no gate.
   RenderDoc and the Radeon Developer Tools are his to run by hand as well.
