@@ -498,8 +498,8 @@ Tyler, 2026-12-09. A plan wherever it names a file or a check that does not exis
     in `.claude/agents/` would need a budget row, and would hit `prose-copy` on its shared `Fault:` line.
 - **Tiers, not model names.** A brief says `small`, `medium` or `large`; `harness/models.toml` maps each to a
   model per vendor, with no `inherit`, so a session on a higher model cannot pass it down. A tier gets its
-  row when a brief that is run needs it: `small` has Claude's alone, and `medium` and `large` have all
-  three.
+  row when a brief that is run needs it: `small` has Claude's, and Gemini's ahead of a run (#264, #266),
+  and `medium` and `large` have all three.
 - **Report templates.** Every brief ends with a fenced template; an empty slot reads "none". Unread is
   listed as unread and never folded into a verdict. The template's last line is the `Fault:` slot, worded the
   same in every brief: each tool call that was refused or failed, each command that printed nothing, and each
