@@ -2026,7 +2026,7 @@ the root file, the register and the open questions), with the design principles'
 in-person check is recorded (#6) (Tyler, 2026-12-12).
 Of step 3, `dispatch.py` and `models.toml` exist in their smallest
 form, for the `council` skill, the push agent and the landing gate; `models.toml` names three tiers, small
-for Claude alone and medium and large for all three; and eight briefs, `issue-drafter`, `pr-writer`,
+for Claude and Gemini and medium and large for all three; and eight briefs, `issue-drafter`, `pr-writer`,
 `bug-reviewer`, `house-reviewer`, `doc-keeper`, `tracer`, `design-reviewer` and `request-reader`, are written with no generated
 form yet. The `design-reviewer` is read-only on the large tier: the lead starts it before a build that meets a
 case of "Before the build", with the issue, the tree the build would start from and the proposal, and it reports
