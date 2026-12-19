@@ -2,13 +2,29 @@
 
 Usage, from the repo root:
     python tools/verify.py                  run the steps in order; stop at the first that fails
-    python tools/verify.py --focused        before review: pins, Python lint and harness rules only
+    python tools/verify.py --focused        before review: pins, Python lint, the touched tools' tests, harness rules
     python tools/verify.py --if-changed     the same, unless the tree is the one verify last passed here
     python tools/verify.py --evidence [FILE]  print the evidence record; with FILE, give the lead's lines first
 
-The focused pass leaves its own o2-focused-tree record and output. It can admit a tree to review and
-reporting. Only a full pass can satisfy --if-changed, supply a Rust baseline or authorize a merge.
-The pre-push hook runs the full check unless that exact tree already has a full pass.
+The focused pass runs pins, tools, touched and harness, and leaves its own o2-focused-tree record and output. It
+can admit a tree to review and reporting. Only a full pass can satisfy --if-changed, supply a Rust baseline or
+authorize a merge. The pre-push hook runs the full check unless that exact tree already has a full pass.
+
+The touched step (#299) runs in a focused pass alone, after tools and before harness, so a lead runs no test file by
+hand before review. It is not the tooltest step, and the gate log never reads it as one. It runs the test files in
+tools/tests of the tools the change touches, the change being every path that differs between where the branch left
+origin/main and the tree. A test file counts when it is a changed path itself; when it imports a changed module,
+directly or through the tools' own imports, read from every `.py` file directly under tools/, tools/check/ and
+tools/tests/ as lines of text, so an import inside a function or inside a string counts too, and each part of a
+dotted name and each name a `from` line imports, over lines in parentheses, counts as a module it may name. A file
+under tools/ that no import names (not `.py`, or `__main__.py`) is reached by each of those files whose text holds
+its name or its path in quotes. Reach is followed both ways until it stops, so a test that loads `__main__.py` by
+its path is run for a change to a module `__main__.py` imports. With no origin/main, every test file runs. The files
+run in one tools/tooltest.py run, a `-p` each, side by side as the tooltest step's do, and a failing test is named
+by its id, which holds its file. A touched pass is never noted in the shared record below, which holds whole tooltest
+passes alone. With none selected, the step is skipped and says so. It
+misses a file a test reads from outside tools/, such as a skill's template, and a tool a test reaches by a path no
+import or quoted name gives: the full run, last, catches those.
 
 The steps, each a gate with three exceptions, all below:
     pins      every tool is installed and at its pinned version (tools/pins.py)
@@ -183,6 +199,15 @@ UNUSABLE = "!!"
 # How a fault opens when it is the path's name that no public page may hold.
 NAMED = "its name"
 TOOLTEST = "tooltest"
+# The focused pass's step that runs the touched tools' test files alone; not a row of STEPS, which are a full run's.
+TOUCHED = "touched"
+TESTS = "tools/tests"
+# The folders whose Python files make the tools' import graph, a module named by its file's stem.
+GRAPH = ("tools", "tools/check", TESTS)
+# An absolute import on a line of its own, at any indent, inside a string too: `import a, b` or `from a import`.
+IMPORTS = re.compile(
+    r"^[ \t]*(?:import[ \t]+(\w[\w., \t]*)|from[ \t]+(\w[\w.]*)[ \t]+import[ \t]*(\([^)]*\)|[\w., \t]*))", re.MULTILINE
+)
 NO_TESTS_RAN = 5  # unittest's exit code when it found no test, from Python 3.12
 FINDS_NONE = (3, 12)  # the first Python whose unittest fails a run that found no test
 
@@ -701,11 +726,12 @@ def _pins() -> int:
 
 
 def _commands(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
-    if name == TOOLTEST and sys.version_info < FINDS_NONE:
+    tests = name in (TOOLTEST, TOUCHED)
+    if tests and sys.version_info < FINDS_NONE:
         found = ".".join(map(str, sys.version_info[:3]))
         print(f"FAILED: {name}: Python {found} is older than 3.12, and its unittest passes a run that found no test")
         return 1
-    if name == TOOLTEST:
+    if tests:
         # git runs the pre-push hook with GIT_DIR and its kin set, naming the pushed worktree: left in, they send
         # the git of a test that makes a throwaway repository to that worktree instead (#255).
         env = {key: value for key, value in env.items() if key not in dispatch.git_locals()}
@@ -713,10 +739,72 @@ def _commands(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
         code = _run(pins.resolved(command, env), env)
         if code != 0:
             print(f"FAILED: {name} (exit {code}): {' '.join(command)}")
-            if name == TOOLTEST and code == NO_TESTS_RAN:
+            if tests and code == NO_TESTS_RAN:
                 print("  it found no test: unittest runs a TestCase's test* methods, in tools/tests/test*.py")
             return code
     return 0
+
+
+def touched_tests(tree: str) -> list[str] | None:
+    """The names of the test files in tools/tests that the change to `tree` touches, sorted, as the docstring says;
+    None, for every one, when where the branch left origin/main cannot be found."""
+    try:
+        # The ref by its full name alone: git would take a local branch of that name when the ref is missing.
+        main = _git("show-ref", "--verify", "--hash", MAIN)
+        changed = changed_blobs(_git("merge-base", main, "HEAD"), tree)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    texts = {
+        f"{folder}/{path.name}": path.read_text(encoding="utf-8", errors="replace")
+        for folder in GRAPH
+        for path in sorted((ROOT / folder).glob("*.py"))
+        if path.is_file()
+    }
+    imports = {path: _imported(text) for path, text in texts.items()}
+    # Each path the change reaches: a changed path under tools/, then each file of the graph that imports a module
+    # reached, or quotes the name or the path of a reached file no import can name, until none is added.
+    reached = {path for path in changed if path.startswith("tools/")}
+    while True:
+        modules = {Path(path).stem for path in reached if _importable(path)}
+        quoted = [
+            f"{mark}{name}{mark}"
+            for path in reached
+            if not _importable(path)
+            for name in (Path(path).name, path)
+            for mark in "\"'"
+        ]
+        more = {
+            path
+            for path, text in texts.items()
+            if path not in reached and (imports[path] & modules or any(name in text for name in quoted))
+        }
+        if not more:
+            return sorted(Path(path).name for path in reached & texts.keys() if path.startswith(f"{TESTS}/test"))
+        reached |= more
+
+
+def _importable(path: str) -> bool:
+    """Whether an import can name the file at `path`: a `.py` file of the graph's folders but `__main__.py`."""
+    folder, _, name = path.rpartition("/")
+    return folder in GRAPH and name.endswith(".py") and name != "__main__.py"
+
+
+def _imported(text: str) -> set[str]:
+    """Every name a file's text may import a module by, on the lines IMPORTS reads: each part of a dotted name, and
+    each name a `from` line imports, since `from tools.alpha import A` and `from check import core` both name a
+    module of the graph. A name that is no module of the graph is never looked for."""
+    found: set[str] = set()
+    for listed, source, names in IMPORTS.findall(text):
+        for part in [*listed.split(","), source, *names.strip("()").split(",")]:
+            if words := part.split():
+                found.update(words[0].split("."))
+    return found
+
+
+def _touched_commands(names: list[str] | None) -> list[list[str]]:
+    """The tooltest command with one `-p` a chosen file, so they run side by side; the whole command for None."""
+    (whole,) = dict(STEPS)[TOOLTEST]
+    return [whole] if names is None else [[*whole, *(part for name in names for part in ("-p", name))]]
 
 
 def _run(command: list[str], env: dict[str, str]) -> int:
@@ -956,8 +1044,16 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks:
             if same := tooltest_passed(before):
                 print(f"== {TOOLTEST} skipped: nothing but docs/ differs from {same}")
                 facts["skipped"].append(TOOLTEST)
+    touched = touched_tests(before) if focused else []
+    if focused and touched == []:
+        print(f"== {TOUCHED} skipped: no tool the change touches has a test file")
+        facts["skipped"].append(TOUCHED)
     env = {**pins.environment(), gatelog.PARENT: run.id}
     for name, commands in STEPS:
+        if name == HARNESS and focused and touched != []:
+            code = _step(steps, TOUCHED, lambda: _commands(TOUCHED, _touched_commands(touched), env), marks)
+            if code:
+                return code
         if name in facts["skipped"]:
             continue
         code = _step(steps, name, lambda name=name, commands=commands: _commands(name, commands, env), marks)
@@ -999,21 +1095,23 @@ def main(argv: list[str] | None = None) -> int:
             if facts["focused"]:
                 step += f" {FOCUSED}"
         else:
-            said, step = counts(steps, facts, out.since(marks.get(TOOLTEST, 0)), time.monotonic() - started), _next()
+            tested = out.since(marks.get(TOOLTEST, marks.get(TOUCHED, 0)))
+            said, step = counts(steps, facts, tested, time.monotonic() - started), _next()
         ending(out, ROOT, said, state_line(ROOT, facts["tree"], step))
     return code
 
 
 def counts(steps: list[dict], facts: dict, tested: str, seconds: float) -> str:
     """A passing run's one line: the steps that passed and those skipped, the tools' tests run, the seconds.
-    `tested` is what was kept from the tooltest step on, which ends on unittest's count when the step ran."""
+    `tested` is what was kept from the tooltest or touched step on, which ends on unittest's count when the step
+    ran."""
     passed = [note["name"] for note in steps if note["result"] == "pass"]
     label = "focused checks" if facts.get("focused") else "verify"
     said = f"{label} passed: {len(passed)} steps ({', '.join(passed)})"
     if facts["skipped"]:
         said += f", {len(facts['skipped'])} skipped ({', '.join(facts['skipped'])})"
     # unittest's own count is its last such line: a test may print one of its own before it.
-    ran = RAN.findall(tested) if TOOLTEST in passed else []
+    ran = RAN.findall(tested)[-1:] if TOOLTEST in passed or TOUCHED in passed else []
     return f"{said}{f', {ran[-1]} tests' if ran else ''}, {seconds:.0f} s"
 
 
