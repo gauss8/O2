@@ -206,6 +206,31 @@ No ruling. Step 4 of `SKILL.md` points here, and holds no copy of the rule (Tyle
   and weighs repair against replacement by the cost to come, risk and fit, never by work already spent; it says
   what stays, what changes and why. A question from Tyler that corrects nothing changes nothing.
 
+## While the second reading runs
+
+No ruling; issue #300. Step 6 of `SKILL.md` points here.
+
+- A second reading takes minutes, and neither the docs nor the build report's draft is in what it reads: the tree
+  a reviewer reads and the stamp leave out `docs/`, and the draft is under `local/`. So once every finding of the
+  first reading is answered and the focused checks pass on the fixes, the lead runs the review's next step as a
+  background command (in Claude Code, `run_in_background`) and, while it runs, starts step 7's hand-over and step
+  8's draft. A step that writes the stamp without reading again leaves both as they are, and step 7 goes on.
+- The hand-over is by "Handing over" in `keep-docs`, staged first: the evidence record of the tree being read, and
+  each answer of Tyler's given so far. The draft is the build report in step 8's slots, its "The review" slot
+  left open.
+- Until the step ends the lead edits nothing outside `docs/` and `local/`, since a moved tree voids the run, and
+  neither the hand-over nor the draft holds a finding of any reading: a reviewer still reading may open a file
+  of the checkout.
+- Once it ends, the lead answers the second reading's findings, then settles both against its fixes. Each fix
+  that changes what any doc must state, a doc not yet written among them, and each answer of Tyler's given since
+  go to the same `doc-keeper` through SendMessage, with the evidence record refreshed; a lead in another CLI,
+  which wrote the docs itself, makes the change itself. The draft's "The review" is filled, and each other line
+  its fixes touch is brought into step. The hand-over is done by the "Done when" of `keep-docs`, and step 7 then
+  puts its questions as ever.
+- A step that wrote the stamp while a doc changed still ends saying the tree changed while it ran, since that
+  last check takes in `docs/`: the stamp stands all the same. Once the docs are settled and the focused checks
+  pass, the review is run once more, and it says the stamp stands for the tree.
+
 ## A worker's fault
 
 - **A filled `Fault:` is a lead, never a verdict** (Tyler, 2026-12-13). It stops no stamp and fails no report.

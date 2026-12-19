@@ -31,11 +31,14 @@ sys.path[:0] = [str(TOOLS), str(TOOLS / "check")]
 import gatelog  # noqa: E402
 import launch  # noqa: E402
 import review  # noqa: E402
+import tooltest  # noqa: E402
 import verify  # noqa: E402
 
 # Each step whose run the stand-ins name; the record step is seen by the record it writes.
 EVERY = ["pins", *(name for name, _ in verify.STEPS)]
 NO_RUST = [name for name in EVERY if name not in verify.RUST]
+# What runs on a tree that differs from one whose tests passed only under docs/.
+NO_TESTS = [name for name in NO_RUST if name != verify.TOOLTEST]
 PYTHON_TESTS = "python -m unittest"
 BASE = {".gitignore": "/local/\n", "README.md": "# Sample\n", "tools/sample.py": "A = 1\n", "Cargo.toml": "[x]\n"}
 
@@ -169,6 +172,9 @@ class Scratch(unittest.TestCase):
         self.root.mkdir()
         self.enterContext(mock.patch.object(verify, "ROOT", self.root))
         self.enterContext(mock.patch.object(gatelog, "log_dir", return_value=folder))
+        # And the worktrees whose spools a run's record sweeps: this repository's alone, never the checkout's, whose
+        # spools another test's run, side by side with this one, may be sweeping too.
+        self.enterContext(mock.patch.object(gatelog, "ROOT", self.root))
         self.ran: list[str] = []
         self.enterContext(mock.patch.object(verify, "_pins", side_effect=lambda: self.ran.append("pins") or 0))
         self.enterContext(mock.patch.object(verify, "_commands", side_effect=self.steps(0)))
@@ -288,7 +294,7 @@ class Skips(Scratch):
         self.assertEqual(self.verify()[1], EVERY)
         self.put({"docs/a.md": "# A\n"})
         code, ran, said = self.verify()
-        self.assertEqual((code, ran), (0, NO_RUST), said)
+        self.assertEqual((code, ran), (0, NO_TESTS), said)
         self.assertIn("no Rust-owned path differs from the tree verify last passed here", said)
         # A Rust edit after that differs from both trees, and runs them again.
         self.put({"crates/a/src/lib.rs": "// two\n"})
@@ -308,6 +314,7 @@ class Skips(Scratch):
         self.assertEqual(self.verify()[1], EVERY)
         # Nor is one named by the remote-tracking ref's full name, once that ref is gone.
         verify.record_path().unlink()
+        verify.shared_path(verify.TOOLTEST_RECORD).unlink()
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.git("branch", "refs/remotes/origin/main", "HEAD")
         self.assertEqual(self.verify()[1], EVERY)
@@ -322,9 +329,10 @@ class Skips(Scratch):
         self.assertEqual((code, ran), (0, NO_RUST), said)
 
     def test_a_record_that_cannot_be_read_is_no_tree_to_measure_from(self) -> None:
-        self.put({"crates/a/src/lib.rs": "// one\n"})
         for case, text in {"not UTF-8": b"\xff\xfe not a record\n", "no object id": b"a\0b head time\n"}.items():
             with self.subTest(case=case):
+                # A tree of its own, which no run has passed the tools' tests on.
+                self.put({"crates/a/src/lib.rs": f"// {case}\n"})
                 verify.record_path().write_bytes(text)
                 code, ran, said = self.verify(verify.AGAIN)
                 self.assertEqual((code, ran), (0, EVERY), said)
@@ -361,7 +369,7 @@ class Skips(Scratch):
     def test_without_the_flag_a_recorded_tree_is_checked_again(self) -> None:
         self.put({"crates/a/src/lib.rs": "// one\n"})
         self.assertEqual(self.verify()[1], EVERY)
-        self.assertEqual(self.verify()[1], NO_RUST)
+        self.assertEqual(self.verify()[1], NO_TESTS)
 
     def test_a_pass_prints_its_counts_the_state_line_and_the_path_alone(self) -> None:
         def step(name: str, *_: object) -> int:
@@ -504,6 +512,9 @@ class Touched(Scratch):
     def setUp(self) -> None:
         super().setUp()
         self.put(TOOLS_AND_TESTS)
+        # The runner the touched step calls, and the module it imports, as the repository holds them.
+        for path in ("tools/tooltest.py", "tools/check/launch.py"):
+            self.put({path: (TOOLS.parent / path).read_text(encoding="utf-8")})
         self.commit("the tools")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
@@ -538,7 +549,7 @@ class Touched(Scratch):
         self.assertIsNone(self.selected({"docs/a.md": "# A\n"}))
         self.assertEqual(verify._touched_commands(None), dict(verify.STEPS)[verify.TOOLTEST])
 
-    def test_each_selected_file_runs_and_a_failing_one_fails_the_run_by_its_name(self) -> None:
+    def test_the_selected_files_run_side_by_side_and_a_failing_test_fails_the_run_by_its_id(self) -> None:
         def step(name: str, commands: list[list[str]], env: dict[str, str]) -> int:
             self.ran.append(name)
             return REAL_COMMANDS(name, commands, env) if name == verify.TOUCHED else 0
@@ -549,17 +560,22 @@ class Touched(Scratch):
         with mock.patch.object(verify, "_commands", side_effect=step):
             code, ran, full = self.verify(verify.FOCUSED)
             self.assertEqual((code, ran), (1, ["pins", "tools", verify.TOUCHED]), self.console)
-            self.assertIn("FAILED: touched (exit 1): test_alpha.py, test_script.py\n", self.console)
+            # One tooltest run, a `-p` for each file chosen, test_script.py among them though it holds no test.
+            chosen = ("alpha", "beta", "dotted", "entry", "from", "script")
+            self.assertIn(" ".join(f"-p test_{name}.py" for name in chosen), self.console)
+            self.assertIn("FAILED: touched (exit 1): ", self.console)
+            self.assertIn("test_alpha.A.test_a", self.console)
             self.assertIn("alpha broke", self.console)
-            # test_beta.py ran after test_alpha.py failed, and passed; test_script.py finds no test.
-            self.assertIn("-- touched: test_beta.py\n", full)
-            self.assertIn("it found no test", self.console)
+            # The rest ran beside the failing test.
+            self.assertRegex(full, r"Ran 5 tests in [\d.]+s\n\nFAILED")
             self.assertNotIn(verify.working_tree(), verify.review_trees())
             self.put({"tools/tests/test_alpha.py": PASSING, "tools/tests/test_script.py": PASSING})
             code, ran, _ = self.verify(verify.FOCUSED)
         self.assertEqual((code, ran), (0, ["pins", "tools", verify.TOUCHED, verify.HARNESS]), self.console)
         self.assertRegex(self.console.splitlines()[0], r"^focused checks passed: 5 steps \(pins, tools, touched, "
                          r"harness, record\), .*, 6 tests, \d+ s$")
+        # A touched pass is a part of the tests: no run, here or in another worktree, may skip tooltest for it.
+        self.assertIsNone(verify.tooltest_passed(verify.working_tree()))
 
     def test_nothing_selected_skips_the_step_and_says_so(self) -> None:
         self.put({"docs/a.md": "# A\n"})
@@ -576,6 +592,91 @@ class Touched(Scratch):
         ):
             self.assertEqual(REAL_COMMANDS(verify.TOUCHED, verify._touched_commands(["test_alpha.py"]), {}), 1)
         run.assert_not_called()
+
+
+class TestsPassed(Scratch):
+    """The tooltest step is skipped on a full run when nothing but docs/ differs from a tree whose whole step passed,
+    in any worktree of the repository (#298)."""
+
+    def test_a_docs_edit_after_the_tests_passed_skips_them_here_and_in_another_worktree(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n"})
+        self.assertEqual(self.verify()[1], NO_RUST)
+        passed = verify.working_tree()
+        self.put({"docs/a.md": "# A\n"})
+        code, ran, said = self.verify()
+        self.assertEqual((code, ran), (0, NO_TESTS), said)
+        skipped = "== tooltest skipped: nothing but docs/ differs from the tree tooltest passed on branch 162-sample"
+        self.assertIn(skipped, said)
+        self.assertIn(f", {passed[:12]}\n", said)
+        # Another worktree of the repository, on a branch of its own, reads the same record.
+        self.commit("the change")
+        other = self.root.parent / "other"
+        self.git("worktree", "add", "-q", "-b", "163-other", str(other), "HEAD")
+        self.root = other
+        self.enterContext(mock.patch.object(verify, "ROOT", other))
+        self.put({"docs/b.md": "# B\n"})
+        code, ran, said = self.verify()
+        self.assertEqual((code, ran), (0, NO_TESTS), said)
+        self.assertIn("nothing but docs/ differs from the tree tooltest passed on branch 162-sample at ", said)
+        # A change there outside docs/ runs them, and its pass is noted for its own branch.
+        self.put({"tools/sample.py": "A = 3\n"})
+        self.assertEqual(self.verify()[1], NO_RUST)
+        self.put({"docs/c.md": "# C\n"})
+        self.assertIn("passed on branch 163-other at ", self.verify()[2])
+
+    def test_a_branch_that_changes_only_docs_skips_them_from_where_it_left_origin_main(self) -> None:
+        self.put({"docs/a.md": "# A\n", "docs/design/b.md": "# B\n"})
+        code, ran, said = self.verify()
+        self.assertEqual((code, ran), (0, NO_TESTS), said)
+        self.assertIn("== tooltest skipped: nothing but docs/ differs from where the branch left origin/main, ", said)
+        # A file named for docs/ elsewhere is no file under it, and the glossary is read by a tool as it runs.
+        for path in ("tools/docs/a.md", "docs.md", "README.md", "docs/design/glossary.md"):
+            with self.subTest(path=path):
+                self.put({path: "# changed\n"})
+                self.assertIn(verify.TOOLTEST, self.verify()[1])
+                self.git("checkout", "-q", "--", ".")
+                if not self.git("ls-files", path).strip():
+                    (self.root / path).unlink()
+
+    def test_no_pass_is_noted_for_a_failed_step_a_focused_run_or_a_tree_edited_while_it_ran(self) -> None:
+        self.put({"tools/sample.py": "A = 2\n"})
+        with mock.patch.object(verify, "_commands", side_effect=lambda name, *_: int(name == verify.TOOLTEST)):
+            self.assertEqual(self.verify()[0], 1)
+        self.assertEqual(self.verify(verify.FOCUSED)[0], 0)
+
+        def edits(name: str, *_: object) -> int:
+            self.ran.append(name)
+            if name == verify.TOOLTEST:
+                self.put({"tools/sample.py": "A = 3\n"})
+            return 0
+
+        with mock.patch.object(verify, "_commands", side_effect=edits):
+            self.assertEqual(self.verify()[0], 1)
+        self.assertIn("the tree changed while verify ran", self.console)
+        self.assertEqual(verify._tooltest_record(), [])
+        self.put({"tools/sample.py": "A = 2\n", "docs/a.md": "# A\n"})
+        code, ran, said = self.verify()
+        self.assertEqual((code, ran), (0, NO_RUST), said)
+        self.assertNotIn("tooltest skipped", said)
+
+    def test_the_record_is_read_from_its_end_and_a_line_cut_or_spoiled_costs_no_other(self) -> None:
+        record = verify.shared_path(verify.TOOLTEST_RECORD)
+        # A record a run cut short: no line, no newline, a byte that is not UTF-8.
+        record.write_bytes(b"not a line of the record\n\xff\xfe " + b"a" * 40)
+        trees = []
+        for number in range(4):
+            self.put({"tools/sample.py": f"A = {number + 2}\n"})
+            self.assertEqual(self.verify()[1], NO_RUST)
+            trees.append(verify.working_tree())
+        self.assertEqual([row[0] for row in verify._tooltest_record()], trees)
+        # Read from its last bytes alone, the newest passes are found and the line cut where the read began is not.
+        size = len(record.read_bytes())
+        with mock.patch.object(verify, "TOOLTEST_READ", size // 2):
+            held = [row[0] for row in verify._tooltest_record()]
+        self.assertEqual(held, trees[len(trees) - len(held) :])
+        self.assertTrue(0 < len(held) < len(trees), held)
+        self.put({"docs/a.md": "# A\n"})
+        self.assertEqual(self.verify()[1], NO_TESTS)
 
 
 class Evidence(Scratch):
@@ -814,6 +915,10 @@ class Passed(Scratch):
         self.assertEqual(code, 0, said)
         self.assertIn("were not kept for a reviewer", said)
         self.assertFalse((self.root / verify.OUT / verify.PASSED).exists())
+
+
+# Each test in a process of its own: nearly all of this file's time is git's process start-up (#298).
+load_tests = tooltest.alone(__name__)
 
 
 if __name__ == "__main__":

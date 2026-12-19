@@ -26,8 +26,7 @@ import threading
 import time
 import types
 import unittest
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -44,6 +43,7 @@ import look  # noqa: E402
 import names  # noqa: E402
 import review  # noqa: E402
 import reviewed  # noqa: E402
+import tooltest  # noqa: E402
 import verify  # noqa: E402
 
 # dispatch's own run(), kept before any test stands in for it: the class Apart runs it.
@@ -2656,11 +2656,6 @@ class Stamp(Review):
                 self.assertIn("this tree has no stamp", out)
 
 
-# Set in a process SideBySide starts, which runs one test of this file as unittest would anywhere.
-ALONE = "O2_TEST_REVIEW_ALONE"
-# How long one test may take in its process before it fails: the slowest takes seconds.
-CHILD_TIMEOUT = 600
-
 
 class Cap(Review):
     """A change is read at most twice by each reviewer, a restart included (Tyler, 2026-12-18, #263): the readings
@@ -3075,84 +3070,6 @@ class Cap(Review):
         self.assertTrue(line.startswith(" "), "no reviewer read it more than twice")
 
 
-class SideBySide(unittest.TestSuite):
-    """This file's tests, each run by unittest in a process of its own, as many at once as the machine has cores.
-
-    Nearly all of a test's time is git's: a process for each call, which this machine cannot make faster, and
-    no test shares a folder, a log or a variable with another. So they run side by side, and each test's
-    result is given to the caller's result as its own, in the suite's order, a failure with all its process
-    printed. A test of another file, as a loader may give one, runs here as ever.
-    """
-
-    def run(self, result: unittest.TestResult, debug: bool = False) -> unittest.TestResult:
-        cases = list(flat(self))
-        mine = [case for case in cases if type(case).__module__ == __name__]
-        # The folder a module of this name is imported from: the repo root for tools.tests.test_review.
-        home = Path(__file__).resolve().parents[__name__.count(".")]
-        # Each child writes UTF-8 to its pipe and is read so, whatever the console's code page.
-        env = {**os.environ, ALONE: "1", "PYTHONIOENCODING": "utf-8"}
-
-        def alone(case: unittest.TestCase) -> subprocess.CompletedProcess[str] | str:
-            command = [sys.executable, "-m", "unittest", case.id()]
-            try:
-                done = launch.run(
-                    command,
-                    cwd=home,
-                    env=env,
-                    capture_output=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=CHILD_TIMEOUT,
-                )
-            except subprocess.TimeoutExpired:
-                return f"it ran past {CHILD_TIMEOUT} s, and its process was ended"
-            return done
-
-        with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
-            ran = dict(zip(mine, pool.map(alone, mine), strict=True))
-        for case in cases:
-            if result.shouldStop:
-                break
-            if case not in ran:
-                case.run(result)
-                continue
-            result.startTest(case)
-            done = ran[case]
-            if isinstance(done, subprocess.CompletedProcess) and done.returncode == 0:
-                skipped = re.search(r"\(skipped=\d+\)", done.stderr)
-                if skipped:
-                    result.addSkip(case, f"skipped in its own process: {done.stderr.strip().splitlines()[-1]}")
-                else:
-                    result.addSuccess(case)
-            else:
-                why = done if isinstance(done, str) else f"exit {done.returncode}\n{done.stdout}{done.stderr}"
-                try:
-                    raise AssertionError(f"{case.id()} failed in its own process: {why}")
-                except AssertionError:
-                    result.addFailure(case, sys.exc_info())
-            result.stopTest(case)
-        return result
-
-
-def flat(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
-    """Every test of a suite, in its order, out of the suites it is nested in."""
-    for test in suite:
-        if isinstance(test, unittest.TestSuite):
-            yield from flat(test)
-        else:
-            yield test
-
-
-def load_tests(_loader: unittest.TestLoader, tests: unittest.TestSuite, _pattern: str | None) -> unittest.TestSuite:
-    """unittest's hook for this file: its tests side by side, unless this process is one of theirs already.
-
-    Run as a script, the file is __main__, which no other process can import by that name: it runs as ever.
-    """
-    if os.environ.get(ALONE) or __name__ == "__main__":
-        return tests
-    return SideBySide(tests)
-
-
 # A first report that asks for tries before its block; `{word}` is the diff's. Its finding names try 1.
 ASKS = """\
 I cannot settle the sign by reading alone.
@@ -3518,6 +3435,11 @@ class Results(Review):
         for call in self.runs.calls:
             self.assertIn("The check's results: none for this tree", call["prompt"])
         self.assertEqual(list((self.root / review.DIFFS).glob("*-check.txt")), [])
+
+
+# Each test in a process of its own: nearly all of this file's time is git's process start-up, and no test shares a
+# folder, a log or a variable with another.
+load_tests = tooltest.alone(__name__)
 
 
 if __name__ == "__main__":
