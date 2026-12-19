@@ -15,7 +15,12 @@ use proptest::prelude::{
 use proptest::strategy::{BoxedStrategy, Just};
 use proptest::test_runner::{RngAlgorithm, RngSeed, TestRunner, contextualize_config};
 
-use super::{Edit, EditNumber, Extent, Field, ObjectId, PixelRect, SAMPLE, START_ZOOM, Scene};
+use o2_engine::{
+    AuthoredState, Body, BodyMetres, BodyToWorld, Kilograms, ObjectId, Quat, Shape, Vec3,
+    WorldMetres, WorldMetresPerSecond,
+};
+
+use super::{Change, Edit, EditNumber, Extent, Field, ORIGIN_VIEW, PixelRect, START_ZOOM, Scene};
 
 /// The seed every property's cases are drawn from. `PROPTEST_RNG_SEED` overrides it for a run of the
 /// properties below.
@@ -28,6 +33,8 @@ const CASES: u32 = 512;
 const BOUND: i64 = 1 << 14;
 /// The longest generated surface side, in pixels.
 const MAX_SIDE: i64 = 4096;
+/// The objects of a generated scene.
+const OBJECTS: usize = 4;
 
 /// What every property runs under: a fixed seed, case count and generator, and no regressions file, so a
 /// run leaves the checkout as it found it.
@@ -295,8 +302,8 @@ fn rect_on(extent: Extent) -> BoxedStrategy<Rect> {
     .boxed()
 }
 
-/// A surface, a rectangle for each sample object on it, and the selection: none, or one of the objects.
-fn scenes() -> impl Strategy<Value = (Extent, [Rect; SAMPLE.len()], Option<usize>)> {
+/// A surface, a rectangle for each object on it, and the selection: none, or one of the objects.
+fn scenes() -> impl Strategy<Value = (Extent, [Rect; OBJECTS], Option<usize>)> {
     let extents = prop_oneof![
         3 => surface().prop_map(|(width, height)| surface_of(width, height)),
         1 => no_surface(),
@@ -309,13 +316,38 @@ fn scenes() -> impl Strategy<Value = (Extent, [Rect; SAMPLE.len()], Option<usize
             rect_on(extent),
         )
             .prop_map(|(a, b, c, d)| [a, b, c, d]);
-        let selected = prop_oneof![Just(None), (0..SAMPLE.len()).prop_map(Some)];
+        let selected = prop_oneof![Just(None), (0..OBJECTS).prop_map(Some)];
         (Just(extent), rects, selected)
     })
 }
 
-/// Sets object `index`'s authored fields so that, at the starting camera on a surface of `extent`, it
-/// covers exactly `rect`.
+/// A scene of `count` bricks at the world's origin, their ids counted from 0, seen through the starting
+/// camera of an empty scene.
+fn bricks(count: usize) -> Scene {
+    let mut authored = AuthoredState::new();
+    for index in 0..count {
+        let brick = Body {
+            name: format!("brick {index}"),
+            shape: Shape::Brick {
+                half_extents: BodyMetres(Vec3::new(0.5, 0.5, 0.5)),
+            },
+            mass: Kilograms(1.0),
+            position: WorldMetres(Vec3::ZERO),
+            rotation: BodyToWorld(Quat::IDENTITY),
+            velocity: WorldMetresPerSecond(Vec3::ZERO),
+        };
+        authored.add(brick).unwrap();
+    }
+    Scene::showing(authored, ORIGIN_VIEW)
+}
+
+/// The id of the brick `bricks` made at `index`.
+fn id_at(index: usize) -> ObjectId {
+    ObjectId(u32::try_from(index).unwrap())
+}
+
+/// Sets brick `index`'s authored fields so that, at the starting camera on a surface of `extent`, it covers
+/// exactly `rect`.
 fn place(scene: &mut Scene, index: usize, rect: Rect, extent: Extent) {
     let zoom = f64::from(START_ZOOM);
     let (width, height) = (f64::from(extent.width), f64::from(extent.height));
@@ -327,34 +359,29 @@ fn place(scene: &mut Scene, index: usize, rect: Rect, extent: Extent) {
         (Field::Height, rect.y.length() as f64 / zoom),
     ] {
         let edit = Edit::new(field, value as f32).unwrap();
-        scene.edit(ObjectId(index), edit, EditNumber(1)).unwrap();
+        // The scene makes a change once, under a number above the last it noted.
+        let number = EditNumber(scene.noted.0 + 1);
+        scene
+            .change(Change::Edit(id_at(index), edit), number)
+            .unwrap();
     }
 }
 
-/// The sample scene with the first object covering `rect` on a surface of `extent` and the others moved
-/// far off every surface, so only the first can show.
+/// A scene of one brick covering `rect` on a surface of `extent`.
 fn alone(rect: Rect, extent: Extent) -> Scene {
-    let mut scene = Scene::default();
-    let far = |field| Edit::new(field, 1e6).unwrap();
-    for index in 1..SAMPLE.len() {
-        for field in [Field::X, Field::Y] {
-            scene
-                .edit(ObjectId(index), far(field), EditNumber(1))
-                .unwrap();
-        }
-    }
+    let mut scene = bricks(1);
     place(&mut scene, 0, rect, extent);
     scene
 }
 
-/// The sample scene with each object covering its rectangle of `rects` on a surface of `extent`, and
-/// object `selected` selected.
-fn placed(extent: Extent, rects: [Rect; SAMPLE.len()], selected: Option<usize>) -> Scene {
-    let mut scene = Scene::default();
+/// A scene of bricks, each covering its rectangle of `rects` on a surface of `extent`, and brick `selected`
+/// selected.
+fn placed(extent: Extent, rects: [Rect; OBJECTS], selected: Option<usize>) -> Scene {
+    let mut scene = bricks(OBJECTS);
     for (index, rect) in rects.into_iter().enumerate() {
         place(&mut scene, index, rect, extent);
     }
-    scene.select(selected.map(ObjectId)).unwrap();
+    scene.select(selected.map(id_at)).unwrap();
     scene
 }
 

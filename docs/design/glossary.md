@@ -317,9 +317,9 @@ The solver's own words arrive with its design and are added then.
   and an inspector beside a viewport, and its standalone mode, which runs the viewport with no Tauri. See
   `docs/design/editor.md`.
 - **viewport** — the native Vulkan window, a child of the editor's window, placed over the workspace's empty element
-  between the outliner and the inspector, that draws the sample scene.
+  between the outliner and the inspector, that draws the scene's objects in authored order.
 - **outliner** — the React panel at the left of the editor, a listbox of the scene's objects, whose click or arrow keys
-  select one.
+  select one, and which holds the controls that add, duplicate, delete, move and rename an object.
 - **inspector** — the React and TypeScript panel at the right of the editor, which shows and edits the selected object's
   fields.
 - **render thread** — the thread that owns the viewport's window, its Vulkan objects, the scene and its selection, and
@@ -327,6 +327,11 @@ The solver's own words arrive with its design and are added then.
 - **authored state** — what the editor edits and a file holds: the scene's objects, each with its id and body, and its
   script of inputs. The live state is made from it. It holds no run settings yet. `AuthoredState` in the engine crate.
   See `docs/design/editor.md`, section 5.
+- **authored order** — the order `AuthoredState::objects()` gives the scene's objects: the outliner lists them in it, the
+  viewport draws them in it, and the arrow keys step through it. `AuthoredState::place` moves an object within it.
+- **numbered change** — an edit of the editor's scene that carries a number from one counter: an add, a duplicate, a
+  delete, a rename, a move or an edit of one field. The scene makes it only when its number is above the last one it
+  noted, and answers each with one `scene` event.
 - **live state** — what the simulation makes from the authored state: every body's position, velocity and contacts.
   It is never edited, only made again on Reset. `LiveState` in the engine crate.
 - **playback** — how one run is played: Play, Pause, Step and Reset, and what a frame does to the run. `Playback` in the

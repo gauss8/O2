@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
 
 use crate::units::{BodyMetres, BodyToWorld, Kilograms, Metres, WorldMetres, WorldMetresPerSecond};
 
@@ -18,9 +19,10 @@ const UNIT_TOLERANCE: f32 = 1e-4;
 
 /// The name of one object in an [`AuthoredState`], and of its body in every run started from it.
 ///
-/// An id is handed out once by [`AuthoredState::add`] and never reused, so an id held across edits names the
-/// same object or none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// An id is handed out once, by [`AuthoredState::add`] or [`AuthoredState::duplicate`], and never reused, so an
+/// id held across edits names the same object or none. It is written as its bare number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ObjectId(pub u32);
 
 impl fmt::Display for ObjectId {
@@ -236,6 +238,17 @@ impl fmt::Display for Invalid {
 
 impl std::error::Error for Invalid {}
 
+/// What [`AuthoredState::remove`] took out of a state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Removed {
+    /// The object's body.
+    pub body: Body,
+    /// The place the object had in the state's order, counted from 0.
+    pub index: usize,
+    /// The scripted inputs that targeted the object, in script order.
+    pub inputs: Vec<Input>,
+}
+
 /// The starting state of a run: its objects and its scripted inputs.
 ///
 /// It is the one owner of that state, and every value of it is valid: each change is checked, and a refused
@@ -245,8 +258,8 @@ impl std::error::Error for Invalid {}
 pub struct AuthoredState {
     objects: Vec<(ObjectId, Body)>,
     script: Vec<Input>,
-    /// Every object's id is below it. [`AuthoredState::add`] gives it to the object it adds, and refuses when
-    /// it is `u32::MAX`.
+    /// Every object's id is below it. [`AuthoredState::add`] and [`AuthoredState::duplicate`] give it to the
+    /// object they add, and refuse when it is `u32::MAX`.
     next_id: u32,
 }
 
@@ -292,17 +305,78 @@ impl AuthoredState {
     /// [`Invalid::UnknownObject`] when `id` names no object, or the rule of [`Invalid`] the body breaks. The
     /// state is then unchanged.
     pub fn set_body(&mut self, id: ObjectId, body: Body) -> Result<(), Invalid> {
-        let index = self
-            .objects
-            .iter()
-            .position(|(held, _)| *held == id)
-            .ok_or(Invalid::UnknownObject(id))?;
+        let index = self.index_of(id)?;
         let old = std::mem::replace(&mut self.objects[index].1, body);
         if let Err(refusal) = validate(&self.objects, &self.script, self.next_id) {
             self.objects[index].1 = old;
             return Err(refusal);
         }
         Ok(())
+    }
+
+    /// Takes one object out of the state, with every scripted input that targets it. The other objects keep
+    /// their order, and the id is never handed out again.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::UnknownObject`] when `id` names no object. The state is then unchanged.
+    pub fn remove(&mut self, id: ObjectId) -> Result<Removed, Invalid> {
+        let index = self.index_of(id)?;
+        let (kept, inputs): (Vec<Input>, Vec<Input>) = self
+            .script
+            .iter()
+            .copied()
+            .partition(|input| input.target != id);
+        let (_, body) = self.objects.remove(index);
+        if let Err(refusal) = validate(&self.objects, &kept, self.next_id) {
+            self.objects.insert(index, (id, body));
+            return Err(refusal);
+        }
+        self.script = kept;
+        Ok(Removed {
+            body,
+            index,
+            inputs,
+        })
+    }
+
+    /// Moves one object to `index` in the state's order, counted from 0, the others keeping their relative
+    /// order. An `index` past the last place is the last place.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::UnknownObject`] when `id` names no object. The state is then unchanged.
+    pub fn place(&mut self, id: ObjectId, index: usize) -> Result<(), Invalid> {
+        let from = self.index_of(id)?;
+        // The state holds the object at `from`, so it has a last place.
+        let to = index.min(self.objects.len() - 1);
+        self.shift(from, to);
+        if let Err(refusal) = validate(&self.objects, &self.script, self.next_id) {
+            self.shift(to, from);
+            return Err(refusal);
+        }
+        Ok(())
+    }
+
+    /// Adds a copy of one object's body, name included, right after the object, and returns the copy's id, one
+    /// never handed out before. No scripted input is copied.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::UnknownObject`] when `id` names no object, or [`Invalid::NoIdLeft`] when the next id is
+    /// `u32::MAX`. The state is then unchanged.
+    pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, Invalid> {
+        let index = self.index_of(id)?;
+        let copy = ObjectId(self.next_id);
+        let next_id = self.next_id.checked_add(1).ok_or(Invalid::NoIdLeft)?;
+        let body = self.objects[index].1.clone();
+        self.objects.insert(index + 1, (copy, body));
+        if let Err(refusal) = validate(&self.objects, &self.script, next_id) {
+            self.objects.remove(index + 1);
+            return Err(refusal);
+        }
+        self.next_id = next_id;
+        Ok(copy)
     }
 
     /// Adds an input after the others in the script.
@@ -339,6 +413,23 @@ impl AuthoredState {
     #[must_use]
     pub fn script(&self) -> &[Input] {
         &self.script
+    }
+
+    /// The place in the state's order of the object `id` names.
+    fn index_of(&self, id: ObjectId) -> Result<usize, Invalid> {
+        self.objects
+            .iter()
+            .position(|(held, _)| *held == id)
+            .ok_or(Invalid::UnknownObject(id))
+    }
+
+    /// Moves the object at `from` to `to`, the others keeping their relative order.
+    fn shift(&mut self, from: usize, to: usize) {
+        if from <= to {
+            self.objects[from..=to].rotate_left(1);
+        } else {
+            self.objects[to..=from].rotate_right(1);
+        }
     }
 
     /// Tower fall, the first scene of `docs/design/physics-goal.md`: a brick tower standing on the ground and

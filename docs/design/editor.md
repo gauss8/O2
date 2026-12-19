@@ -9,9 +9,15 @@ run on the target card) or **Proposed** (the lead's proposals; nothing decided).
 
 `crates/editor`, package `o2-editor`, a binary: the workspace of #207, built on the spike of #170. One Tauri window
 holds a toolbar, an outliner and an inspector, all React and TypeScript, with a native Vulkan viewport between the
-outliner and the inspector. The content is a sample scene of four named objects, Floor, Crate, Plank and Ball, with at
-least one pair overlapping, and an optional scripted circular motion that moves them all together. This sample is the
-editor's own stand-in, not yet the engine's authored state of section 5: joining the two is a later editor issue's. Rust owns the scene,
+outliner and the inspector. The content is the engine's authored state of section 5, which the editor edits: Tower fall (25 objects, a brick
+tower and a ball) when it starts, or no object with `--empty`. The viewport draws the front view: an object's rectangle is its
+x and y position and its x and y size (a brick's half extents doubled, a ball's diameter both ways); rotation is not
+drawn. An object's hue is not authored: it follows from its id (137.507764 degrees times the id, modulo 360), so a copy
+and its original differ. At start the camera is at (-2.425, 2.0) at 80 pixels a metre, so each of Tower fall's objects is
+whole on an 800 by 600 surface; with `--empty` it is at the origin at 100 pixels a metre. A new brick is 0.8 x 0.5 x
+0.4 m and 10 kg and a new ball 0.25 m in radius and 200 kg, as Tower fall's are, named `brick` and `ball`, at rest where
+the camera looks. The scene keeps no copy of an object, and it keeps #170's optional scripted circular motion, which
+moves every object together. Rust owns the scene,
 its selection and the viewport's input, and the viewport is drawn by Vulkan into its own window: no frame passes
 through the webview. The same binary runs with `--standalone`: the same viewport code in a top-level winit window, with
 no Tauri, for the timing comparison. Its version is the editor crate's package version: `tauri.conf.json` holds no
@@ -29,9 +35,16 @@ no Tauri, for the timing comparison. Its version is the editor crate's package v
   strip holding only a restore button, its divider is hidden, and restoring brings back its width. React reports the
   viewport element's rectangle in physical pixels (CSS pixels times `devicePixelRatio`) to Rust on a resize, a
   display-scale change and after each layout change (a divider step, a collapse, a restore).
-- The outliner (`Outliner.tsx`) is a `role="listbox"` of the objects; a click selects a row, and ArrowUp and ArrowDown
-  step the selection in scene order, each press one step.
-- The inspector (`Inspector.tsx`) shows the selected object's X, Y, Width, Height and Hue. A value that is not finite,
+- The outliner (`Outliner.tsx`) is a `role="listbox"` of the objects, in authored order; a click selects a row, and
+  ArrowUp and ArrowDown step the selection in that order, each press one step. A row of controls at its top holds Add
+  brick, Add ball, Duplicate, Delete, Move up and Move down: the last four are disabled with nothing selected, and all
+  six until the first `scene` event. F2 or a double click renames a row in place: Enter sends the rename unless the text
+  is empty or unchanged; Escape or leaving the field cancels, and while the field is open its keys stop at the field.
+  Delete on the focused list deletes the selection. An empty scene shows the line "The scene holds no object. Add a
+  brick or a ball."
+- The inspector (`Inspector.tsx`) shows the selected object's X, Y, Width and Height: the position's x and y, and a
+  brick's x and y half extents doubled; for a ball, either Width or Height sets the radius to half the value. It has no
+  Hue. A value that is not finite,
   or a width or height under 0.01, is refused with its reason in red under the fields, which stays until that field is
   accepted or edited again. The fields are disabled while nothing is selected.
 - The toolbar holds Play, Pause, Step and Reset, present and disabled, each titled "<name>: playback is not built yet",
@@ -39,14 +52,21 @@ no Tauri, for the timing comparison. Its version is the editor crate's package v
 - winit owns the viewport: a child window (`WS_CHILD`) of Tauri's window, with no caption or border, made on the
   render thread. `SetWindowPos` places it over the React element, above the webview.
 - The render thread owns the child window, every Vulkan object, the scene and its selection, and the viewport's input.
-  The selection is one object or none, owned by the scene on that thread; the outline the panels show is the scene's,
+  The selection is one object's id or none, owned by the scene on that thread; the outline the panels show is the scene's,
   and React only mirrors it.
 - Commands from React reach the render thread as Tauri commands that queue a message for it and never wait on it:
-  `select`, `move_selection`, `set_field`, `toggle_animate`, `set_viewport_rect` and `request_scene`. The render thread
+  `select`, `move_selection`, `set_field`, `toggle_animate`, `set_viewport_rect` and `request_scene`, and
+  `add_object`, `duplicate_object`, `delete_object`, `rename_object` and `move_object`. Each of the five carries its number. A numbered change is an add, a duplicate, a delete, a rename, a
+  move or an edit of one field. The scene makes it once, only when its number is above the last one it noted; it notes
+  the number whether the authored state takes or refuses the change, and answers every numbered change, one whose
+  number is not new included, with one `scene` event. React keeps one counter and one send queue for them, from the
+  outliner and the inspector, seeded from the outline's `applied`, which is the last number the scene noted. The render thread
   drains its queue each frame.
 - Events from the render thread reach React as two Tauri events: `scene` (the outline, the selection and Animate's
-  state; sent on `request_scene`, after a selection change and after an accepted edit) and `viewport-focus` (whether the
-  viewport has the keyboard; sent when it changes, and on `request_scene`). Nothing is sent per frame. Until the first
+  state; sent on `request_scene`, after a selection change and after each numbered change, accepted or refused) and
+  `viewport-focus` (whether the viewport has the keyboard; sent when it changes, and on `request_scene`). The outline
+  holds each object's id, name, kind (`brick` or `ball`), x, y, width, height and hue, in authored order, with
+  `applied`. Nothing is sent per frame. Until the first
   `scene` event arrives, the panels send `request_scene` again once a second, since a queued request reports no failure
   to deliver its answer.
 - Permissions: `crates/editor/capabilities/default.json` grants the window `main` only `core:event:default`, which
@@ -76,7 +96,7 @@ no Tauri, for the timing comparison. Its version is the editor crate's package v
   child no `Focused` event, so the render thread asks `GetFocus` each frame), let go of the mouse capture, and place it
   (`SetWindowPos`).
 - Input (`crates/editor/src/input.rs`, `viewport.rs`): a left or right click in the viewport gives it the keyboard. A left
-  click also selects the topmost object whose drawn rectangle holds the cursor's pixel, using the projection and surface
+  click also selects the topmost object whose drawn rectangle holds the cursor's pixel and whose object the scene still holds, using the projection and surface
   extent of the last frame presented, so a hit stays aligned through a resize, a divider drag and a scale change; a
   click on empty space clears the selection only when the viewport already had the keyboard before that click, so
   returning to the viewport never empties the inspector. A left press while the right button pans picks nothing. Then W,
@@ -116,7 +136,7 @@ The first two install the UI's packages from its lock and build it into `crates/
 `custom-protocol` feature embeds. The third opens the editor; the fourth opens the standalone window, given the size
 the editor printed as `viewport WxH`. `--validate` turns on the Khronos validation layer and prints the count of its
 errors at exit. `--present` takes `fifo` (the default), `mailbox` or `immediate`. `--version`, alone, prints `o2-editor <build version>`
-and opens no window; with another argument it is refused with exit 2 (`docs/design/release.md`, section 2). For UI work there is also
+and opens no window; with another argument it is refused with exit 2 (`docs/design/release.md`, section 2). `--empty`, with either window, starts the scene with no object instead of Tower fall. For UI work there is also
 `npm --prefix crates/editor/ui run dev`, then `cargo run -p o2-editor` with no feature, which loads the UI from Vite's
 dev server on port 5173.
 
@@ -154,6 +174,13 @@ look for:
    the right button still held after Tab, a left click on an inspector field reaches the field.
 7. **Disabled controls.** Play, Pause, Step and Reset are dimmed, show their title on hover, and Tab skips them; the
    inspector's fields are disabled with nothing selected.
+8. **Outliner, from an empty scene.** Run with `--empty` added: add a brick and a ball, duplicate the brick, rename the
+   copy with F2 and delete the original; after each action the outliner's rows match what the viewport shows.
+9. **One object in three places.** Without `--empty`: click a row and the same object is outlined in the viewport and
+   shown in the inspector; click an object in the viewport and its row is selected; Move up and Move down move the row
+   one place and keep it selected.
+
+Steps 8 and 9 are the dev's, tracked in issue #228.
 
 The timings: run the editor, note `viewport WxH`, then run the standalone window at that size, both with the same
 `--present`, and compare their interval, cpu and gpu lines. In the editor, watch `stalls`, `recreates` and the max
@@ -186,6 +213,13 @@ reproduce the same experiment.
   brick along +x, the bottom row on the ground, which is the plane y = 0; a 0.25 m, 200 kg ball (id 0, named `ball`)
   resting on the ground 5 m from the tower's nearest face; and one input that sets the ball's velocity at step 0 to
   12 m/s along +x. The authored state holds no run settings (time step, step count) yet.
+- **Built (#209): remove, place, duplicate.** `AuthoredState::remove(id)` takes an object out with every scripted input
+  that targets it, and returns `Removed`: the body, the place it had and the inputs taken, in script order; the next id
+  stays, so an id is never reused. `place(id, index)` moves an object to `index` in the order, the others keeping their
+  relative order; an index past the last is the last. `duplicate(id)` copies the body, name included, under a new id
+  right after the original; no scripted input is copied. A rename is `set_body` with the name changed. A refusal
+  (`UnknownObject`, or `NoIdLeft` for `duplicate`) returns an `Invalid` and leaves the state as it was. `ObjectId` is
+  written and read by serde as its bare number; the file format stays 1.
 - **Built (#199): the live state.** `LiveState` (`crates/engine/src/live.rs`) holds one body for each object of the
   authored state, under the same id and in the same order. `AuthoredState::start()` makes a run. The live state is never
   edited, only made from the authored state, and it owns its bodies: a change to one run reaches neither another run nor
@@ -237,9 +271,9 @@ reproduce the same experiment.
 - What crosses into React: the authored fields of what is selected (for Tower Fall, the ball's fields and each brick's
   fields), the play state and step number, and a few summary numbers per second. Never a frame, never the live state of
   every body. At the scale of `physics-goal.md` a reservoir is edited as its authored fields (its bounds, fill level and
-  material), never as its particles, so editing it costs the same whatever its count. The workspace already holds to
-  this: what crosses is the selected object's five fields, the outline of names, the selection and Animate's state, and
-  the viewport's rectangle.
+  material), never as its particles, so editing it costs the same whatever its count. A reservoir is not built: it is a plan, issue #282, which waits on #1.
+  The workspace already holds to this: what it sends today is each object's id, name, kind, four fields and hue, the
+  selection, Animate's state and the viewport's rectangle.
 
 ## 6. The build order (Proposed)
 
@@ -261,15 +295,17 @@ reproduce the same experiment.
 
 ## 7. What `verify` sees (Built)
 
-`verify` builds the crate without the UI (no `custom-protocol` feature) and runs its CPU tests: the scene's sample
-objects, the selection and the pick for several extents, the edits by object and field, the viewport's input rules
+`verify` builds the crate without the UI (no `custom-protocol` feature) and runs its CPU tests: the scene's tests over an
+authored state (the numbered changes made once, the selection by id, the pick for several extents, the start), the
+viewport's tests of one outline per request, and the viewport's input rules
 (the keyboard flag, the held keys, the right-button capture, the Tab hand-over and its grace, the focus poll), the
 statistics and the argument parsing. No test opens a window, and no verify step builds the UI. The Win32 paths are not
 reachable by a test.
 
 `crates/editor/src/scene/props.rs` holds property tests of what `Scene::drawn` yields (issue #246), written with
-proptest 1.12.0, a dev-dependency of `crates/editor` alone (its row is in the approved list). They run in verify's
-`test` step and have no step of their own.
+proptest 1.12.0, a dev-dependency of `crates/editor` alone (its row is in the approved list). They build their scenes from an authored state of four bricks, placed through numbered changes. They run in verify's
+`test` step and have no step of their own. `crates/engine/tests/remove_place_duplicate.rs` tests the engine's remove,
+place and duplicate (section 5).
 
 - **Repeatable**: every property runs under one config: a fixed seed (0x5eed, 24301), 512 cases, proptest's ChaCha
   generator named, and failure persistence off, so a run writes no `proptest-regressions` file. The config refuses
@@ -290,7 +326,8 @@ The version tests (Built, #273): `crates/editor/src/main.rs` holds `version_is_a
 reads `tauri.conf.json`, `ui/package.json` and `ui/package-lock.json` through `serde_json`, a dev-dependency of the crate.
 `crates/editor/tests/version.rs` runs the built `o2-editor` with `--version` alone, checks its one line, and checks that
 a stdout which refuses the line gives exit code 1 and no panic. The build script compiles the engine's
-`crates/engine/src/build_version.rs`, which is no dependency of the editor's code (`docs/design/release.md`, section 2).
+`crates/engine/src/build_version.rs` for the build version. That file is no dependency of the editor's code, which takes
+the engine crate for the authored state (#209); the build version is worked out in `docs/design/release.md`, section 2.
 
 ## 8. Rulings in force (Ruled)
 
@@ -301,3 +338,5 @@ a stdout which refuses the line gives exit code 1 and no panic. The build script
   2026-12-16). No verify step builds the UI.
 - The crates the editor takes are approved in `tools/check/crates.toml`: `tauri`, `tauri-build` and `windows-sys`,
   each with its reason (Tyler, 2026-12-16).
+- `o2-engine` is a crate of this workspace, which the editor takes by path (`crates/editor/Cargo.toml`) for the
+  authored state (#209). It needs no row in the approved list.

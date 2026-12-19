@@ -11,15 +11,23 @@ import { Outliner } from "./Outliner";
 import { Divider, Panel } from "./Panel";
 import { DIVIDER, MIN_PANEL, MAX_PANEL_SHARE, START_PANEL, clampPanel, panelWidths } from "./layout";
 import type { PanelState, Side } from "./layout";
-import type { ObjectId, Outline } from "./scene";
+import type { ObjectId, Outline, SendChange } from "./scene";
 import { useViewportRect } from "./viewportRect";
 
 /** What a status line is about. */
-type NoteKey = "scene" | "focus" | "selection" | "animate" | "viewport";
-const NOTE_ORDER: NoteKey[] = ["scene", "focus", "selection", "animate", "viewport"];
+type NoteKey = "scene" | "focus" | "selection" | "change" | "animate" | "viewport";
+const NOTE_ORDER: NoteKey[] = ["scene", "focus", "selection", "change", "animate", "viewport"];
 const PLAYBACK = ["Play", "Pause", "Step", "Reset"];
 /** How often the outline is asked for again until the first `scene` event arrives. */
 const SCENE_RETRY_MS = 1000;
+
+/** The panels' one counter of numbered changes, and their one queue of sends. */
+interface Sending {
+  /** Settles once every change sent so far is answered: the next is sent then. */
+  queue: Promise<void>;
+  /** The number of the last change sent or queued, and at least the last Rust has noted: each takes the next. */
+  last: number;
+}
 
 export function App() {
   const [outline, setOutline] = useState<Outline | null>(null);
@@ -32,6 +40,7 @@ export function App() {
   });
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const sending = useRef<Sending>({ queue: Promise.resolve(), last: 0 });
 
   const note = useCallback((key: NoteKey, error: string | null) => {
     setNotes((previous) => {
@@ -69,6 +78,10 @@ export function App() {
     const scene = listen<Outline>("scene", (event) => {
       arrived = true;
       window.clearInterval(retry);
+      // Rust keeps the number it noted across a reload of this page, so the counter starts again from the
+      // highest number an event has shown: a new change's number is then above every one Rust has noted.
+      // Set here, before the outline that enables the change controls is rendered.
+      sending.current.last = Math.max(sending.current.last, event.payload.applied);
       setOutline(event.payload);
     });
     const focus = listen<boolean>("viewport-focus", (event) => setViewportHasKeyboard(event.payload));
@@ -109,6 +122,24 @@ export function App() {
   };
   const select = (id: ObjectId): void => ask("select", { id });
   const step = (offset: -1 | 1): void => ask("move_selection", { step: offset });
+
+  // Every numbered change, the outliner's and the inspector's, takes its number and its turn here. A change
+  // that fails still lets the next be sent.
+  const change = useCallback<SendChange>((command, args) => {
+    const shared = sending.current;
+    shared.last += 1;
+    const number = shared.last;
+    const answered = shared.queue.then(() => invoke<void>(command, { ...args, number }));
+    shared.queue = answered.catch(() => undefined);
+    return { number, answered };
+  }, []);
+  // The outliner shows no result of its own: the list is what the next `scene` event says, and a change the
+  // command refused is noted in the toolbar.
+  const changeObjects = (command: string, args: Record<string, unknown>): void => {
+    change(command, args)
+      .answered.then(() => note("change", null))
+      .catch((cause: unknown) => note("change", `The scene was not changed: ${String(cause)}`));
+  };
 
   // Rust owns Animate: a click asks it to flip, and the box shows only what the `scene` event says, so two
   // quick clicks are two flips, and a refused one changes nothing.
@@ -173,7 +204,13 @@ export function App() {
           collapsed={panels.outliner.collapsed}
           onCollapsed={(collapsed) => setPanel("outliner", { collapsed })}
         >
-          <Outliner outline={outline} onSelect={select} onStep={step} />
+          <Outliner
+            outline={outline}
+            onSelect={select}
+            onStep={step}
+            onChange={changeObjects}
+            shown={!panels.outliner.collapsed}
+          />
         </Panel>
         {divider("outliner", "Resize the outliner")}
         <div className={viewportHasKeyboard ? "viewport-frame active" : "viewport-frame"}>
@@ -187,7 +224,7 @@ export function App() {
           collapsed={panels.inspector.collapsed}
           onCollapsed={(collapsed) => setPanel("inspector", { collapsed })}
         >
-          <Inspector object={selected} applied={outline?.applied ?? 0} />
+          <Inspector object={selected} applied={outline?.applied ?? 0} change={change} />
         </Panel>
       </div>
     </div>
