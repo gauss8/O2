@@ -123,14 +123,16 @@ printed under the refusal and written to the review log with it.
 A `bug-reviewer` is given four lines more, to reach a caller the diff does not show: the reads its CLI has
 (dispatch.READS), since the three read with different calls; the file list, every path of
 the tree it reads; the names list, a row for each place a Python file uses a name the diff defines,
-changes or removes; and the names folder, for a name the diff does not change. Both lists are files beside
-the diff, written anew for each reading from the tree it reads, so both reviewers of one tree are given the
-same two files and neither holds a word of a report. Each names its tree on its first line and its count on
-its last. The names list matches by name alone, and its last lines name each file it could not read:
-names_list() has which. The names folder is under local/names/, named by its tree and written once for it:
-a file `NAME.txt` for each name a Python file of the tree defines, holding what tools/names.py prints for
-NAME, each definition with its signature and each place that may call it. The names list and the folder are
-made from one reading of the tree's Python, which tools/names.py does and keeps.
+changes or removes, and for each Rust name whose definition or `use` the diff changes, what tools/names.py
+prints of the Rust files for it; and the names folder, for a name the diff does not change. Both lists are
+files beside the diff, written anew for each reading from the tree it reads, so both reviewers of one tree
+are given the same two files and neither holds a word of a report. Each names its tree on its first line and
+its count on its last. The names list's Python rows match by name alone, its Rust rows say which definition
+each use reaches for sure or possibly, and its last lines name each file it could not read: names_list() has
+which. The names folder is under local/names/, named by its tree and written once for it: a file `NAME.txt`
+for each name a Python or a Rust file of the tree defines, holding what tools/names.py prints for NAME, each
+definition with its signature and each place that may call it. The names list and the folder are made from
+one reading of the tree's Python and Rust, which tools/names.py does and keeps.
 
 It is given the check's results too (#102): verify's output for the full or focused pass of this tree,
 docs/ in it, which verify.passed_output() gives only for that tree, written beside the diff as one file per tree
@@ -986,35 +988,51 @@ def names_list(start: str, key: str, sources: dict[str, dict | None] | None = No
     `key` uses such a name: as a name, as an attribute, as a keyword in a call, in an import, or where it
     is defined. A use under another name that an import gives it,
     `from issue import asked as ask`, has a row too, wherever a file uses that other name. Only the name is
-    matched, so another module's function of the same name has rows too, and the brief says so. Its last
-    lines name each file it could not read: one that is not Python, one that does not parse, and one whose
-    changed names could not all be found. `sources` is names.of_tree() of `key`, when the caller has it.
+    matched, so another module's function of the same name has rows too, and the brief says so.
+
+    A Rust name is in it the same way, as names.rust_touched() finds one, with each name a changed glob `use` may
+    bring in, read on its own side's whole tree (RustTree.globbed()); and for each its Rust rows follow the
+    Python rows: what tools/names.py prints of the Rust files of `key` for it, each definition and each place
+    that may use it, marked for sure, possible or by name alone. Its last lines name each file it could not
+    read: one that is neither Python nor Rust, one that does not parse, and one whose changed names could not
+    all be found. `sources` is names.of_tree() of `key` with `rust`, when the caller has it.
     """
     sides = ((start, set(paths_of(start))), (key, set(paths_of(key))))
     changed = git("diff", "--no-ext-diff", "--no-renames", "-z", "--name-only", start, key).split("\0")
     changed = [path for path in changed if path]
-    moved = [path for path in changed if path.endswith(names.NAMED)]
-    sources = names.of_tree(key) if sources is None else sources
+    moved = [path for path in changed if path.endswith((names.NAMED, names.RUST))]
+    sources = names.of_tree(key, rust=True) if sources is None else sources
     # The side the diff leaves is read for the files it changes alone, and nothing of it is kept.
-    before = names.of_tree(start, moved, keep=False)
+    before = names.of_tree(start, moved, keep=False, rust=True)
     found: set[str] = set()
+    rust_names: set[str] = set()
     unfound: set[str] = set()
+    # A glob `use` changed brings in or takes out what its module binds: read on its own side's whole tree.
+    whole: dict[str, names.RustTree] = {}
     for path in moved:
         spans = lines_of(start, key, path)
-        for (_, held), facts, lines in zip(sides, (before.get(path), sources.get(path)), spans, strict=True):
-            if facts is not None:
+        for (side, held), facts, lines in zip(sides, (before.get(path), sources.get(path)), spans, strict=True):
+            if facts is not None and path.endswith(names.RUST):
+                rust_names |= names.rust_touched(facts, lines)
+                if any(use[0] == "*" for use in facts["uses"]):
+                    if side not in whole:
+                        read = sources if side == key else names.of_tree(side, keep=False, rust=True)
+                        whole[side] = names.RustTree(read)
+                    rust_names |= whole[side].globbed(path, lines)
+            elif facts is not None:
                 found |= names.touched(facts, lines)
             elif path in held:
                 unfound.add(path)
-    unparsed = sorted(path for path, facts in sources.items() if facts is None)
+    python = {path: facts for path, facts in sources.items() if path.endswith(names.NAMED)}
+    unparsed = sorted(path for path, facts in sources.items() if facts is None and path.endswith(names.NAMED))
     # The other names an import gives a changed name, in any file: each to the names it may stand for.
     others: dict[str, set[str]] = {}
-    for facts in filter(None, sources.values()):
+    for facts in filter(None, python.values()):
         for name, other in names.renamed(facts):
             if name in found:
                 others.setdefault(other, set()).add(name)
     rows: dict[tuple[str, str, int], str] = {}
-    for path, facts in sorted(sources.items()):
+    for path, facts in sorted(python.items()):
         for word, line, kind in names.uses_of(facts) if facts is not None else []:
             hits = [(word, DEFINED if kind == "defined" else "")] if word in found else []
             if kind == "ref":
@@ -1023,19 +1041,31 @@ def names_list(start: str, key: str, sources: dict[str, dict | None] | None = No
                 place = (name, path, line)
                 # On one line a definition stands over a use, and a use under another name over a bare one.
                 rows[place] = max(rows.get(place, ""), how, key=lambda held: (held == DEFINED, held))
-    other = [path for path in changed if not path.endswith(names.NAMED)]
+    other = [path for path in changed if not path.endswith((names.NAMED, names.RUST))]
+    count = len(rows)
     listed = [
-        f"names of tree {key}: {len(rows)} rows, `name path:line`, one for each place a Python file uses a name "
-        "whose definition the diff changes: a name that a Python file or a class in it defines. "
+        f"names of tree {key}: {len(rows)} Python rows, `name path:line`, one for each place a Python file uses a "
+        "name whose definition the diff changes: a name that a Python file or a class in it defines. "
         "Matched by the name alone. A function inside a function has no rows of its own.",
         *(f"{name} {path}:{line}{rows[name, path, line]}" for name, path, line in sorted(rows)),
-        f"changed and not Python, so a name it holds has no rows: {', '.join(other) or 'none'}",
-        f"Python that does not parse, so no use inside it has a row: {', '.join(unparsed) or 'none'}",
-        "changed Python whose changed names could not all be found, so some have no rows: "
-        f"{', '.join(sorted(unfound)) or 'none'}",
-        f"end of the names list: {len(rows)} rows",
     ]
-    return "\n".join(listed) + "\n", len(rows)
+    if rust_names:
+        tree = names.RustTree(sources)
+        listed.append(
+            f"Rust names whose definition or `use` the diff changes: {', '.join(sorted(rust_names))}. For each, the "
+            "rows tools/names.py prints of the Rust files: each definition, then each place that may use it"
+        )
+        for name in sorted(rust_names):
+            listed.append(names.rust_answer(name, tree, f"tree {key}").rstrip("\n"))
+            count += len(tree.rows(name)[0])
+    listed += [
+        f"changed and neither Python nor Rust, so a name it holds has no rows: {', '.join(other) or 'none'}",
+        f"Python that does not parse, so no use inside it has a row: {', '.join(unparsed) or 'none'}",
+        "changed Python or Rust whose changed names could not all be found, so some have no rows: "
+        f"{', '.join(sorted(unfound)) or 'none'}",
+        f"end of the names list: {count} rows",
+    ]
+    return "\n".join(listed) + "\n", count
 
 
 def aids_for(review: str, start: str, key: str, folder: Path, tree: str = "") -> str:
@@ -1047,7 +1077,7 @@ def aids_for(review: str, start: str, key: str, folder: Path, tree: str = "") ->
     in it: the check's results are verify's for that tree alone (checked()).
     """
     text = checked(review, tree, folder)
-    sources = names.of_tree(key)
+    sources = names.of_tree(key, rust=True)
     rows = names_list(start, key, sources)
     made = (
         ("The file list", folder / f"{review}-{key[:8]}-files.txt", file_list(key), "paths"),
@@ -1057,7 +1087,8 @@ def aids_for(review: str, start: str, key: str, folder: Path, tree: str = "") ->
         path.write_text(listed, encoding="utf-8")
         text += f"{title}: `{path.relative_to(ROOT).as_posix()}`, {count:,} {unit}\n"
     others = [path for path in paths_of(key) if not path.endswith(names.NAMED)]
-    kept, count = names.write_folder(names.Tree(sources), f"tree {key}", key[:FOLDER_KEY], others)
+    rust = names.RustTree(sources)
+    kept, count = names.write_folder(names.Tree(sources), f"tree {key}", key[:FOLDER_KEY], others, rust, f"tree {key}")
     text += f"The names folder: `{kept.relative_to(ROOT).as_posix()}`, {count:,} names\n"
     return text
 

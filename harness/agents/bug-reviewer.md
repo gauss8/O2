@@ -27,8 +27,9 @@ Five lines there are for reaching the code the diff does not show, and what was 
   any file by its path, and need no folder listed.
 - `The names list` is the path of a file that has a row, `name path:line`, for each place a Python file uses
   a name the diff defines, changes or removes. It matches the name alone: two functions of one name in two
-  modules both have rows, so open the line and see which one it is before you rely on it. A use in a file
-  that is not Python has no row.
+  modules both have rows, so open the line and see which one it is before you rely on it. For each Rust name
+  whose definition or `use` the diff changes, it then has the Rust rows of that name, in the shape the names
+  folder's files have. A use in a file that is neither Python nor Rust has no row.
 - `The names folder` is the path of a folder that has a file `NAME.txt` for each name a Python file of the
   tree defines, whether the diff changes it or not. Open the file of a name you must trace, by its path. It
   has each definition, with its module or class and its signature, and then each place a Python file uses
@@ -37,8 +38,15 @@ Five lines there are for reaching the code the diff does not show, and what was 
   has no row and name each file that was not read, and neither of those is a place with no caller. The
   folder's `all-names.txt` lists the names, says which have no file, and names each Python file that was not
   read: read it before you open the file of a name that may not be defined here. A name it does not list is
-  one that no Python file it read defines. The lookup's `name`, where `Your reads` has it, prints the same
-  rows.
+  one that no Python or Rust file it read defines. The lookup's `name`, where `Your reads` has it, prints the
+  same rows.
+- A Rust name's rows follow a line `rust names of ...`. They are read from the text, with no compiler. A use
+  that ends `-> path:line` reaches that definition for sure. One that ends `-> possibly path:line, ...` may
+  reach any of those, and says in brackets why it is not sure: a receiver whose type is not read, a macro's
+  input, a cfg. Open the caller and say which it reaches. One that ends `by name alone` was traced to no
+  definition: a removed one leaves its callers so. The lines under the rows name what no row can show: a
+  macro's expansion, a call Rust makes where no name is written (`?`, an operator, a format's `{}`, a scope's
+  end), a file that does not read. Each of those is a place a caller may be, never a sign there is none.
 
 - `The check's results` points to the output for the tree you read. Read it before reporting a failure.
   A focused pass covers only the steps listed as run. The full suite waits for pre-push. Treat any deferred
