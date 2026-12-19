@@ -14,6 +14,7 @@ mod stats;
 mod viewport;
 mod win32;
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
@@ -25,8 +26,13 @@ use crate::gpu::{Options, PresentMode};
 use crate::scene::{Edit, EditNumber, Extent, Field, ObjectId, Outline, PixelRect, SelectionStep};
 use crate::viewport::{Host, Message, NoPanels, Panels, Undelivered};
 
-const USAGE: &str =
-    "usage: o2-editor [--standalone] [--size WxH] [--present fifo|mailbox|immediate] [--validate]";
+const USAGE: &str = "\
+usage: o2-editor [--standalone] [--size WxH] [--present fifo|mailbox|immediate] [--validate]
+       o2-editor --version";
+/// The editor's build version, which `build.rs` works out by the engine's file: the package version alone
+/// for a release build, and for any other the package version, `-dev+` and the checked-out commit's short
+/// hash, or `unknown` where the build could not learn the commit. Design: `docs/design/release.md`.
+const BUILD_VERSION: &str = include!(concat!(env!("OUT_DIR"), "/build_version.rs"));
 /// The label `tauri.conf.json` gives the main window, and its webview.
 const MAIN: &str = "main";
 /// The standalone window's size where `--size` is not given, in physical pixels.
@@ -35,7 +41,16 @@ const STANDALONE_SIZE: Extent = Extent {
     height: 720,
 };
 
-/// The command line.
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    /// `--version`, alone: write the build version and open nothing.
+    Version,
+    /// Run the editor or the standalone window.
+    Run(Args),
+}
+
+/// The command line of a run.
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     /// `Some` for a standalone run, with its window's size; `None` for the editor.
@@ -44,7 +59,20 @@ struct Args {
 }
 
 /// Reads the command line, without the program's name.
-fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
+fn parse(words: impl Iterator<Item = String>) -> Result<Command, String> {
+    let words: Vec<String> = words.collect();
+    if words.iter().any(|word| word == "--version") {
+        return if words.len() == 1 {
+            Ok(Command::Version)
+        } else {
+            Err("--version takes no other argument".to_owned())
+        };
+    }
+    parse_run(words.into_iter()).map(Command::Run)
+}
+
+/// Reads the command line of a run.
+fn parse_run(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut standalone = false;
     let mut size = None;
     let mut options = Options {
@@ -96,12 +124,14 @@ fn parse_size(value: &str) -> Option<Extent> {
 
 fn main() -> ExitCode {
     let args = match parse(std::env::args().skip(1)) {
-        Ok(args) => args,
+        Ok(Command::Version) => return write_version(),
+        Ok(Command::Run(args)) => args,
         Err(error) => {
             stats::complain(format_args!("{error}\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
+    stats::say(format_args!("version: {BUILD_VERSION}"));
     match args.standalone {
         Some(size) => {
             match viewport::run(Host::Standalone { size }, args.options, Box::new(NoPanels)) {
@@ -113,6 +143,24 @@ fn main() -> ExitCode {
             }
         }
         None => editor(args.options),
+    }
+}
+
+/// Writes the line `--version` asks for to stdout. A write stdout refuses is a failure the exit code
+/// reports, with a line on stderr, and not a panic.
+fn write_version() -> ExitCode {
+    let mut out = io::stdout().lock();
+    match writeln!(out, "o2-editor {BUILD_VERSION}").and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // The exit code reports the failure even when stderr cannot take the line.
+            writeln!(
+                io::stderr().lock(),
+                "o2-editor: cannot write to stdout: {error}"
+            )
+            .ok();
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -334,12 +382,27 @@ fn editor(options: Options) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, STANDALONE_SIZE, parse};
+    use std::path::Path;
+
+    use super::{Args, Command, STANDALONE_SIZE, context, parse};
     use crate::gpu::{Options, PresentMode};
     use crate::scene::Extent;
 
-    fn args(line: &str) -> Result<Args, String> {
+    fn command(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(str::to_owned))
+    }
+
+    fn args(line: &str) -> Result<Args, String> {
+        match command(line)? {
+            Command::Run(args) => Ok(args),
+            Command::Version => Err(format!("{line}: read as a request for the version")),
+        }
+    }
+
+    /// The JSON in `file`, a path from the editor's folder.
+    fn json(file: &str) -> serde_json::Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
     #[test]
@@ -394,5 +457,47 @@ mod tests {
         ] {
             assert!(args(line).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn version_is_asked_for_alone() {
+        assert_eq!(command("--version"), Ok(Command::Version));
+        for line in [
+            "--version --standalone",
+            "--standalone --version",
+            "--version --version",
+            "--validate --version",
+            "--standalone --size 800x600 --version",
+            "--present --version",
+            "--version fifo",
+        ] {
+            assert!(command(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn tauri_takes_the_app_version_from_the_package() {
+        let context = context();
+        assert_eq!(context.config().version, None);
+        assert_eq!(
+            context.package_info().version.to_string(),
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+
+    #[test]
+    fn the_release_number_is_written_in_no_file_of_the_editor() {
+        assert_eq!(json("tauri.conf.json").get("version"), None);
+        assert_eq!(json("ui/package.json").get("version"), None);
+        let lock = json("ui/package-lock.json");
+        assert_eq!(lock.get("version"), None);
+        // The lock's entry for the UI package itself; a dependency's entry keeps its own version.
+        let ui = lock
+            .get("packages")
+            .and_then(|packages| packages.get(""))
+            .and_then(serde_json::Value::as_object)
+            .unwrap();
+        assert_eq!(ui.get("version"), None);
+        assert!(ui.contains_key("dependencies"), "{ui:?}");
     }
 }

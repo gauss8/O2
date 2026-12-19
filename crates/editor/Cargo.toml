@@ -33,6 +33,9 @@ tauri-build = "2.8.0"
 # Generated, shrunk and seeded test cases. Default features are off: `fork` and `timeout` bring rusty-fork
 # and tempfile, and `bit-set` serves strategies for bit sets, collections and samples, which no test here uses.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# Reads the UI's package.json and its lock in the test that keeps a second copy of the release number out of
+# them. The version the engine takes, so the tree holds one copy.
+serde_json = "1.0.157"
 
 # The workspace's rows, restated, since cargo takes no `[lints.rust]` table beside `[lints] workspace = true`.
 # Each row's reason is beside it in the root Cargo.toml. One row differs: `unsafe_code` is "deny", not "forbid",

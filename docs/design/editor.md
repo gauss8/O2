@@ -14,7 +14,8 @@ least one pair overlapping, and an optional scripted circular motion that moves 
 editor's own stand-in, not yet the engine's authored state of section 5: joining the two is a later editor issue's. Rust owns the scene,
 its selection and the viewport's input, and the viewport is drawn by Vulkan into its own window: no frame passes
 through the webview. The same binary runs with `--standalone`: the same viewport code in a top-level winit window, with
-no Tauri, for the timing comparison.
+no Tauri, for the timing comparison. Its version is the editor crate's package version: `tauri.conf.json` holds no
+`version` key (`docs/design/release.md`, section 1).
 
 ## 2. Who owns what (Built; the answer for the `gpu` crate, from #170)
 
@@ -108,16 +109,18 @@ npm --prefix crates/editor/ui ci
 npm --prefix crates/editor/ui run build
 cargo run --release -p o2-editor --locked --features custom-protocol -- --present immediate
 cargo run --release -p o2-editor --locked --features custom-protocol -- --standalone --size WxH --present immediate
+cargo run -p o2-editor --locked -- --version
 ```
 
 The first two install the UI's packages from its lock and build it into `crates/editor/ui/dist`, which the
 `custom-protocol` feature embeds. The third opens the editor; the fourth opens the standalone window, given the size
 the editor printed as `viewport WxH`. `--validate` turns on the Khronos validation layer and prints the count of its
-errors at exit. `--present` takes `fifo` (the default), `mailbox` or `immediate`. For UI work there is also
+errors at exit. `--present` takes `fifo` (the default), `mailbox` or `immediate`. `--version`, alone, prints `o2-editor <build version>`
+and opens no window; with another argument it is refused with exit 2 (`docs/design/release.md`, section 2). For UI work there is also
 `npm --prefix crates/editor/ui run dev`, then `cargo run -p o2-editor` with no feature, which loads the UI from Vite's
 dev server on port 5173.
 
-What it prints. At start: `device: <name> (DISCRETE_GPU)`; `present: immediate asked, <mode> in use; format
+What it prints. At start, first: `version: <build version>` (`docs/design/release.md`, section 2); then `device: <name> (DISCRETE_GPU)`; `present: immediate asked, <mode> in use; format
 B8G8R8A8_SRGB`; and which way a retired swapchain is freed: `retired swapchains: destroyed when their present fences
 signal (VK_EXT_swapchain_maintenance1)` or `... destroyed after vkDeviceWaitIdle (no VK_EXT_swapchain_maintenance1)`.
 Each second: `frames N in 1.00s | interval p50 a p99 b max c ms | cpu p50 .. ms | gpu p50 .. ms | stalls k |
@@ -223,7 +226,9 @@ reproduce the same experiment.
   the file's order. It reports each body's full state, not a resting position or a checksum. A bad argument, a file it
   cannot read or load, or a report step past N writes a line to stderr and nothing to stdout, and exits 2; a failure to
   write its output exits 1. From the repository root: `cargo run -p o2-engine --bin o2-run -- tower-fall > local/scene.json`,
-  then `cargo run -p o2-engine --bin o2-run -- run local/scene.json --steps 120 --report 0,60,120`.
+  then `cargo run -p o2-engine --bin o2-run -- run local/scene.json --steps 120 --report 0,60,120`. `o2-run --version`,
+  alone, prints `o2-run <build version>` and exits 0; with another argument it is a usage failure with exit 2
+  (`docs/design/release.md`, section 2).
 - What the editor and the headless runner share: the authored-state file, the code that makes live state from it, and
   the stepping code, with a fixed time step and a step count in place of the clock. The headless runner is that code
   with no window. The editor is the same code with a viewport and an inspector over it. A run is repeatable when
@@ -279,6 +284,13 @@ proptest 1.12.0, a dev-dependency of `crates/editor` alone (its row is in the ap
   without it.
 - **Bounds**: generated edges stay within 2^14 pixels of the surface's corner and surfaces within 4096 pixels a
   side. Past that, the pixel-to-f32 round trip is no longer exact, and a generator would report false failures.
+
+The version tests (Built, #273): `crates/editor/src/main.rs` holds `version_is_asked_for_alone`,
+`tauri_takes_the_app_version_from_the_package` and `the_release_number_is_written_in_no_file_of_the_editor`; the last
+reads `tauri.conf.json`, `ui/package.json` and `ui/package-lock.json` through `serde_json`, a dev-dependency of the crate.
+`crates/editor/tests/version.rs` runs the built `o2-editor` with `--version` alone, checks its one line, and checks that
+a stdout which refuses the line gives exit code 1 and no panic. The build script compiles the engine's
+`crates/engine/src/build_version.rs`, which is no dependency of the editor's code (`docs/design/release.md`, section 2).
 
 ## 8. Rulings in force (Ruled)
 
