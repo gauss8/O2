@@ -31,6 +31,10 @@ Usage:
       with the bodies in the file's order; a value that is not finite is written as null.
   o2-run --help
       Writes this text.
+  o2-run --version
+      Writes one line, o2-run and its build version: the version alone for a release build, and for
+      any other the version, -dev+ and the commit's short hash, or unknown where the build could not
+      learn the commit.
 
 On a bad argument, a file that cannot be read or loaded, or a report step past N, it writes a line on
 stderr and nothing on stdout, and exits with 2. When it cannot write its output, it exits with 1.
@@ -60,6 +64,7 @@ fn run() -> Result<(), Failure> {
         .map_err(|arg| Failure::Usage(format!("the argument {arg:?} is not UTF-8")))?;
     match parse(&args)? {
         Command::Help => write_lines(&[HELP.trim_end()]),
+        Command::Version => write_lines(&[format!("o2-run {}", o2_engine::build_version())]),
         Command::TowerFall => {
             let text = AuthoredState::tower_fall().save().map_err(Failure::Save)?;
             write_lines(&[&text])
@@ -80,6 +85,7 @@ fn run() -> Result<(), Failure> {
 
 enum Command {
     Help,
+    Version,
     TowerFall,
     Run {
         file: String,
@@ -92,6 +98,10 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
     match args {
         [] => Err(Failure::Usage("no command given".to_owned())),
         [first, ..] if first == "--help" || first == "-h" => Ok(Command::Help),
+        [flag] if flag == "--version" => Ok(Command::Version),
+        [flag, ..] if flag == "--version" => {
+            Err(Failure::Usage("--version takes no arguments".to_owned()))
+        }
         [command] if command == "tower-fall" => Ok(Command::TowerFall),
         [command, ..] if command == "tower-fall" => {
             Err(Failure::Usage("tower-fall takes no arguments".to_owned()))
@@ -270,12 +280,28 @@ impl fmt::Display for Failure {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{Command, Failure, parse_run};
+    use super::{Command, Failure, parse, parse_run};
 
     fn run_options(steps: &str, report: &str) -> Vec<String> {
         ["--steps", steps, "--report", report]
             .map(str::to_owned)
             .to_vec()
+    }
+
+    #[test]
+    fn version_is_asked_for_alone() {
+        assert!(matches!(
+            parse(&["--version".to_owned()]),
+            Ok(Command::Version)
+        ));
+        for line in [
+            "--version tower-fall",
+            "--version --help",
+            "tower-fall --version",
+        ] {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            assert!(matches!(parse(&args), Err(Failure::Usage(_))), "{line}");
+        }
     }
 
     #[test]
