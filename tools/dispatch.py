@@ -5,10 +5,14 @@ Usage, from the repo root:
     python tools/dispatch.py --path     print where the run log is kept
     python tools/dispatch.py --reads    a row per run: what its worker was given beside the reads its hooks
                                         reported. Counts alone
-    python tools/dispatch.py --reads ID [--expect FILE]
+    python tools/dispatch.py --reads ID [--expect FILE] [--scan]
                                         one run in full, ID being the start of its `dispatch_id`: the files
                                         its prompt names, each tool call and how it ended, and the files its
-                                        answer names. FILE is a person's list to hold them against
+                                        answer names. FILE is a person's list to hold them against. The run's
+                                        records are found through the reads index; `--scan` reads every log
+    python tools/dispatch.py --index [--rebuild]
+                                        build the reads index, or bring it up to the logs, and print what it
+                                        holds, in counts; `--rebuild` empties it first
     python tools/dispatch.py --issue NN what issue NN's work used, from its first record through its landing:
                                         model runs and their tokens, and the work no hook counts tokens for,
                                         by stage, role, vendor and model. Counts alone
@@ -137,6 +141,35 @@ paths, `required` and `unrelated`, and each path is shown with the calls aimed a
 mattered is the reader's to say: a read is no proof it was used, and no read observed is no proof it was
 not known.
 
+The reads index (#270) says where one run's records are, so that `--reads ID` opens those and not every month of
+both logs. It gives the report `--reads ID --scan` gives, with the same lines on stderr and the same exit;
+docs/research/2026-12-19-reads-index.md has what each costs. `--reads` alone and `--issue` read no index. The
+index is a SQLite file beside the logs, `o2-reads.sqlite`, one for every worktree, made by the first `--reads ID`
+or by `--index`. It is a cache and no history: the logs stay the record, and the file may be deleted at any time.
+It holds, for each file of the run log and the session log, a checkpoint: how far the file is indexed, how many
+lines up to there were no record, and a digest of its first bytes and of its last bytes before that point. For
+each record with a `dispatch_id` it holds the id, the file and the two offsets `gatelog.located()` gave its line.
+It holds no prompt, answer, target, pattern or any other field of a record.
+
+Each use brings the index up to the logs first, in one transaction: a file's new bytes are read from its
+checkpoint and each whole line is indexed; a file shorter than its checkpoint, or whose digest no longer matches,
+is read again from its start; a file that is gone is forgotten. A last line with no LF yet is put in no table, and
+is read each time as a scan reads it, until its end is written. Each place the index then gives is held to the
+logs before it is used: its file is one this report reads, its bytes are one whole line, and that line is a
+record with the id asked for. An index with a place that fails is built again from nothing, once, where it is, and
+a file that is no database is deleted and built again, once. The index also keeps a digest of the code that
+decides its rows (`_decides()`), and one made by a worktree whose tools differ there is built again. When another
+process holds the index for longer than INDEX_WAIT, or this one may not write the file, as in a sandbox that
+refuses the git directory, the file is left as it is, and a copy of what it last held is brought up to the logs
+in memory. When no index can give the report the logs are scanned, and nothing is said of it: the report is the
+scan's either way, and `--index` says what is wrong with an index.
+
+What the digest does not see: bytes changed in place in a file whose size, first GUARD_HEAD bytes and last
+GUARD_TAIL bytes before its checkpoint all stay as they were. The session log's writer only ever adds at the
+end. The run log's is Python's append mode, whose write on Windows is a move to the end and then a write, so a
+second process's record can land on one just written: the run log's digest reaches back further for that, and
+`--index --rebuild` builds the index from nothing.
+
 `--issue NN` reads the run log, the session log, the gate log and the review log, and starts no model. It prints
 counts, kinds, briefs, vendors and models, never a prompt, an answer, a path or a search pattern. Which records
 are the issue's follows the rules below: each rule gives a record a set of issues, and a record is NN's when
@@ -217,6 +250,10 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, BinaryIO
+
+if TYPE_CHECKING:
+    import sqlite3
 
 sys.path[:0] = [str(Path(__file__).resolve().parent / "check")]
 
@@ -463,8 +500,13 @@ def log_path() -> Path:
 
 def entries() -> list[dict]:
     """Every recorded run, oldest first. It only reads: a line that is no JSON object is passed over, said on stderr."""
+    return records(sources())
+
+
+def sources() -> list[Path]:
+    """The run log's files, oldest first: what `entries()` reads."""
     folder = gatelog.log_dir()
-    return records([folder / FIRST, *sorted(folder.glob(NAME.format(month="*")))])
+    return [folder / FIRST, *sorted(folder.glob(NAME.format(month="*")))]
 
 
 def ended() -> list[dict]:
@@ -1554,9 +1596,31 @@ def _against(study: dict, lists: dict[str, list[str]], source: str) -> None:
         print(f"    {path}")
 
 
+def _one_run(start: str, scan: bool) -> tuple[list[dict], list[dict]]:
+    """The runs whose id starts `start`, and when that is one run, the session records that carry its id.
+
+    From the reads index when it can give them, else from a scan of the logs, as `scan` asks for outright; the
+    same runs and records either way, in log order, with the same lines said on stderr. A scan that follows an
+    index's failure reads the files `_Logs` lists for it, and moves no spool in a second time.
+    """
+    logs = _Logs()
+    looked = None if scan else _through_index(start, logs)
+    if looked is not None:
+        found, carried, said = looked
+        for reader, path, rejected in said:
+            gatelog.passed_over(reader, path, rejected)
+        return found, carried
+    found = [run for run in records(logs.runs()) if run.get("dispatch_id", "").startswith(start)]
+    by_id, _, _ = gatelog.by_run(gatelog.read(logs.sessions(), "gatelog"))
+    return found, by_id.get(found[0]["dispatch_id"], []) if len(found) == 1 else []
+
+
 def reads(argv: list[str]) -> int:
     """The `--reads` report: every run in a row of counts, or the one run `argv` names in full."""
     expect = None
+    scan = len(argv) in (2, 4) and argv[-1] == "--scan"
+    if scan:
+        argv = argv[:-1]
     if len(argv) == 3 and argv[1] == "--expect":
         argv, expect = argv[:1], argv[2]
     if len(argv) > 1 or expect == "" or any(not word or word.startswith("-") for word in argv):
@@ -1566,18 +1630,434 @@ def reads(argv: list[str]) -> int:
     if isinstance(lists, str):
         print(f"dispatch: {expect} could not be read as two lists of paths ({lists})")
         return 2
-    runs = entries()
-    by_id, orphans, _ = gatelog.by_run(gatelog.entries(gatelog.SESSIONS))
-    loose = {(record.get("tool", ""), record.get("session", "")) for record in orphans}
     if not argv:
+        runs = entries()
+        by_id, orphans, _ = gatelog.by_run(gatelog.entries(gatelog.SESSIONS))
+        loose = {(record.get("tool", ""), record.get("session", "")) for record in orphans}
         return _summary(runs, by_id, len(loose))
-    found = [run for run in runs if run.get("dispatch_id", "").startswith(argv[0])]
+    found, records = _one_run(argv[0], scan)
     if len(found) != 1:
         print(f"dispatch: {len(found)} runs have an id that starts {argv[0]}; `--reads` alone lists the ids")
         return 1
-    study = _one(found[0], by_id.get(found[0]["dispatch_id"], []))
+    study = _one(found[0], records)
     if expect is not None:
         _against(study, lists, expect)
+    return 0
+
+
+# --- the reads index: where each run's records are, so that `--reads ID` opens those alone
+
+# The index's file, beside the logs. It may be deleted at any time: the logs are the history.
+INDEX = "o2-reads.sqlite"
+# The seconds a process waits for another's refresh. A refresh of a few new lines holds the index for some
+# milliseconds and a build from nothing for seconds: past this, a copy in memory answers sooner than the wait.
+INDEX_WAIT = 0.25
+# How much of a log a refresh reads at once, so that a build from nothing never holds a whole log.
+INDEX_CHUNK = 4 * 1024 * 1024
+# The index's two tables, each named for the log it indexes, and the reader that says a log's passed-over lines.
+RUN_LOG, SESSION_LOG = "runs", "sessions"
+READER = {RUN_LOG: "dispatch", SESSION_LOG: "gatelog"}
+# How many bytes at a log's start the guard is the digest of, and how many before its checkpoint. The run log's
+# reach is the longer: `_append()` writes it in Python's append mode, whose write on Windows is a move to the end
+# and then a write, so a second process's record can land on the start of a record just indexed.
+GUARD_HEAD = 4096
+GUARD_TAIL = {RUN_LOG: 1024 * 1024, SESSION_LOG: 4096}
+
+
+class Stale(Exception):
+    """The index names a place that does not hold the record it indexed there."""
+
+
+class Unindexed(Exception):
+    """A log holds a record that only a scan reports as `--reads ID` always has."""
+
+
+class Held(Exception):
+    """Another process is writing the index's file, and what it last held cannot be read."""
+
+
+def index_path() -> Path:
+    """The reads index: beside the logs it indexes, shared by every worktree."""
+    return gatelog.log_dir() / INDEX
+
+
+class _Logs:
+    """The files one `--reads ID` reads, by whichever way it comes to read them, the index or a scan.
+
+    Each is listed as it is asked for, and the session log's are asked for once the run log is read: a worker's
+    records are written before its run's, so a run that was read has its records in a file listed after. The
+    spools are moved in before the session log is first listed, and once for the command: a sweep that fails
+    part-way puts its spool back, and a second sweep would move the same lines in again.
+    """
+
+    def __init__(self) -> None:
+        self._swept = False
+
+    def runs(self) -> list[Path]:
+        return sources()
+
+    def sessions(self) -> list[Path]:
+        swept, self._swept = self._swept, True
+        return gatelog.sources(gatelog.SESSIONS, sweep=not swept)
+
+
+def _database() -> sqlite3.Connection:
+    """The index's file, opened to read and to write, and made when it is not there."""
+    import sqlite3
+
+    address = f"{index_path().resolve().as_uri()}?mode=rwc"
+    return sqlite3.connect(address, uri=True, timeout=INDEX_WAIT, isolation_level=None)
+
+
+def _drop_index() -> None:
+    """Delete an index's file that is no database, the journal a killed process left beside it first.
+
+    Only for a file SQLite cannot open as one: an index it can open is emptied where it is, inside a
+    transaction, so that no process that has the file open is left writing a file no one will read.
+    """
+    for path in (index_path().with_name(INDEX + "-journal"), index_path()):
+        path.unlink(missing_ok=True)
+
+
+def _damaged(error: BaseException) -> bool:
+    """Whether a failure says the index's file is no database, or one whose pages do not hold together."""
+    import sqlite3
+
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT)
+
+
+def _source(function: Callable) -> bytes:
+    """The lines of a function as its file holds them now."""
+    code = function.__code__
+    last = max(line for _, _, line in code.co_lines() if line)
+    return b"\n".join(Path(code.co_filename).read_bytes().split(b"\n")[code.co_firstlineno - 1 : last])
+
+
+def _decides() -> str:
+    """A digest of what decides an index's rows: the decoder, the id a record is indexed under, the refresh and
+    the tables, as this worktree's tools hold them, and the Python that runs them, with the two limits of it
+    that change which line the decoder takes for a record: an integer's digits and the depth of a nesting.
+
+    The index is one file for every worktree, and a worktree whose tools read a line another way must not
+    answer from rows another's made: an index with another digest is emptied and built again.
+    """
+    import hashlib
+
+    deciding = (gatelog.located, gatelog._lines, gatelog._no_constant, _indexed_id, _refresh, _tables)
+    python = f"{sys.version} {sys.get_int_max_str_digits()} {sys.getrecursionlimit()}"
+    return hashlib.sha256(b"\0".join([python.encode(), *map(_source, deciding)])).hexdigest()
+
+
+def _tables(db: sqlite3.Connection, stamp: str) -> None:
+    """Make the index's tables, unless the file holds them as made under the digest `stamp`."""
+    if db.execute("SELECT count(*) FROM sqlite_master WHERE name = 'made'").fetchone()[0]:
+        if db.execute("SELECT stamp FROM made").fetchall() == [(stamp,)]:
+            return
+    for table in ("made", "files", RUN_LOG, SESSION_LOG):
+        db.execute(f"DROP TABLE IF EXISTS {table}")
+    db.execute("CREATE TABLE made (stamp TEXT)")
+    db.execute("INSERT INTO made VALUES (?)", (stamp,))
+    db.execute(
+        "CREATE TABLE files (file INTEGER PRIMARY KEY, name TEXT UNIQUE, log TEXT, done INTEGER, guard BLOB,"
+        " rejected INTEGER)"
+    )
+    for table in (RUN_LOG, SESSION_LOG):
+        db.execute(
+            f"CREATE TABLE {table} (id TEXT, file INTEGER, start INTEGER, stop INTEGER,"
+            " PRIMARY KEY (id, file, start)) WITHOUT ROWID"
+        )
+
+
+def _guarded(log: str, opened: BinaryIO, done: int) -> tuple[bytes, bytes]:
+    """The bytes a guard is the digest of: a log's first, and its last before `done`."""
+    opened.seek(0)
+    head = opened.read(min(done, GUARD_HEAD))
+    reach = min(done, GUARD_TAIL[log])
+    opened.seek(done - reach)
+    return head, opened.read(reach)
+
+
+def _guard(head: bytes, tail: bytes) -> bytes:
+    """The digest of a log's first bytes and of its last bytes before its checkpoint: a file only added to keeps it."""
+    import hashlib
+
+    return hashlib.sha256(head).digest() + hashlib.sha256(tail).digest()
+
+
+def _indexed_id(log: str, entry: dict) -> str:
+    """The id a record is indexed under, or "" when no `--reads ID` finds it by one."""
+    made = entry.get("dispatch_id", "")
+    if log == RUN_LOG and not isinstance(made, str):
+        # The scan asks every run's id whether it starts with ID, and fails on this one: so the scan must run.
+        raise Unindexed("a run's dispatch_id is no string")
+    if not made or not isinstance(made, str):
+        return ""
+    try:
+        made.encode()
+    except UnicodeEncodeError:
+        # JSON's escapes can spell half a surrogate pair, which is a string to the scan and no text to SQLite.
+        raise Unindexed("a dispatch_id is no text the index can hold") from None
+    return made
+
+
+def _unindex(db: sqlite3.Connection, file: int) -> None:
+    """Take one file's rows out of the index."""
+    for table in (RUN_LOG, SESSION_LOG):
+        db.execute(f"DELETE FROM {table} WHERE file = ?", (file,))
+    db.execute("DELETE FROM files WHERE file = ?", (file,))
+
+
+def _refresh(db: sqlite3.Connection, log: str, paths: list[Path]) -> dict[str, tuple[int, list[tuple]]]:
+    """Bring the index up to one log's files, inside the caller's transaction.
+
+    Gives, for each of the files that is there, by its name: how many of its lines are no record, and the record
+    of its last line when no LF ends that line yet, as `(start, stop, record)`. That line is in no table: it is
+    read again, whole, once its LF is written.
+
+    A file's guard is the digest of the very bytes its rows were made from, as they were read, and never of a
+    second reading: a record written over between the two would leave rows for one and a guard for the other.
+    """
+    asked = db.execute("SELECT file, name, done, guard, rejected FROM files WHERE log = ?", (log,))
+    known = {row[1]: row for row in asked}
+    for name in set(known) - {path.name for path in paths}:
+        _unindex(db, known[name][0])
+    ends: dict[str, tuple[int, list[tuple]]] = {}
+    for path in paths:
+        row = known.get(path.name)
+        try:
+            opened = path.open("rb")
+        except FileNotFoundError:
+            if row:
+                _unindex(db, row[0])
+            continue
+        with opened:
+            file, _, done, guard, rejected = row or (None, "", 0, b"", 0)
+            head, tail = _guarded(log, opened, done)
+            if row and (os.fstat(opened.fileno()).st_size < done or _guard(head, tail) != guard):
+                # Cut short, written over, or another file under the name: nothing indexed of it holds.
+                _unindex(db, file)
+                file, done, rejected, head, tail = None, 0, 0, b"", b""
+            began = None if file is None else done
+            if file is None:
+                made = db.execute("INSERT INTO files (name, log, done, rejected) VALUES (?, ?, 0, 0)", (path.name, log))
+                file = made.lastrowid
+            opened.seek(done)
+            rest = b""
+            # A line is whole once its LF is read, wherever a chunk ends: what is left of one waits in `rest`.
+            while chunk := opened.read(INDEX_CHUNK):
+                rest += chunk
+                whole = rest.rfind(b"\n") + 1
+                if not whole:
+                    continue
+                lines, rest = rest[:whole], rest[whole:]
+                found, bad = gatelog.located(lines)
+                rows = [(_indexed_id(log, entry), file, done + start, done + stop) for start, stop, entry in found]
+                db.executemany(f"INSERT INTO {log} VALUES (?, ?, ?, ?)", [one for one in rows if one[0]])
+                rejected += bad
+                done += whole
+                head = head if len(head) == GUARD_HEAD else (head + lines[:GUARD_HEAD])[:GUARD_HEAD]
+                tail = (tail + lines)[-GUARD_TAIL[log] :]
+            if done != began:
+                update = "UPDATE files SET done = ?, guard = ?, rejected = ? WHERE file = ?"
+                db.execute(update, (done, _guard(head, tail), rejected, file))
+            # What follows the last LF is a line to every reader of the log, and may yet be added to.
+            last, bad = gatelog.located(rest)
+            for _, _, entry in last:
+                _indexed_id(log, entry)
+            ends[path.name] = (rejected + bad, [(done + start, done + stop, entry) for start, stop, entry in last])
+    return ends
+
+
+def _with_index(work: Callable, logs: _Logs, must_write: bool = False, empty: bool = False) -> object:
+    """Bring the index up to the logs, and give what `work(db, runs, sessions, ends)` gives of it: the two logs'
+    files as they were listed, and `ends`, what `_refresh()` gave for each.
+
+    The refresh and `work` are one transaction on the index's file. `BEGIN IMMEDIATE` lets one process refresh
+    at a time: a second waits INDEX_WAIT for it, and then finds the checkpoints the first left. `empty` drops
+    what the index holds first, in the same transaction, so the index is built from nothing.
+
+    When another process holds the index for longer, or this one may not write the file, as in a sandbox that
+    refuses the git directory, the file is left as it is: what it last held is copied into memory and brought up
+    to the logs there. `work` is given the same rows either way, and only the refresh's work is not kept.
+    `must_write` raises in place of that, and Held is raised when the file cannot be read either.
+    """
+    import sqlite3
+
+    stamp = _decides()
+
+    def worked(db: sqlite3.Connection) -> object:
+        _tables(db, stamp)
+        # The run log first, and the session log listed only then: `_Logs` has why.
+        runs = logs.runs()
+        ends = _refresh(db, RUN_LOG, runs)
+        sessions = logs.sessions()
+        return work(db, runs, sessions, ends | _refresh(db, SESSION_LOG, sessions))
+
+    with contextlib.closing(_database()) as db:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if empty:
+                    db.execute("DROP TABLE IF EXISTS made")
+                result = worked(db)
+                db.execute("COMMIT")
+                return result
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    db.execute("ROLLBACK")
+                raise
+        except sqlite3.OperationalError:
+            # Held by another process, read-only, or in a folder that takes no journal: SQLite says each its own
+            # way, and a file it cannot read as a database is no OperationalError.
+            if must_write:
+                raise
+        db.execute("PRAGMA busy_timeout = 0")
+        try:
+            last = db.serialize()
+        except sqlite3.Error as error:
+            raise Held(str(error)) from error
+    with contextlib.closing(sqlite3.connect(":memory:", isolation_level=None)) as copy:
+        if not empty:
+            copy.deserialize(last)
+        return worked(copy)
+
+
+def _fetched(paths: list[Path], wanted: list[tuple]) -> list[dict]:
+    """The records of one log at the places `wanted` names, in log order; a place is `(name, start, stop, id,
+    record)`.
+
+    A place with no record yet is read from its file and held to what the index said of it: the file is one
+    of `paths`, that log's own as this report listed them, the bytes are one whole line, and the line is one
+    record with that id. Else the index is Stale.
+    """
+    order = {path.name: (at, path) for at, path in enumerate(paths)}
+    found = []
+    with contextlib.ExitStack() as held:
+        logs: dict[str, BinaryIO] = {}
+        for name, start, stop, made, entry in sorted(wanted, key=lambda one: (order.get(one[0], (-1,))[0], one[1])):
+            if entry is None:
+                if name not in order:
+                    raise Stale(f"{name} is no file of the log read")
+                if name not in logs:
+                    logs[name] = held.enter_context(order[name][1].open("rb"))
+                # Read with the byte before the line, when there is one, and the LF after it.
+                before = 1 if start else 0
+                logs[name].seek(start - before)
+                framed = logs[name].read(before + stop - start + 1)
+                whole = len(framed) == before + stop - start + 1 and framed.endswith(b"\n")
+                whole = whole and (not before or framed.startswith(b"\n"))
+                records, rejected = gatelog.parsed(framed[before:-1]) if whole else ([], 1)
+                if len(records) != 1 or rejected or records[0].get("dispatch_id") != made:
+                    raise Stale(f"a place in {name} does not hold the record indexed there")
+                entry = records[0]
+            found.append(entry)
+    return found
+
+
+def _looked_up(
+    start: str, logs: _Logs, empty: bool = False
+) -> tuple[list[dict], list[dict], list[tuple[str, Path, int]]]:
+    """What a scan gives `--reads ID`, from the index: the runs whose id starts `start`, in log order; when that
+    is one run, the session records that carry its id, in log order; and each file's count of lines that are no
+    record, as `(reader, path, count)` in the order a scan says them. Raises when it cannot give all three.
+    `empty` builds the index from nothing first."""
+
+    def places(db: sqlite3.Connection, runs: list[Path], sessions: list[Path], ends: dict) -> tuple:
+        def last(paths: list[Path]) -> list[tuple]:
+            """The record of each of these files' last line that has no end yet, with its place."""
+            return [(path.name, *one) for path in paths for one in ends.get(path.name, (0, []))[1]]
+
+        # Every row that matches is given, whatever file it names, another log's or none: `_fetched()` holds
+        # each to its own log's files, and a row it refuses is a stale index, never a record quietly left out.
+        asked = "SELECT id, name, start, stop FROM {0} LEFT JOIN files USING (file) WHERE "
+        found = []
+        for made, name, at, stop in db.execute(asked.format(RUN_LOG) + "id >= ? ORDER BY id", (start,)):
+            # Ids that start alike are together in the order, so the first that does not ends them.
+            if not made.startswith(start):
+                break
+            found.append((name, at, stop, made, None))
+        for name, at, stop, entry in last(runs):
+            if _indexed_id(RUN_LOG, entry).startswith(start):
+                found.append((name, at, stop, entry["dispatch_id"], entry))
+        carried = []
+        if len(found) == 1:
+            one = found[0][3]
+            for made, name, at, stop in db.execute(asked.format(SESSION_LOG) + "id = ?", (one,)):
+                carried.append((name, at, stop, made, None))
+            for name, at, stop, entry in last(sessions):
+                if _indexed_id(SESSION_LOG, entry) == one:
+                    carried.append((name, at, stop, one, entry))
+        said = [(READER[RUN_LOG], path, ends[path.name][0]) for path in runs if path.name in ends]
+        said += [(READER[SESSION_LOG], path, ends[path.name][0]) for path in sessions if path.name in ends]
+        return runs, sessions, found, carried, said
+
+    runs, sessions, found, carried, said = _with_index(places, logs, empty=empty)
+    return _fetched(runs, found), _fetched(sessions, carried), said
+
+
+def _through_index(
+    start: str, logs: _Logs
+) -> tuple[list[dict], list[dict], list[tuple[str, Path, int]]] | None:
+    """What the index gives `--reads ID`, or None when the logs are to be scanned.
+
+    An index that is stale is built again from nothing, once, where it is; a file that is no database is deleted
+    and built again, once. One that still cannot give the report, or that cannot be reached at all, as when
+    another process is writing it (Held) or this Python has no SQLite, gives None, and nothing is said: the
+    scan's report is the report, and `--index` says what is wrong with an index.
+    """
+    try:
+        import sqlite3
+
+        try:
+            return _looked_up(start, logs)
+        except Stale:
+            return _looked_up(start, logs, empty=True)
+        except sqlite3.DatabaseError as error:
+            if not _damaged(error):
+                raise
+            _drop_index()
+            return _looked_up(start, logs)
+    except Exception:  # noqa: BLE001 - whatever the index could not do, the scan gives the report
+        return None
+
+
+def index(argv: list[str]) -> int:
+    """The `--index` command: build the reads index or bring it up to the logs, and print what it holds."""
+    if argv not in ([], ["--rebuild"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        import sqlite3
+    except ImportError as error:
+        print(f"dispatch: the reads index was not written ({type(error).__name__}: {error})")
+        return 1
+
+    def held(db: sqlite3.Connection, _runs: list, _sessions: list, _ends: dict) -> list[tuple]:
+        counts = []
+        for log in (RUN_LOG, SESSION_LOG):
+            asked = "SELECT count(*), coalesce(sum(done), 0), coalesce(sum(rejected), 0) FROM files WHERE log = ?"
+            rows = db.execute(f"SELECT count(*) FROM {log}").fetchone()[0]
+            counts.append((*db.execute(asked, (log,)).fetchone(), rows))
+        return counts
+
+    logs = _Logs()
+    try:
+        try:
+            counts = _with_index(held, logs, must_write=True, empty=bool(argv))
+        except sqlite3.DatabaseError as error:
+            if not argv or not _damaged(error):
+                raise
+            _drop_index()
+            counts = _with_index(held, logs, must_write=True)
+    except (sqlite3.Error, OSError, Unindexed) as error:
+        print(f"dispatch: the reads index was not written ({type(error).__name__}: {error})")
+        return 1
+    print(f"the reads index: {index_path()}, {index_path().stat().st_size:,} bytes")
+    for title, (files, read, rejected, rows) in zip(("run log", "session log"), counts, strict=True):
+        print(
+            f"  {title:12} {files:3} file(s), {read:14,} bytes indexed, {rows:9,} record(s) with an id, "
+            f"{rejected:5,} line(s) passed over"
+        )
     return 0
 
 
@@ -2147,6 +2627,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--reads"]:
         sys.stdout.reconfigure(errors="backslashreplace")  # a target can hold a character the console cannot print
         sys.exit(reads(sys.argv[2:]))
+    if sys.argv[1:2] == ["--index"]:
+        sys.exit(index(sys.argv[2:]))
     if sys.argv[1:2] == ["--issue"]:
         sys.exit(issue_usage(sys.argv[2:]))
     sys.exit(tally())

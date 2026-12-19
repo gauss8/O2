@@ -1,5 +1,6 @@
 """The tests of tools/dispatch.py's held runs, the line that tells a worker its limit, the Codex worker's profile,
-agy's saved conversation, and the usage report for one issue (`--issue NN`), read from logs written by hand.
+agy's saved conversation, the usage report for one issue (`--issue NN`), read from logs written by hand, and the
+reads index, whose report for one run is held to the scan's.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -16,6 +17,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1018,6 +1020,652 @@ class Reads(unittest.TestCase):
         # reads, files, again, other
         self.assertEqual(rows, {"a" * 8: ["2", "1", "1", "0"], "b" * 8: ["1", "1", "0", "1"]})
         self.assertIn("1 worker session(s) left hook records with no run's id", said.getvalue())
+
+
+# The sweep itself, for a test that names the one worktree it sweeps.
+SWEEP = gatelog._sweep
+# The ids the index tests look up: two that start alike, and one apart.
+RUN_A, RUN_AB, RUN_B = "a" * 32, "ab" + "c" * 30, "b" * 32
+# What the logs of those tests hold and the index must not.
+PROMPT, OUTPUT, AIMED, SOUGHT = "a-prompt-kept-out", "an-answer-kept-out", "a/target/kept-out.py", "a-pattern-kept-out"
+# One process of the two-worktree test: a worktree's tools, with a spool of its own, on the shared log folder. It
+# appends a worker's record and reads the run through the index, over and over, while the other does the same.
+WORKTREE = """\
+import contextlib
+import io
+import sys
+from pathlib import Path
+
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/check"]
+import dispatch
+import gatelog
+
+logs, root, me, made = Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+gatelog.log_dir = lambda: logs
+gatelog.ROOT = root
+sweep = gatelog._sweep
+gatelog._sweep = lambda roots=None: sweep([root])
+dispatch._tracked = lambda: frozenset()
+for i in range(int(sys.argv[6])):
+    record = {"at": "2026-06-01T12:00:00+0000", "kind": "tool", "dispatch_id": made, "worker": True}
+    gatelog._append([record | {"call": f"{me}-{i}", "phase": "end", "name": "Read"}], gatelog.SESSIONS, [root])
+    with contextlib.redirect_stdout(io.StringIO()):
+        if dispatch.reads([made]) != 0:
+            sys.exit(f"worktree {me}: no report at {i}")
+"""
+# A process that dies inside a refresh, once the refresh has read the run log's new line and before the session log.
+KILLED = """\
+import os
+import sys
+from pathlib import Path
+
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/check"]
+import dispatch
+import gatelog
+
+gatelog.log_dir = lambda: Path(sys.argv[2])
+gatelog._sweep = lambda roots=None: None
+sized, asked = os.fstat, []
+
+
+def dying(opened):
+    asked.append(opened)
+    if len(asked) == 2:
+        os._exit(3)
+    return sized(opened)
+
+
+os.fstat = dying
+dispatch.index([])
+"""
+
+
+class Index(unittest.TestCase):
+    """The reads index (#270): `--reads ID` over logs written by hand, held to the report `--scan` gives."""
+
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        self.logs = self.folder / "git"
+        self.root = self.folder / "worktree"
+        self.logs.mkdir()
+        self.root.mkdir()
+        self.enterContext(mock.patch.object(gatelog, "log_dir", return_value=self.logs))
+        self.enterContext(mock.patch.object(gatelog, "_sweep"))
+        self.index = self.logs / dispatch.INDEX
+
+    def path(self, name: str, month: str = "2026-06") -> Path:
+        return self.logs / name.format(month=month)
+
+    def add(self, name: str, data: bytes, month: str = "2026-06") -> None:
+        with self.path(name, month).open("ab") as log:
+            log.write(data)
+
+    def write(self, name: str, *records: dict, month: str = "2026-06") -> None:
+        self.add(name, b"".join(json.dumps(record).encode() + b"\n" for record in records), month)
+
+    def run_of(self, made: str, **more: object) -> dict:
+        return logged_run(made, 1, kind="review", prompt=f"{PROMPT} tools/gatelog.py", output=OUTPUT) | more
+
+    def worker(self, made: str, call: str, minute: int = 2, **more: object) -> dict:
+        """A worker's read of gatelog.py in session s1: only its id says whose run it was."""
+        return hooked(minute, "", ROOT, worker=True, dispatch_id=made, target="tools/gatelog.py", call=call) | more
+
+    def three_runs(self) -> None:
+        """Three runs, two of whose ids start alike; two workers at once in one session; a run with no record of
+        its worker's; and in each log a line that is no record."""
+        self.write(dispatch.NAME, self.run_of(RUN_A), self.run_of(RUN_AB))
+        self.add(dispatch.NAME, b'{"dispatch_id": "' + RUN_A.encode() + b'", "prompt": "cut\n')
+        self.write(dispatch.NAME, self.run_of(RUN_B))
+        self.write(
+            gatelog.SESSIONS,
+            self.worker(RUN_A, "1"),
+            self.worker(RUN_AB, "2", target=AIMED),
+            self.worker(RUN_A, "3", name="Grep", target="tools", pattern=SOUGHT),
+            hooked(2, "", ROOT, worker=True, target="tools/land.py"),
+            self.worker(RUN_AB, "4"),
+        )
+        self.add(gatelog.SESSIONS, b"\xff\xfe torn\n")
+        self.write(gatelog.SESSIONS, self.worker(RUN_A, "5", phase="start"))
+
+    def said(self, *argv: str) -> tuple[object, str, str]:
+        """What `--reads` gives for `argv`: its exit, or the failure it ended with, and its two streams."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code: object = dispatch.reads(list(argv))
+            except Exception as error:  # noqa: BLE001 - a failure is part of what the two ways must share
+                code = type(error).__name__
+        return code, out.getvalue(), err.getvalue()
+
+    def through(self, *argv: str) -> tuple[tuple[object, str, str], bool, int]:
+        """What `--reads` gives with no `--scan`, whether the index gave it or the logs were scanned, and how
+        many times the index was asked: twice when it was built again."""
+        gave = []
+        real = dispatch._through_index
+
+        def watched(start: str, logs: object) -> object:
+            gave.append(real(start, logs))
+            return gave[-1]
+
+        asked = mock.patch.object(dispatch, "_looked_up", wraps=dispatch._looked_up)
+        with mock.patch.object(dispatch, "_through_index", watched), asked as looked:
+            got = self.said(*argv)
+        return got, gave != [] and gave[0] is not None, looked.call_count
+
+    def both(self, *argv: str, answered: bool = True, rebuilt: bool = False) -> tuple[object, str, str]:
+        """The one report `argv` gets by a scan and through the index, once the two are seen to be the same.
+
+        `answered` is whether the index is to give it, and `rebuilt` whether only an index built again can.
+        """
+        swept = [gatelog._sweep.call_count]
+        scanned = self.said(*argv, "--scan")
+        swept.append(gatelog._sweep.call_count)
+        through, by_index, asked = self.through(*argv)
+        swept.append(gatelog._sweep.call_count)
+        self.assertEqual(through, scanned)
+        self.assertEqual(by_index, answered)
+        # However the report was come by, built again or scanned in the end, the spools were moved in as often as
+        # a scan moves them in: once, or not at all when the run log already fails.
+        self.assertEqual(swept[2] - swept[1], swept[1] - swept[0])
+        self.assertLessEqual(swept[1] - swept[0], 1)
+        if answered:
+            self.assertEqual(asked, 2 if rebuilt else 1, "the index was built again" if not rebuilt else "")
+        return scanned
+
+    def build(self, *argv: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return dispatch.index(list(argv)), out.getvalue()
+
+    def rows(self) -> dict[str, list]:
+        """What the index holds, with each file by its name: the same for two indexes of the same logs."""
+        with contextlib.closing(sqlite3.connect(self.index)) as db:
+            names = dict(db.execute("SELECT file, name FROM files"))
+            held = {"files": sorted(db.execute("SELECT name, log, done, rejected FROM files"))}
+            for log in (dispatch.RUN_LOG, dispatch.SESSION_LOG):
+                asked = db.execute(f"SELECT id, file, start, stop FROM {log}")
+                held[log] = sorted((made, names[file], start, stop) for made, file, start, stop in asked)
+        return held
+
+    def fresh(self) -> dict[str, list]:
+        """What an index built from nothing holds now; the index is left as that build made it."""
+        self.assertEqual(self.build("--rebuild")[0], 0)
+        return self.rows()
+
+    def test_the_index_gives_the_scans_report_for_an_exact_a_short_a_missing_and_an_ambiguous_id(self) -> None:
+        self.three_runs()
+        expect = self.folder / "expect.toml"
+        expect.write_text('required = ["tools/gatelog.py"]\nunrelated = ["tools/land.py"]\n', encoding="utf-8")
+        for asked, code in ((RUN_A, 0), ("aaaa", 0), (RUN_AB, 0), (RUN_B, 0), ("zz", 1), ("a", 1), ("", 2)):
+            for more in ((), ("--expect", str(expect))):
+                with self.subTest(asked=asked, more=more):
+                    exit_code, out, err = self.both(asked, *more, answered=bool(asked))
+                    self.assertEqual(exit_code, code)
+                    # Each log's line that is no record is said by its own reader, the run log's first; an id
+                    # that is no id gets the usage, and no log is read for it.
+                    if asked:
+                        self.assertEqual([line.split(":")[0] for line in err.splitlines()], ["dispatch", "gatelog"])
+        self.assertIn("3 hook record(s) carry this run's id", self.both(RUN_A)[1])
+        self.assertIn("2 hook record(s) carry this run's id", self.both(RUN_AB)[1])
+        self.assertIn("observed: unknown: no hook record has its id", self.both(RUN_B)[1])
+        self.assertIn("2 runs have an id that starts a;", self.both("a")[1])
+
+    def test_a_scan_asked_for_and_the_row_of_every_run_read_no_index_and_make_none(self) -> None:
+        self.three_runs()
+        with mock.patch.object(dispatch, "_through_index") as asked:
+            self.assertEqual(self.said(RUN_A, "--scan")[0], 0)
+            self.assertEqual(self.said()[0], 0)
+        asked.assert_not_called()
+        self.assertFalse(self.index.exists())
+        # `--scan` is the last word or no word: anywhere else it is no id, and the usage is the answer.
+        self.assertEqual(self.said("--scan", RUN_A)[0], 2)
+        self.assertEqual(self.said("--scan")[0], 2)
+        self.assertFalse(self.index.exists())
+        # With no word, the first report builds the index it reads, and a scan leaves that index as it is.
+        self.both(RUN_A)
+        held = self.index.read_bytes()
+        self.write(gatelog.SESSIONS, self.worker(RUN_A, "new"))
+        self.assertIn("4 hook record(s) carry this run's id", self.said(RUN_A, "--scan")[1])
+        self.assertEqual(self.index.read_bytes(), held)
+
+    def test_the_index_holds_ids_places_and_checkpoints_and_no_text_of_a_log(self) -> None:
+        self.three_runs()
+        self.assertEqual(self.build()[0], 0)
+        held = self.index.read_bytes()
+        for text in (PROMPT, OUTPUT, AIMED, SOUGHT, "tools/gatelog.py", "claude-model"):
+            self.assertNotIn(text.encode(), held)
+        rows = self.rows()
+        run_log, sessions = self.path(dispatch.NAME).read_bytes(), self.path(gatelog.SESSIONS).read_bytes()
+        self.assertEqual([made for made, *_ in rows[dispatch.RUN_LOG]], [RUN_A, RUN_AB, RUN_B])
+        for made, _, start, stop in rows[dispatch.RUN_LOG]:
+            self.assertEqual(json.loads(run_log[start:stop])["dispatch_id"], made)
+        self.assertEqual([made for made, *_ in rows[dispatch.SESSION_LOG]], [RUN_A] * 3 + [RUN_AB] * 2)
+        for made, _, start, stop in rows[dispatch.SESSION_LOG]:
+            self.assertEqual(json.loads(sessions[start:stop])["dispatch_id"], made)
+        files = [(self.path(dispatch.NAME).name, "runs", len(run_log), 1)]
+        files.append((self.path(gatelog.SESSIONS).name, "sessions", len(sessions), 1))
+        self.assertEqual(rows["files"], sorted(files))
+        with contextlib.closing(sqlite3.connect(self.index)) as db:
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertEqual(tables, {"made", "files", "runs", "sessions"})
+
+    def test_the_command_builds_refreshes_and_rebuilds_and_says_what_the_index_holds(self) -> None:
+        self.three_runs()
+        code, out = self.build()
+        self.assertEqual(code, 0)
+        self.assertIn(str(self.index), out)
+        self.assertRegex(out, r"run log\s+1 file\(s\),\s+[0-9,]+ bytes indexed,\s+3 record\(s\) with an id,\s+1 line")
+        self.assertRegex(out, r"session log\s+1 file\(s\),.*\s5 record\(s\) with an id,\s+1 line")
+        first = self.rows()
+        self.write(gatelog.SESSIONS, self.worker(RUN_B, "6"))
+        self.assertRegex(self.build()[1], r"session log.*\s6 record\(s\) with an id")
+        self.assertEqual(self.rows()[dispatch.RUN_LOG], first[dispatch.RUN_LOG])
+        refreshed = self.rows()
+        self.assertEqual(self.fresh(), refreshed)
+        # A rebuild empties the index where it is, so another process may have the file open; no file is deleted.
+        with contextlib.closing(sqlite3.connect(self.index)) as db:
+            db.execute("INSERT INTO sessions VALUES ('stray', 1, 0, 1)")
+            db.commit()
+            with mock.patch.object(dispatch, "_drop_index", side_effect=AssertionError("deleted")):
+                self.assertEqual(self.build("--rebuild")[0], 0)
+        self.assertEqual(self.rows(), refreshed)
+        # A file that is no database is said by `--index`, and deleted by a rebuild alone.
+        self.index.write_bytes(b"this is no database " * 400)
+        code, out = self.build()
+        self.assertEqual((code, "was not written (DatabaseError" in out), (1, True))
+        self.assertEqual(self.build("--rebuild")[0], 0)
+        self.assertEqual(self.rows(), refreshed)
+        self.assertEqual(self.build("--again")[0], 2)
+
+    def test_a_refresh_repeated_changes_nothing_and_one_interrupted_is_done_again_whole(self) -> None:
+        self.three_runs()
+        self.build()
+        first, bytes_first = self.rows(), self.index.read_bytes()
+        self.build()
+        self.both(RUN_A)
+        self.assertEqual(self.index.read_bytes(), bytes_first, "a refresh with nothing new wrote the index")
+        self.write(dispatch.NAME, self.run_of("c" * 32))
+        self.write(gatelog.SESSIONS, self.worker("c" * 32, "7"), self.worker(RUN_A, "8"))
+        # Stopped after the run log's new line is read, before the session log's: nothing of it is kept.
+        sized, asked = os.fstat, []
+
+        def stopped(opened: int) -> os.stat_result:
+            asked.append(opened)
+            if len(asked) == 2:
+                raise KeyboardInterrupt
+            return sized(opened)
+
+        with mock.patch.object(os, "fstat", stopped), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertEqual(self.rows(), first)
+        # A process killed inside its refresh leaves the index as it was, too.
+        asked = [sys.executable, "-c", KILLED, str(TOOLS), str(self.logs)]
+        self.assertEqual(launch.run(asked, capture_output=True, check=False).returncode, 3)
+        self.assertEqual(self.rows(), first)
+        self.assertIn("4 hook record(s) carry this run's id", self.both(RUN_A)[1])
+        self.assertEqual(self.both("c" * 32)[0], 0)
+        refreshed = self.rows()
+        self.assertEqual(self.fresh(), refreshed)
+
+    def test_a_last_line_with_no_end_is_reported_as_the_scan_reports_it_and_indexed_once_it_is_whole(self) -> None:
+        self.three_runs()
+        self.build()
+        # A record whose LF is not written yet is a record to the scan.
+        self.add(gatelog.SESSIONS, json.dumps(self.worker(RUN_A, "9")).encode())
+        self.assertIn("4 hook record(s) carry this run's id", self.both(RUN_A)[1])
+        before = self.rows()
+        self.assertEqual(len(before[dispatch.SESSION_LOG]), 5, "a line with no end was indexed")
+        # Its end, and the start of the next.
+        self.add(gatelog.SESSIONS, b"\r\n" + json.dumps(self.worker(RUN_A, "10")).encode()[:40])
+        exit_code, out, err = self.both(RUN_A)
+        self.assertIn("4 hook record(s) carry this run's id", out)
+        self.assertIn("gatelog: passed over 2 line(s)", err)
+        self.add(gatelog.SESSIONS, json.dumps(self.worker(RUN_A, "10")).encode()[40:] + b"\n")
+        exit_code, out, err = self.both(RUN_A)
+        self.assertIn("5 hook record(s) carry this run's id", out)
+        self.assertIn("gatelog: passed over 1 line(s)", err)
+        # The same for the run log: a run whose record has no end yet is found, and found once when it has one.
+        self.add(dispatch.NAME, json.dumps(self.run_of("d" * 32)).encode())
+        self.assertEqual(self.both("d" * 32)[0], 0)
+        self.add(dispatch.NAME, b"\n")
+        self.assertEqual(self.both("d" * 32)[0], 0)
+        refreshed = self.rows()
+        self.assertEqual(len(refreshed[dispatch.SESSION_LOG]), 7)
+        self.assertEqual(self.fresh(), refreshed)
+
+    def test_a_spool_swept_into_an_older_months_log_after_it_was_indexed_is_found_once(self) -> None:
+        self.three_runs()
+        self.write(gatelog.SESSIONS, self.worker(RUN_A, "july"), month="2026-07")
+        self.build()
+        late = self.worker(RUN_A, "late") | {"at": "2026-06-30T23:59:00+0000"}
+        spool = self.root / gatelog.SPOOL
+        spool.parent.mkdir()
+        spool.write_text(json.dumps(late) + "\n", encoding="utf-8")
+        # The report through the index sweeps the spool itself, as the scan's reader does.
+        sweep = mock.patch.object(gatelog, "_sweep", lambda roots=None: SWEEP([self.root]))
+        with sweep:
+            through, by_index, _ = self.through(RUN_A)
+            self.assertFalse(spool.exists())
+            scanned = self.said(RUN_A, "--scan")
+        self.assertTrue(by_index)
+        self.assertEqual(through, scanned)
+        # June's records come before July's, the late one among them.
+        self.assertIn("5 hook record(s) carry this run's id", through[1])
+        refreshed = self.rows()
+        self.assertEqual(self.fresh(), refreshed)
+
+    def test_a_log_cut_short_replaced_or_written_over_is_read_again_from_its_start(self) -> None:
+        self.three_runs()
+        self.build()
+        sessions = self.path(gatelog.SESSIONS)
+        lines = sessions.read_bytes().split(b"\n")
+        # Cut short: its last two lines are gone.
+        sessions.write_bytes(b"\n".join(lines[:-3]) + b"\n")
+        self.assertIn("2 hook record(s) carry this run's id", self.both(RUN_A)[1])
+        # Replaced by a longer file whose records are others.
+        sessions.write_bytes(b"".join(json.dumps(self.worker(RUN_B, str(i))).encode() + b"\n" for i in range(9)))
+        self.assertIn("9 hook record(s) carry this run's id", self.both(RUN_B)[1])
+        self.assertIn("observed: unknown: no hook record has its id", self.both(RUN_A)[1])
+        # Replaced by a file of the very same size.
+        size = sessions.stat().st_size
+        one = json.dumps(self.worker(RUN_AB, "x")).encode()
+        sessions.write_bytes(one + b" " * (size - len(one) - 1) + b"\n")
+        self.assertEqual(sessions.stat().st_size, size)
+        self.assertIn("1 hook record(s) carry this run's id", self.both(RUN_AB)[1])
+        # Written over in place, as a second process's append in Python's append mode can land on Windows: a
+        # long record is indexed, and a shorter one then takes its first bytes. The size stays, and so do the
+        # file's first bytes and its last, which are all a short guard would look at.
+        run_log = self.path(dispatch.NAME)
+        self.write(dispatch.NAME, self.run_of("9" * 32, output="w" * 2 * dispatch.GUARD_HEAD))
+        at = run_log.stat().st_size
+        self.write(dispatch.NAME, self.run_of("e" * 32, output="x" * 20_000))
+        self.assertEqual(self.both("e" * 32)[0], 0)
+        with run_log.open("r+b") as log:
+            log.seek(at)
+            log.write(json.dumps(self.run_of("f" * 32, output="y" * 5_000)).encode() + b"\n")
+        self.assertEqual(self.both("f" * 32)[0], 0)
+        self.assertEqual(self.both("e" * 32)[0], 1)
+        refreshed = self.rows()
+        self.assertEqual(self.fresh(), refreshed)
+
+    def test_a_record_written_over_while_it_is_indexed_is_seen_at_the_next_use(self) -> None:
+        self.three_runs()
+        run_log = self.path(dispatch.NAME)
+        self.write(dispatch.NAME, self.run_of("9" * 32, output="w" * 2 * dispatch.GUARD_HEAD))
+        real, armed, raced = gatelog.located, [], []
+
+        def racing(data: bytes) -> tuple[list, int]:
+            """The decoder, as a second process's record lands on the bytes it was just given."""
+            if armed and b"e" * 32 in data and not raced:
+                raced.append(True)
+                with run_log.open("r+b") as log:
+                    log.seek(armed[0])
+                    log.write(json.dumps(self.run_of("f" * 32, output="y" * 5_000)).encode() + b"\n")
+            return real(data)
+
+        # The stand-in is the decoder for the whole test, so that every use finds the index its own.
+        self.enterContext(mock.patch.object(gatelog, "located", racing))
+        self.build()
+        armed.append(run_log.stat().st_size)
+        self.write(dispatch.NAME, self.run_of("e" * 32, output="x" * 20_000))
+        self.assertEqual(self.build()[0], 0)
+        self.assertEqual(raced, [True])
+        # The index holds the record it read, under a guard of the bytes it read: the next use sees they are gone.
+        self.assertIn("e" * 32, [made for made, *_ in self.rows()[dispatch.RUN_LOG]])
+        self.assertEqual(self.both("f" * 32)[0], 0)
+        self.assertEqual(self.both("e" * 32)[0], 1)
+        refreshed = self.rows()
+        self.assertEqual(self.fresh(), refreshed)
+
+    def test_the_session_log_is_listed_once_the_run_log_is_read_as_a_scan_lists_it(self) -> None:
+        self.three_runs()
+        self.build()
+        sized, landed = os.fstat, []
+
+        def landing(opened: int) -> os.stat_result:
+            """As the run log is opened: a month's first session file, a worker's record in it, and then its run."""
+            if not landed:
+                landed.append(True)
+                self.write(gatelog.SESSIONS, self.worker("c" * 32, "c1"), month="2026-07")
+                self.write(dispatch.NAME, self.run_of("c" * 32))
+            return sized(opened)
+
+        with mock.patch.object(os, "fstat", landing):
+            through, by_index, _ = self.through("c" * 32)
+        self.assertEqual((landed, by_index), ([True], True))
+        self.assertIn("1 hook record(s) carry this run's id", through[1])
+        self.assertEqual(through, self.said("c" * 32, "--scan"))
+
+    def test_a_new_months_log_is_indexed_in_its_order_and_a_log_that_is_gone_is_forgotten(self) -> None:
+        self.three_runs()
+        self.build()
+        # The run log's first file, from before it had months, comes before every month's.
+        self.write(dispatch.FIRST, self.run_of("0" * 32), month="")
+        self.write(dispatch.NAME, self.run_of("c" * 32), month="2026-07")
+        self.write(gatelog.SESSIONS, self.worker("c" * 32, "c1"), self.worker(RUN_A, "a-july"), month="2026-07")
+        self.write(gatelog.SESSIONS, self.worker(RUN_A, "a-may", phase="start"), month="2026-05")
+        for asked in ("0" * 32, "c" * 32, RUN_A):
+            self.assertEqual(self.both(asked)[0], 0)
+        self.assertIn("5 hook record(s) carry this run's id", self.both(RUN_A)[1])
+        # One run recorded twice, a month apart, is two runs to the scan and to the index.
+        self.write(dispatch.NAME, self.run_of(RUN_B), month="2026-07")
+        self.assertIn(f"2 runs have an id that starts {RUN_B};", self.both(RUN_B)[1])
+        refreshed = self.rows()
+        self.assertEqual(len(refreshed["files"]), 6)
+        self.assertEqual(self.fresh(), refreshed)
+        self.path(dispatch.NAME, "2026-07").unlink()
+        self.path(gatelog.SESSIONS, "2026-05").unlink()
+        self.assertEqual(self.both("c" * 32)[0], 1)
+        self.assertEqual(self.both(RUN_B)[0], 0)
+        self.assertIn("4 hook record(s) carry this run's id", self.both(RUN_A)[1])
+        self.assertEqual(len(self.rows()["files"]), 4)
+
+    def test_a_line_across_two_chunks_and_one_longer_than_a_chunk_are_each_one_line(self) -> None:
+        self.three_runs()
+        self.write(dispatch.NAME, self.run_of("c" * 32, output="z" * 5_000))
+        self.write(gatelog.SESSIONS, *(self.worker("c" * 32, str(i), target="t" * (i * 37)) for i in range(40)))
+        self.build()
+        whole = self.rows()
+        self.index.unlink()
+        with mock.patch.object(dispatch, "INDEX_CHUNK", 256):
+            for asked in (RUN_A, "c" * 32, "a"):
+                self.both(asked)
+            self.assertEqual(self.rows(), whole)
+            self.write(gatelog.SESSIONS, self.worker("c" * 32, "more", target="t" * 3_000), self.worker(RUN_A, "more"))
+            self.assertIn("41 hook record(s) carry this run's id", self.both("c" * 32)[1])
+            refreshed = self.rows()
+        self.assertEqual(self.fresh(), refreshed)
+
+    def test_two_worktrees_refreshing_at_once_lose_no_record_and_count_none_twice(self) -> None:
+        self.three_runs()
+        each, spooled = 25, 3
+        roots = [self.folder / f"wt{me}" for me in range(2)]
+        for me, root in enumerate(roots):
+            spool = root / gatelog.SPOOL
+            spool.parent.mkdir(parents=True)
+            late = [self.worker(RUN_A, f"spooled-{me}-{i}") for i in range(spooled)]
+            spool.write_text("".join(json.dumps(record) + "\n" for record in late), encoding="utf-8")
+        said = [self.enterContext(tempfile.TemporaryFile()) for _ in roots]
+        started = []
+        try:
+            for me, root in enumerate(roots):
+                asked = [sys.executable, "-c", WORKTREE, str(TOOLS), str(self.logs), str(root), str(me), RUN_A]
+                asked.append(str(each))
+                started.append(launch.start(asked, stdout=subprocess.DEVNULL, stderr=said[me]))
+            for process, errors in zip(started, said, strict=True):
+                code = process.wait(timeout=120)
+                errors.seek(0)
+                self.assertEqual(code, 0, errors.read().decode("utf-8", errors="replace"))
+        finally:
+            for process in started:
+                process.kill()
+                process.wait()
+        for root in roots:
+            self.assertFalse((root / gatelog.SPOOL).exists())
+        exit_code, out, _ = self.both(RUN_A)
+        self.assertIn(f"{3 + 2 * (each + spooled)} hook record(s) carry this run's id", out)
+        refreshed = self.rows()
+        mine = [one for one in refreshed[dispatch.SESSION_LOG] if one[0] == RUN_A]
+        self.assertEqual(len(mine), 3 + 2 * (each + spooled))
+        self.assertEqual(self.fresh(), refreshed)
+
+    def test_an_index_that_is_damaged_or_names_a_wrong_place_is_built_again_and_else_the_logs_are_scanned(self) -> None:
+        self.three_runs()
+        self.build()
+        whole = self.rows()
+        # No database at all.
+        self.index.write_bytes(b"this is no database " * 400)
+        self.both(RUN_A, rebuilt=True)
+        self.assertEqual(self.rows(), whole)
+        # A place that starts or stops inside a line, and one that holds another run's record: each is caught as
+        # it is read, and the index is built again where it is, so a process that has the file open keeps a
+        # file that is read. Rows under a file that is no log of this report are dropped by the refresh itself.
+        for change, rebuilt in (
+            ("UPDATE sessions SET start = start + 1 WHERE id = ?", True),
+            ("UPDATE sessions SET stop = stop - 1 WHERE id = ?", True),
+            ("UPDATE sessions SET id = ? WHERE id = '" + RUN_AB + "'", True),
+            ("UPDATE files SET name = 'o2-other.jsonl' WHERE log = 'sessions' AND ? != ''", False),
+        ):
+            with self.subTest(change):
+                with contextlib.closing(sqlite3.connect(self.index)) as db:
+                    db.execute(change, (RUN_A,))
+                    db.commit()
+                with mock.patch.object(dispatch, "_drop_index", side_effect=AssertionError("deleted")):
+                    self.both(RUN_A, rebuilt=rebuilt)
+                self.assertEqual(self.rows(), whole)
+        # A run's own place copied among the session records is a place in a file of the other log: no worker's
+        # record is made of a run's, and the index is built again.
+        with contextlib.closing(sqlite3.connect(self.index)) as db:
+            db.execute("INSERT INTO sessions SELECT * FROM runs WHERE id = ?", (RUN_B,))
+            db.commit()
+        self.assertIn("observed: unknown: no hook record has its id", self.both(RUN_B, rebuilt=True)[1])
+        self.assertEqual(self.rows(), whole)
+        # A worker's record moved under the run log's file, or under a file the index does not have, is not
+        # left out of the report: it is a place that fails, and the index is built again.
+        for moved in ("(SELECT file FROM files WHERE log = 'runs')", "999"):
+            with self.subTest(moved):
+                with contextlib.closing(sqlite3.connect(self.index)) as db:
+                    db.execute(f"UPDATE sessions SET file = {moved} WHERE id = ?", (RUN_A,))
+                    db.commit()
+                self.assertIn("3 hook record(s) carry this run's id", self.both(RUN_A, rebuilt=True)[1])
+                self.assertEqual(self.rows(), whole)
+        # And a place in a file this report does not list for its log is no place at all.
+        with self.assertRaises(dispatch.Stale):
+            dispatch._fetched([self.path(gatelog.SESSIONS)], [(self.path(dispatch.NAME).name, 0, 5, RUN_A, None)])
+        # An index that cannot be built again either: the scan's report, and not a word more.
+        self.index.write_bytes(b"this is no database " * 400)
+        with mock.patch.object(dispatch, "_drop_index", side_effect=PermissionError("in use")):
+            self.both(RUN_A, answered=False)
+            self.both("a", answered=False)
+            code, out = self.build()
+        self.assertEqual(code, 1)
+        self.assertIn("the reads index was not written (DatabaseError", out)
+
+    def test_an_index_another_process_holds_or_this_one_may_not_write_answers_and_is_left_as_it_is(self) -> None:
+        self.three_runs()
+        self.build()
+        held = self.index.read_bytes()
+        self.write(gatelog.SESSIONS, self.worker(RUN_A, "new"))
+        self.write(dispatch.NAME, self.run_of("c" * 32))
+        # Another process is in its refresh: this one waits INDEX_WAIT, then answers from a copy in memory.
+        with contextlib.closing(sqlite3.connect(self.index, isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            self.assertIn("4 hook record(s) carry this run's id", self.both(RUN_A)[1])
+            self.assertEqual(self.both("c" * 32)[0], 0)
+            code, out = self.build()
+            self.assertEqual((code, "was not written (OperationalError" in out), (1, True))
+            other.execute("ROLLBACK")
+            # Another process is reading it: this one refreshes, cannot commit, and answers from the copy.
+            other.execute("BEGIN")
+            other.execute("SELECT count(*) FROM files").fetchall()
+            self.assertIn("4 hook record(s) carry this run's id", self.both(RUN_A)[1])
+            other.execute("ROLLBACK")
+            # And once that process is writing its rows to the file, no copy can be made: the logs are scanned.
+            other.execute("BEGIN EXCLUSIVE")
+            self.both(RUN_A, answered=False)
+            other.execute("ROLLBACK")
+        self.assertEqual(self.index.read_bytes(), held)
+        # A file this process may only read, as in a sandbox that refuses the git directory.
+        address = f"{self.index.as_uri()}?mode=ro"
+
+        def read_only() -> sqlite3.Connection:
+            return sqlite3.connect(address, uri=True, timeout=dispatch.INDEX_WAIT, isolation_level=None)
+
+        with mock.patch.object(dispatch, "_database", read_only):
+            self.assertIn("4 hook record(s) carry this run's id", self.both(RUN_A)[1])
+            self.assertEqual(self.both("c" * 32)[0], 0)
+            self.assertEqual(self.build()[0], 1)
+        self.assertEqual(self.index.read_bytes(), held)
+        # With nothing new in the logs, the same file answers as it is.
+        self.build()
+        held = self.index.read_bytes()
+        with mock.patch.object(dispatch, "_database", read_only):
+            self.both(RUN_A)
+        self.assertEqual(self.index.read_bytes(), held)
+
+    def test_an_index_made_by_tools_that_read_a_line_another_way_is_built_again(self) -> None:
+        self.three_runs()
+        real = gatelog.located
+
+        def stricter(data: bytes) -> tuple[list, int]:
+            """Another worktree's decoder: it takes a line with RUN_AB's id for no record."""
+            found, rejected = real(data)
+            kept = [one for one in found if one[2].get("dispatch_id") != RUN_AB]
+            return kept, rejected + len(found) - len(kept)
+
+        with mock.patch.object(gatelog, "located", stricter):
+            self.build()
+        self.assertNotIn(RUN_AB, [made for made, *_ in self.rows()[dispatch.RUN_LOG]])
+        self.assertEqual(self.both(RUN_AB)[0], 0)
+        self.assertEqual(self.both("a")[0], 1)
+        refreshed = self.rows()
+        self.assertEqual(self.fresh(), refreshed)
+        # The same tools find their own index as they left it, in this process and in another.
+        stamp = dispatch._decides()
+        asked = f"import sys; sys.path[:0] = [{str(TOOLS)!r}, {str(TOOLS / 'check')!r}]; import dispatch; "
+        other = launch.run([sys.executable, "-c", asked + "print(dispatch._decides())"], capture_output=True, text=True)
+        self.assertEqual(other.stdout.strip(), stamp)
+        # A Python told to take longer integers reads a line of one as a record that this one passes over.
+        digits = sys.get_int_max_str_digits()
+        try:
+            sys.set_int_max_str_digits(digits + 1000)
+            self.assertNotEqual(dispatch._decides(), stamp)
+        finally:
+            sys.set_int_max_str_digits(digits)
+        self.assertEqual(dispatch._decides(), stamp)
+
+    def test_a_failure_the_scan_meets_is_met_the_same_way_through_the_index(self) -> None:
+        self.three_runs()
+        # A record the report cannot print: it fails part-way, once, with what it had printed.
+        short = self.run_of("c" * 32)
+        del short["usage"]
+        self.write(dispatch.NAME, short)
+        code, out, _ = self.both("c" * 32)
+        self.assertEqual((code, out.count("run " + "c" * 32)), ("KeyError", 1))
+        # A run whose id is no string stops the scan of every id, so no index answers in its place.
+        self.write(dispatch.NAME, self.run_of(RUN_B) | {"dispatch_id": 5})
+        self.assertEqual(self.both(RUN_A, answered=False)[0], "AttributeError")
+        code, out = self.build()
+        self.assertEqual((code, "was not written (Unindexed" in out), (1, True))
+        # An id that is half a surrogate pair is a string to the scan and no text to SQLite.
+        self.path(dispatch.NAME).write_bytes(b"")
+        self.write(dispatch.NAME, self.run_of(RUN_A), self.run_of("\ud800" + "c" * 31))
+        self.assertEqual(self.both(RUN_A, answered=False)[0], 0)
+        code, out = self.build()
+        self.assertEqual((code, "was not written (Unindexed" in out), (1, True))
+        self.path(dispatch.NAME).write_bytes(b"")
+        self.write(dispatch.NAME, self.run_of(RUN_A))
+        self.assertEqual(self.both(RUN_A)[0], 0)
+        # A Python built without SQLite scans, and its `--index` says so.
+        with mock.patch.dict(sys.modules, {"sqlite3": None}):
+            self.assertEqual(self.both(RUN_A, answered=False)[0], 0)
+            code, out = self.build()
+        self.assertEqual((code, "was not written (ModuleNotFoundError" in out), (1, True))
+        # A log that cannot be read is the caller's failure by either way.
+        self.path(dispatch.NAME).unlink()
+        self.path(dispatch.NAME).mkdir()
+        failure = "PermissionError" if os.name == "nt" else "IsADirectoryError"
+        self.assertEqual(self.both(RUN_A, answered=False)[0], failure)
 
 
 class Sandbox(unittest.TestCase):

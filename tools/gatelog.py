@@ -55,6 +55,9 @@ that was, is passed over by `entries()`, which says on stderr how many it passed
 `read()` is the one reader of the harness's JSON lines logs: this module's, the run log, the held runs' stubs,
 the review log and land.py's record of what it posted, and the spools doctor.py reads. `parsed()` holds how a
 file's bytes become records. The callers choose their files, move or read the spools, and filter the records.
+`located()` gives the same records, each with the bytes of its line, for a reader that keeps where a record is
+and not the record, as the reads index of tools/dispatch.py does; `sources()` names a log's files as `entries()`
+reads them.
 
 The records are joined by their ids, never by their times: `by_run()` groups the session log by the
 `dispatch_id` of the model run a worker's record carries, and `links()` joins a hit to the check run its `run`
@@ -79,7 +82,7 @@ import os
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -165,11 +168,39 @@ def entries(name: str = NAME) -> list[dict]:
     A line that is no JSON object, a record cut short for one, is passed over, and how many in which file is
     said on stderr: one such line must not stop every reader of the log.
     """
-    try:
-        _sweep()
-    except Exception:  # noqa: BLE001 - the spools wait for a run that can write here
-        pass
-    return read(sorted(log_dir().glob(name.format(month="*"))), "gatelog")
+    return read(sources(name), "gatelog")
+
+
+def sources(name: str = NAME, sweep: bool = True) -> list[Path]:
+    """The files of one log, oldest first, after the spools are moved in if they can be: what `entries()` reads.
+
+    A caller that lists a log a second time for one report passes `sweep` false: the spools were moved in once.
+    """
+    if sweep:
+        try:
+            _sweep()
+        except Exception:  # noqa: BLE001 - the spools wait for a run that can write here
+            pass
+    return sorted(log_dir().glob(name.format(month="*")))
+
+
+def _lines(data: bytes) -> Iterator[tuple[int, int, dict | None]]:
+    """Each line of one log file's bytes, in order: where it starts, where it stops short of its LF, and the JSON
+    object it holds, or None when it is no record. `parsed()` holds which line is none."""
+    # Split as bytes, at LF alone: str.splitlines() would also split at a separator such as U+2028 inside a
+    # record's string, and bytes.splitlines() at a bare CR, which JSON allows between tokens. The CR of a CRLF
+    # end is whitespace to the decoder.
+    lines = data.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    start = 0
+    for line in lines:
+        try:
+            entry = json.loads(line.decode("utf-8"), parse_constant=_no_constant)
+        except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested past the decoder's depth
+            entry = None
+        yield start, start + len(line), entry if isinstance(entry, dict) else None
+        start += len(line) + 1
 
 
 def parsed(data: bytes) -> tuple[list[dict], int]:
@@ -179,22 +210,22 @@ def parsed(data: bytes) -> tuple[list[dict], int]:
     object, or is blank. NaN and Infinity, which Python's decoder takes and JSON has not, make a line no JSON.
     What follows the last LF is a line only when it is not empty.
     """
-    # Split as bytes, at LF alone: str.splitlines() would also split at a separator such as U+2028 inside a
-    # record's string, and bytes.splitlines() at a bare CR, which JSON allows between tokens. The CR of a CRLF
-    # end is whitespace to the decoder.
-    lines = data.split(b"\n")
-    if lines[-1] == b"":
-        lines.pop()
+    found, rejected = located(data)
+    return [entry for _, _, entry in found], rejected
+
+
+def located(data: bytes) -> tuple[list[tuple[int, int, dict]], int]:
+    """What `parsed()` gives, each record with where its line is: `(start, stop, record)`, in order.
+
+    `data[start:stop]` is the record's line without its LF, and `parsed()` of those bytes alone gives that record
+    and no line that is none. So a reader that keeps the two numbers can open one record of a log and no other.
+    """
     found, rejected = [], 0
-    for line in lines:
-        try:
-            entry = json.loads(line.decode("utf-8"), parse_constant=_no_constant)
-        except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested past the decoder's depth
-            entry = None
-        if isinstance(entry, dict):
-            found.append(entry)
-        else:
+    for start, stop, entry in _lines(data):
+        if entry is None:
             rejected += 1
+        else:
+            found.append((start, stop, entry))
     return found, rejected
 
 
@@ -218,9 +249,14 @@ def read(paths: Iterable[Path], reader: str) -> list[dict]:
             continue
         records, rejected = parsed(data)
         found += records
-        if rejected:
-            print(f"{reader}: passed over {rejected} line(s) of {path} that are no record", file=sys.stderr)
+        passed_over(reader, path, rejected)
     return found
+
+
+def passed_over(reader: str, path: Path, rejected: int) -> None:
+    """Say on stderr, as `reader`, how many lines of the log at `path` were no record, when any was."""
+    if rejected:
+        print(f"{reader}: passed over {rejected} line(s) of {path} that are no record", file=sys.stderr)
 
 
 def by_run(records: Iterable[dict]) -> tuple[dict[str, list[dict]], list[dict], list[dict]]:
