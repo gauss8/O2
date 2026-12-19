@@ -10,10 +10,10 @@ The focused pass leaves its own o2-focused-tree record and output. It can admit 
 reporting. Only a full pass can satisfy --if-changed, supply a Rust baseline or authorize a merge.
 The pre-push hook runs the full check unless that exact tree already has a full pass.
 
-The steps, each a gate with two exceptions, both below:
+The steps, each a gate with three exceptions, all below:
     pins      every tool is installed and at its pinned version (tools/pins.py)
     tools     the harness's own Python is lint-clean (ruff)
-    tooltest  the harness's own tests pass (tools/tests, through unittest), and it found a test
+    tooltest  the harness's own tests pass (tools/tests, through tools/tooltest.py), and it found a test
     fmt       cargo fmt --check
     clippy    cargo clippy, every target, warnings as errors
     docs      cargo doc for the workspace, private items in and dependencies out: rustdoc's lints run here alone
@@ -40,13 +40,27 @@ the harness step runs, since its secret and commit checks read the commits a pus
 alone, and then the record step, which notes the commit now checked out. The pre-push hook runs verify so:
 the push agent merges only a commit the record names (tools/land.py).
 
+The third exception: on a full run, the tooltest step is skipped when nothing but the top-level docs/ folder differs
+between the tree and a tree whose whole tooltest step passed, in any worktree of the repository (#298): where the
+branch left origin/main, as for the Rust steps, or a tree in the shared record. The output names the tree and why.
+docs/design/glossary.md is the exception within docs/: tools/land.py reads it as it runs, so a change to it runs
+the step. No other file under docs/ is read by a tool's test, which the skip rests on, and nothing checks that it
+stays so. The shared record is `o2-tooltest-passed` in the git directory every worktree shares, a line
+`tree name branch time` a pass, the newest last, appended and never rewritten; its last TOOLTEST_READ bytes are read,
+some 300 passes, and it grows by some 170 bytes a pass;
+`name` is outside_docs()'s hash of all of the tree but docs/, so a tree is matched with no git call for each line
+and with no need for its objects. A line is added once the whole step passes, when the tree is still the one the
+step ran on, whatever the steps after it do; a focused run adds none. To run the tests on a tree that passed, remove
+the record.
+
 Every run, passed or failed, also leaves a record in the gate log (tools/gatelog.py): the tree, the branch,
 the tool that ran it, each step's result and seconds, the steps it skipped, and the step it stopped at. That
 record is for the tally. It decides nothing, and a run whose record cannot be written passes or fails all the
 same.
 
-The tools' tests are found, not listed: `python -m unittest discover -s tools/tests`, from the repo root, runs
-every TestCase in a file there named `test*.py` and ends `Ran N tests`. A run that finds none fails, as unittest
+The tools' tests are found, not listed: tools/tooltest.py, from the repo root, finds every TestCase in a file in
+tools/tests named `test*.py` as `python -m unittest discover -s tools/tests` does, runs them side by side, and ends
+as unittest does, `Ran N tests`. A run that finds none fails, as unittest
 has had it since Python 3.12 (exit 5), and verify adds a line that says no test was found and where unittest
 looks; the step refuses an older Python, whose unittest passes such a run. A test
 that is skipped is found: a run whose every test is skipped passes, with its skips counted on its last line. The
@@ -59,11 +73,8 @@ copy of its logic. `gh`, a model run (`dispatch.run`), the clock and the network
 stand-ins, and the files and git repositories it needs are made in `tempfile.TemporaryDirectory`, never in the
 checkout. Before it is kept the case is tripped: the tool is broken in a scratch copy as the reproduction broke it,
 the test is seen to fail and to name itself in verify's output, and the break is undone and the test is seen to
-pass. One file runs alone with `python -m unittest discover -s tools/tests -p test_<tool>.py`.
-tools/tests/test_review.py alone runs its tests side by side, through unittest's `load_tests` hook: each test in a
-process of its own, one process per CPU core, since git's process start-up was nearly all of that file's time. A
-test file that does the same needs a reason. One of its tests run alone with `python -m unittest <id>` runs
-in-process.
+pass. One file runs alone with `python tools/tooltest.py -p test_<tool>.py`. tools/tooltest.py says which files
+run each test in a process of their own, and why.
 
 cargo shear honours its own ignore list, `ignored = [...]` under `[package.metadata.cargo-shear]` or
 `[workspace.metadata.cargo-shear]`: a crate listed there passes the shear step, and the step's failure output
@@ -136,6 +147,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import io
 import json
 import os
@@ -176,7 +188,7 @@ FINDS_NONE = (3, 12)  # the first Python whose unittest fails a run that found n
 
 STEPS: list[tuple[str, list[list[str]]]] = [
     ("tools", [[PYTHON, "-m", "ruff", "check", "tools"]]),
-    (TOOLTEST, [[PYTHON, "-m", "unittest", "discover", "-s", "tools/tests"]]),
+    (TOOLTEST, [[PYTHON, "tools/tooltest.py", "-s", "tools/tests"]]),
     ("fmt", [["cargo", "fmt", "--all", "--check"]]),
     ("clippy", [["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]]),
     ("docs", [["cargo", "doc", "--workspace", "--no-deps", "--document-private-items", "--locked"]]),
@@ -201,6 +213,7 @@ FOCUS_RECORD = "o2-focused-tree"
 FOCUS_OUTPUT = "focused-passed.txt"
 # A full object id, SHA-1 or SHA-256.
 OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 RUST = ("fmt", "clippy", "docs", "test", "deps", "shear")
 # The Rust-owned paths, as the docstring lists them: by name at any depth, by whole path, and by folder.
 RUST_NAMES = ("Cargo.toml", "Cargo.lock")
@@ -224,6 +237,11 @@ PASSED = "verify-passed.txt"
 LISTED = 10
 # The line the tooltest step's unittest ends its count on.
 RAN = re.compile(r"^Ran (\d+) tests? in [\d.]+s\n\n(?:OK|FAILED)", re.MULTILINE)
+# The trees whose whole tooltest step passed, in the git directory every worktree of the repository shares; the
+# folder a change to which alone leaves the tools' tests as they were; how much of the record's end is read.
+TOOLTEST_RECORD = "o2-tooltest-passed"
+DOCS = b"docs"
+TOOLTEST_READ = 64 * 1024
 
 
 class Held(io.TextIOBase):
@@ -790,10 +808,9 @@ def rust_passed(tree: str) -> str | None:
     or compared is passed over, so with neither the Rust steps run.
     """
     sides: list[tuple[str, str]] = []
-    # The ref by its full name alone: git would take a local branch of that name when the ref is missing.
-    with contextlib.suppress(subprocess.CalledProcessError):
-        main = _git("show-ref", "--verify", "--hash", MAIN)
-        sides.append(("where the branch left origin/main", _git("merge-base", main, "HEAD")))
+    left = _left_main()
+    if left:
+        sides.append(("where the branch left origin/main", left))
     # A record that cannot be read, or whose tree is no object id, is no tree to measure from; the run that
     # follows writes a new one.
     with contextlib.suppress(OSError, ValueError, subprocess.CalledProcessError):
@@ -810,6 +827,92 @@ def rust_passed(tree: str) -> str | None:
         if not any(rust_owned(path) for path in names if path):
             return f"{said}, {other[:12]}"
     return None
+
+
+def _left_main() -> str | None:
+    """The commit where the branch left origin/main, or None when there is no origin/main to leave."""
+    # The ref by its full name alone: git would take a local branch of that name when the ref is missing.
+    with contextlib.suppress(subprocess.CalledProcessError):
+        return _git("merge-base", _git("show-ref", "--verify", "--hash", MAIN), "HEAD")
+    return None
+
+
+def shared_path(name: str) -> Path:
+    """Where `name` is kept in the git directory that every worktree of the repository shares."""
+    return (ROOT / _git("rev-parse", "--git-common-dir")).resolve() / name
+
+
+def outside_docs(tree: str) -> str:
+    """A name for all of `tree`, a tree or a commit, but what its docs/ folder holds that no tool reads: a hash of
+    each of its top-level entries but docs/, as git lists them, and of the glossary's, which tools/land.py reads
+    through tools/check/glossary.py as it runs, and so its tests too. Two trees have the same name when nothing
+    else differs between them, since git names each folder by what it holds."""
+    listed = ["git", "ls-tree", "-z", "--full-tree", tree]
+    top = launch.run(listed, cwd=ROOT, capture_output=True, check=True).stdout
+    read = launch.run([*listed, "--", _glossary().GLOSSARY], cwd=ROOT, capture_output=True, check=True).stdout
+    kept = [entry for entry in top.split(b"\0") if entry and entry.split(b"\t", 1)[-1] != DOCS]
+    return hashlib.sha256(b"\0".join([*kept, read])).hexdigest()
+
+
+def _glossary():  # noqa: ANN202 - a module
+    """tools/check/glossary.py, which names the glossary; put on the path as _leaks() puts its own."""
+    if str(CHECKS) not in sys.path:
+        sys.path.append(str(CHECKS))
+    import glossary
+
+    return glossary
+
+
+def tooltest_passed(tree: str) -> str | None:
+    """Which tree whose tooltest step passed has all but docs/ the same as `tree`, in a clause; None if none has.
+
+    The trees are where the branch left origin/main, as for the Rust steps, then each tree in the shared record,
+    the newest first. One that cannot be read is passed over."""
+    try:
+        mine = outside_docs(tree)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
+    left = _left_main()
+    with contextlib.suppress(OSError, subprocess.CalledProcessError):
+        if left and outside_docs(left) == mine:
+            return f"where the branch left origin/main, {left[:12]}"
+    for passed, name, branch, when in reversed(_tooltest_record()):
+        if name == mine:
+            return f"the tree tooltest passed on branch {branch} at {when}, {passed[:12]}"
+    return None
+
+
+def _tooltest_record() -> list[tuple[str, ...]]:
+    """The shared record's lines, `tree name branch time`, the oldest first, from its last TOOLTEST_READ bytes: a line
+    that is no such line is passed over, a byte that is not UTF-8 with it, and a record that cannot be read holds
+    none."""
+    try:
+        with shared_path(TOOLTEST_RECORD).open("rb") as record:
+            record.seek(max(0, record.seek(0, os.SEEK_END) - TOOLTEST_READ))
+            text = record.read().decode("utf-8", errors="replace")
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    rows = (line.split() for line in text.splitlines())
+    # The first line read may be the tail of one cut where the read began: it is no such line.
+    return [tuple(row) for row in rows if len(row) == 4 and OBJECT_ID.fullmatch(row[0]) and SHA256.fullmatch(row[1])]
+
+
+def _note_tooltest(before: str) -> None:
+    """Add `before`, the tree the whole tooltest step just passed on, to the shared record, when it is still the
+    tree as it stands. Never fails the run: a tree left out costs another run the tests, no more."""
+    try:
+        if working_tree() != before:
+            return  # the record step fails this run
+        try:
+            branch = _git("symbolic-ref", "-q", "--short", "HEAD") or "(detached)"
+        except subprocess.CalledProcessError:
+            branch = "(detached)"
+        line = f"{before} {outside_docs(before)} {branch} {time.strftime('%Y-%m-%dT%H:%M:%S%z')}"
+        # In one write, as the gate log's lines are, so that two worktrees' runs that end together each keep theirs;
+        # on a line of its own, whatever a run cut short left at the end. Never rewritten, so no line is lost.
+        gatelog._add(shared_path(TOOLTEST_RECORD), f"\n{line}\n")
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"-- the tooltest pass on tree {before[:12]} was not noted for other runs ({error})")
 
 
 def _again(before: str) -> str | None:
@@ -846,9 +949,13 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks:
         if focused:
             facts["skipped"] = [name for name, _ in STEPS if name not in ("tools", HARNESS)]
             print(f"Focused checks only. Deferred to pre-push: {', '.join(facts['skipped'])}")
-        elif same := rust_passed(before):
-            print(f"== {', '.join(RUST)} skipped: no Rust-owned path differs from {same}")
-            facts["skipped"] = list(RUST)
+        else:
+            if same := rust_passed(before):
+                print(f"== {', '.join(RUST)} skipped: no Rust-owned path differs from {same}")
+                facts["skipped"] = list(RUST)
+            if same := tooltest_passed(before):
+                print(f"== {TOOLTEST} skipped: nothing but docs/ differs from {same}")
+                facts["skipped"].append(TOOLTEST)
     env = {**pins.environment(), gatelog.PARENT: run.id}
     for name, commands in STEPS:
         if name in facts["skipped"]:
@@ -856,6 +963,9 @@ def _steps(run: gatelog.Run, steps: list[dict], facts: dict, again: bool, marks:
         code = _step(steps, name, lambda name=name, commands=commands: _commands(name, commands, env), marks)
         if code:
             return code
+        if name == TOOLTEST and not focused:
+            # Every one of the tools' tests passed on this tree: a run in any worktree may now skip them.
+            _note_tooltest(before)
     return _step(steps, "record", lambda: _record(before, keep=not passed, focused=focused), marks)
 
 
