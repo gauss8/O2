@@ -163,6 +163,32 @@
         height: 10px;
         border-radius: 2px;
       }
+      .swatch.ball {
+        border-radius: 50%;
+      }
+      /* The controls wrap rather than clip one, at any width of the panel. They stay at the top of the
+         panel's body as it scrolls. The bar takes the body's padding (8px 12px) as its own, by the negative
+         margin, so it reaches the body's edges and the rows pass under it, none above or beside it. */
+      .outliner-controls {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin: -8px -12px 0;
+        padding: 8px 12px;
+        background: #1e1f22;
+      }
+      .outliner-controls button {
+        padding: 2px 6px;
+      }
+      .outliner .rename {
+        flex: 1;
+        min-width: 0;
+        box-sizing: border-box;
+        font: inherit;
+      }
       .inspector-title {
         margin: 0 0 12px;
         font-size: 13px;

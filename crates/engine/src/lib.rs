@@ -41,7 +41,8 @@ mod playback;
 mod units;
 
 pub use authored::{
-    Action, AuthoredState, Body, Field, Input, Invalid, LoadError, ObjectId, SaveError, Shape,
+    Action, AuthoredState, Body, Field, Input, Invalid, LoadError, ObjectId, Removed, SaveError,
+    Shape,
 };
 pub use glam::{Quat, Vec3};
 pub use live::{LiveBody, LiveState, TIME_STEP};

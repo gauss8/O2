@@ -1,18 +1,34 @@
-//! The scene the viewport shows: a small fixed sample of named rectangles, the selection, the scripted
-//! motion, and the camera that frames them.
+//! The scene the viewport shows: the engine's authored state, the selection, the scripted motion, and the
+//! camera that frames them.
 //!
 //! The render thread owns the one `Scene`; the panels change it only through messages and see it only
-//! through the `Outline` it gives. What a frame draws and what a click picks come from the same rectangles:
-//! a click picks among the rectangles the last shown frame drew, so a pick matches what shows at any surface
-//! size, even after the camera, the motion or an object has changed since. Design: `docs/design/editor.md`.
+//! through the `Outline` it gives. The scene keeps no copy of an object: each outline and each frame reads
+//! the authored state. What a frame draws and what a click picks come from the same rectangles: a click
+//! picks among the rectangles the last shown frame drew, so a pick matches what shows at any surface size,
+//! even after the camera, the motion or an object has changed since. Design: `docs/design/editor.md`.
 
 use std::f32::consts::TAU;
 use std::fmt;
 
+use o2_engine::{
+    AuthoredState, Body, BodyMetres, BodyToWorld, Invalid, Kilograms, Metres, ObjectId, Quat,
+    Shape, Vec3, WorldMetres, WorldMetresPerSecond,
+};
 use serde::{Deserialize, Serialize};
 
-/// The camera's zoom at start, in physical pixels per world unit.
+/// The camera's zoom where the scene starts empty, in physical pixels per world unit.
 const START_ZOOM: f32 = 100.0;
+/// The view an empty scene starts with: the world's origin at the viewport's centre.
+const ORIGIN_VIEW: Camera = Camera {
+    center: World { x: 0.0, y: 0.0 },
+    pixels_per_unit: START_ZOOM,
+};
+/// The view Tower fall starts with: the middle of the box around its objects, x from -6.45 to 1.6 and y
+/// from 0 to 4, at a zoom that puts each object whole on a surface of 800 by 600 pixels.
+const TOWER_FALL_VIEW: Camera = Camera {
+    center: World { x: -2.425, y: 2.0 },
+    pixels_per_unit: 80.0,
+};
 /// The zoom's bounds, in physical pixels per world unit.
 const MIN_ZOOM: f32 = 5.0;
 const MAX_ZOOM: f32 = 5_000.0;
@@ -21,51 +37,26 @@ const ZOOM_PER_LINE: f32 = 1.1;
 /// The scripted motion: a circle of this radius, in world units, once round in this many frames.
 const ORBIT_RADIUS: f32 = 1.0;
 const ORBIT_FRAMES: u64 = 240;
-/// The smallest width or height an object may have, in world units.
+/// The smallest width or height an edit may give an object, in world units.
 const MIN_SIZE: f32 = 0.01;
-/// The largest magnitude an object's centre, width or height may have, in world units. The sample's objects
-/// are a few units across and the zoom stays within 5 to 5000 pixels per unit, so this keeps every
-/// projection finite.
+/// The largest magnitude an edit may give an object's centre, width or height, in world units, and the
+/// farthest from zero a new object's centre is put.
 const MAX_EXTENT: f32 = 1e6;
 /// The selection outline's thickness, in physical pixels, drawn just outside the selected object.
 const OUTLINE_WIDTH: f64 = 2.0;
 /// The selection outline's colour.
 const HIGHLIGHT: Srgb = Srgb([1.0, 1.0, 1.0]);
+/// A new brick's half extents, half of Tower fall's 0.8 x 0.5 x 0.4 m, and its mass, Tower fall's 10 kg.
+const NEW_BRICK_HALF: Vec3 = Vec3::new(0.4, 0.25, 0.2);
+const NEW_BRICK_MASS: f32 = 10.0;
+/// A new ball: Tower fall's, 0.25 m in radius and 200 kg.
+const NEW_BALL_RADIUS: f32 = 0.25;
+const NEW_BALL_MASS: f32 = 200.0;
+/// The degrees between the hues of one id and the next: the golden angle, which spreads the hues of a run
+/// of ids round the circle.
+const HUE_PER_ID: f64 = 137.507_764;
 
-/// The sample the scene starts with, in draw order: the crate and the plank overlap, and so do the ball and
-/// the floor.
-const SAMPLE: [Object; 4] = [
-    Object {
-        name: "Floor",
-        center: World { x: 0.0, y: -1.5 },
-        width: 6.0,
-        height: 0.4,
-        hue: 30.0,
-    },
-    Object {
-        name: "Crate",
-        center: World { x: -1.2, y: -0.8 },
-        width: 1.0,
-        height: 1.0,
-        hue: 200.0,
-    },
-    Object {
-        name: "Plank",
-        center: World { x: -0.6, y: -0.3 },
-        width: 2.0,
-        height: 0.2,
-        hue: 50.0,
-    },
-    Object {
-        name: "Ball",
-        center: World { x: 1.2, y: -1.0 },
-        width: 0.8,
-        height: 0.8,
-        hue: 280.0,
-    },
-];
-
-/// A position or offset in world units: +x right, +y up.
+/// A position or offset in world units, the authored state's metres: +x right, +y up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct World {
     pub(crate) x: f32,
@@ -126,8 +117,7 @@ impl Srgb {
     fn of_hue(hue: f32) -> Self {
         const SATURATION: f32 = 0.75;
         const VALUE: f32 = 0.95;
-        // `hue` is in 0..=360: `rem_euclid` gives 360 itself for a tiny negative hue, so the sector is clamped
-        // below 6.
+        // `hue` is in 0..=360, 360 itself included, so the sector is clamped below 6.
         let sector = (hue / 60.0).min(5.999_999);
         let chroma = VALUE * SATURATION;
         let rising = chroma * (1.0 - ((sector % 2.0) - 1.0).abs());
@@ -145,36 +135,36 @@ impl Srgb {
     }
 }
 
-/// An object of the scene, named by its place in scene order. No object is added or removed, so an id
-/// names the same object for the whole run. A message may carry an id the scene does not hold: the scene
-/// refuses it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ObjectId(usize);
-
-/// An object the scene does not hold, named in a message.
+/// An object the scene does not hold, named in a selection.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct UnknownObject(ObjectId);
 
 impl fmt::Display for UnknownObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the scene holds no object {}", self.0.0)
+        write!(f, "the scene holds no object {}", self.0)
     }
+}
+
+/// Which shape an object has, as the panels name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    Brick,
+    Ball,
 }
 
 /// One authored field of an object, as the inspector names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Field {
-    /// The centre's x, in world units.
+    /// The position's x, in metres.
     X,
-    /// The centre's y, in world units.
+    /// The position's y, in metres.
     Y,
-    /// In world units.
+    /// A brick's size along its x axis, or a ball's diameter, in metres.
     Width,
-    /// In world units.
+    /// A brick's size along its y axis, or a ball's diameter, in metres.
     Height,
-    /// In degrees.
-    Hue,
 }
 
 /// A new value for one authored field, already checked: only `Edit::new` makes one.
@@ -210,13 +200,13 @@ impl Edit {
     ///
     /// # Errors
     ///
-    /// When `value` is not finite; is a centre, width or height of a magnitude over 1e6 world units; or is
-    /// a width or height under the smallest, 0.01 world units. A hue may be any finite number.
+    /// When `value` is not finite; is of a magnitude over 1e6 world units; or is a width or height under
+    /// the smallest, 0.01 world units.
     pub(crate) fn new(field: Field, value: f32) -> Result<Self, EditError> {
         if !value.is_finite() {
             return Err(EditError::NotFinite);
         }
-        if field != Field::Hue && value.abs() > MAX_EXTENT {
+        if value.abs() > MAX_EXTENT {
             return Err(EditError::TooLarge);
         }
         if matches!(field, Field::Width | Field::Height) && value < MIN_SIZE {
@@ -224,23 +214,44 @@ impl Edit {
         }
         Ok(Self { field, value })
     }
+
+    /// `body` with the one field changed. A brick's width and height are its x and y half extents doubled;
+    /// a ball has one size, so either sets its radius to half the value.
+    fn applied_to(self, mut body: Body) -> Body {
+        let Self { field, value } = self;
+        match (field, &mut body.shape) {
+            (Field::X, _) => body.position.0.x = value,
+            (Field::Y, _) => body.position.0.y = value,
+            (Field::Width, Shape::Brick { half_extents }) => half_extents.0.x = value / 2.0,
+            (Field::Height, Shape::Brick { half_extents }) => half_extents.0.y = value / 2.0,
+            (Field::Width | Field::Height, Shape::Ball { radius }) => radius.0 = value / 2.0,
+        }
+        body
+    }
 }
 
-/// The number the panels give each edit they send, from one counter that rises with each send. The scene
-/// keeps the number of the last edit it applied, so the panels can tell which of their edits an outline
-/// already holds. Zero is no edit.
+/// The number the panels give each change they send, from one counter that rises with each send. The scene
+/// keeps the last number it noted and makes only a change whose number is above it, so a change delivered
+/// twice is made once, and the panels can tell which of their changes an outline already holds. Zero is no
+/// change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct EditNumber(u64);
 
-/// Which way a step of the selection goes, in scene order.
+impl fmt::Display for EditNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Which neighbour in the authored order a step of the selection, or a move of an object, goes toward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SelectionStep {
+pub(crate) enum Toward {
     Previous,
     Next,
 }
 
-impl SelectionStep {
-    /// The step `offset` names: -1 for the previous object, +1 for the next; `None` for any other.
+impl Toward {
+    /// The neighbour `offset` names: -1 for the previous, +1 for the next; `None` for any other.
     pub(crate) fn from_offset(offset: i32) -> Option<Self> {
         match offset {
             -1 => Some(Self::Previous),
@@ -250,61 +261,114 @@ impl SelectionStep {
     }
 }
 
-/// An object's authored state: a named rectangle of one hue.
+/// A change to the authored state that the panels ask for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Change {
+    /// Add a new object of this kind where the camera looks, and select it.
+    Add(Kind),
+    /// Add a copy of this object right after it, and select the copy.
+    Duplicate(ObjectId),
+    /// Take this object out; where it was selected, nothing is selected after.
+    Delete(ObjectId),
+    /// Give this object this name: any text, which another object may share.
+    Rename(ObjectId, String),
+    /// Move this object one place along the authored order; at either end the order stays.
+    Move(ObjectId, Toward),
+    /// Change one authored field of this object.
+    Edit(ObjectId, Edit),
+}
+
+/// Why the scene did not make a change.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Refused {
+    /// The change's number is not above the last the scene noted, so the change was delivered before, or
+    /// after a later one. Nothing is changed, and the number noted stays.
+    NotNew {
+        /// The change's number.
+        number: EditNumber,
+        /// The last number the scene noted.
+        noted: EditNumber,
+    },
+    /// The authored state refused the change and is as it was, the selection too; the change's number is
+    /// noted.
+    Invalid(Invalid),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotNew { number, noted } => write!(
+                f,
+                "its number, {number}, is not above the last noted, {noted}"
+            ),
+            Self::Invalid(invalid) => write!(f, "{invalid}"),
+        }
+    }
+}
+
+/// What the scene starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// Tower fall, every object of it in view.
+    TowerFall,
+    /// No object.
+    Empty,
+}
+
+/// An object as the viewport's front view shows it: the rectangle of its x and y position and its x and y
+/// size. Its rotation is not drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Object {
-    name: &'static str,
+struct Front {
     center: World,
     width: f32,
     height: f32,
-    hue: f32,
 }
 
-impl Object {
-    /// Whether the object is one the draw and the pick can place: a centre within `MAX_EXTENT` of zero, a
-    /// width and height from `MIN_SIZE` to `MAX_EXTENT`, and a hue within 0..=360, every one finite. Each
-    /// sample object is checked at compile time below, and `apply` keeps it so.
-    const fn holds(&self) -> bool {
-        const fn side(length: f32) -> bool {
-            length >= MIN_SIZE && length <= MAX_EXTENT
+impl Front {
+    fn of(body: &Body) -> Self {
+        let position = body.position.0;
+        let (width, height) = match body.shape {
+            Shape::Brick { half_extents } => (2.0 * half_extents.0.x, 2.0 * half_extents.0.y),
+            Shape::Ball { radius } => (2.0 * radius.0, 2.0 * radius.0),
+        };
+        Self {
+            center: World {
+                x: position.x,
+                y: position.y,
+            },
+            width,
+            height,
         }
+    }
+
+    /// Whether the rectangle is one the draw and the pick can place: a centre within `MAX_EXTENT` of zero
+    /// and a width and height from `MIN_SIZE` to `MAX_EXTENT`, every one finite. Tower fall's objects hold,
+    /// and each change the scene makes keeps it so: `Edit::new` checks an edited value, and a new object's
+    /// centre is clamped.
+    fn holds(&self) -> bool {
+        let side = |length: f32| (MIN_SIZE..=MAX_EXTENT).contains(&length);
         self.center.x.abs() <= MAX_EXTENT
             && self.center.y.abs() <= MAX_EXTENT
             && side(self.width)
             && side(self.height)
-            && self.hue >= 0.0
-            && self.hue <= 360.0
-    }
-
-    /// Changes one authored field: the only write to an object's fields after it is made. `Edit::new`
-    /// checked the value, and a hue is wrapped into 0..=360, so the object still holds.
-    fn apply(&mut self, edit: Edit) {
-        let Edit { field, value } = edit;
-        match field {
-            Field::X => self.center.x = value,
-            Field::Y => self.center.y = value,
-            Field::Width => self.width = value,
-            Field::Height => self.height = value,
-            Field::Hue => self.hue = value.rem_euclid(360.0),
-        }
-        debug_assert!(self.holds(), "an edit Edit::new accepted broke {self:?}");
     }
 }
 
-// Every sample object holds, checked by the compiler.
-const _: () = {
-    let mut index = 0;
-    while index < SAMPLE.len() {
-        assert!(SAMPLE[index].holds());
-        index += 1;
-    }
-};
+/// The hue an object is drawn in, in degrees within 0..=360. It is not authored: it follows from the id, so
+/// a copy and its original differ.
+fn hue_of(id: ObjectId) -> f32 {
+    // In f64, which holds the largest id times the angle to a small part of a degree; the result is under
+    // 360, and rounds to an f32 of at most 360.
+    (HUE_PER_ID * f64::from(id.0)).rem_euclid(360.0) as f32
+}
 
-/// What the panels are told of one object: its id, its name and its authored fields.
+/// What the panels are told of one object: its id, its name, its kind, the rectangle the viewport's front
+/// view gives it, in metres, and the hue it is drawn in, in degrees.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct ObjectOutline {
     id: ObjectId,
-    name: &'static str,
+    name: String,
+    kind: Kind,
     x: f32,
     y: f32,
     width: f32,
@@ -312,8 +376,8 @@ pub(crate) struct ObjectOutline {
     hue: f32,
 }
 
-/// What the panels are told of the scene: every object in scene order, the selection, whether the scripted
-/// motion is on, and the number of the last edit applied.
+/// What the panels are told of the scene: every object in the authored order, the selection, whether the
+/// scripted motion is on, and the number of the last change noted, made or refused.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Outline {
     objects: Vec<ObjectOutline>,
@@ -448,40 +512,49 @@ struct View {
     extent: Extent,
 }
 
-/// The objects, the selection, the scripted motion and the camera.
+/// The authored state, the selection, the scripted motion and the camera.
 #[derive(Clone, Debug)]
 pub(crate) struct Scene {
-    objects: [Object; SAMPLE.len()],
+    /// The objects: the scene's one copy of them.
+    authored: AuthoredState,
+    /// An object the authored state holds, or none: a change that takes the object out clears it.
     selected: Option<ObjectId>,
     animate: bool,
     /// The motion's only clock: frames stepped since it was turned on, modulo one turn of the circle.
     frame: u64,
     camera: Camera,
-    /// The number of the last edit applied, to any object.
-    applied: EditNumber,
-    /// Each object's rectangle in the last frame shown, in scene order, `None` for one that showed no
-    /// pixel; a click picks among these. `None` before the first frame is shown.
-    shown: Option<[Option<PixelRect>; SAMPLE.len()]>,
-}
-
-impl Default for Scene {
-    fn default() -> Self {
-        Self {
-            objects: SAMPLE,
-            selected: None,
-            animate: false,
-            frame: 0,
-            camera: Camera {
-                center: World { x: 0.0, y: 0.0 },
-                pixels_per_unit: START_ZOOM,
-            },
-            applied: EditNumber::default(),
-            shown: None,
-        }
-    }
+    /// The number of the last change noted, made or refused.
+    noted: EditNumber,
+    /// Each object of the last frame shown and its rectangle there, in draw order, `None` for one that
+    /// showed no pixel; a click picks among these. Empty before the first frame is shown. Its storage is
+    /// reused from frame to frame, and has room for every object before a frame is shown: `showing` and
+    /// `make` give it, so `showed` never grows it.
+    shown: Vec<(ObjectId, Option<PixelRect>)>,
 }
 
 impl Scene {
+    /// The scene `start` names, with nothing selected and the scripted motion off.
+    pub(crate) fn start(start: Start) -> Self {
+        match start {
+            Start::TowerFall => Self::showing(AuthoredState::tower_fall(), TOWER_FALL_VIEW),
+            Start::Empty => Self::showing(AuthoredState::new(), ORIGIN_VIEW),
+        }
+    }
+
+    /// A scene of `authored` seen through `camera`, with nothing selected and the scripted motion off.
+    fn showing(authored: AuthoredState, camera: Camera) -> Self {
+        let shown = Vec::with_capacity(authored.objects().len());
+        Self {
+            authored,
+            selected: None,
+            animate: false,
+            frame: 0,
+            camera,
+            noted: EditNumber::default(),
+            shown,
+        }
+    }
+
     /// Turns the scripted motion on where it is off, and off where it is on.
     pub(crate) fn toggle_animate(&mut self) {
         self.set_animate(!self.animate);
@@ -507,27 +580,38 @@ impl Scene {
         }
     }
 
-    /// What the panels are told of the scene now: its `Outline`.
+    /// What the panels are told of the scene now: its `Outline`, read from the authored state.
     pub(crate) fn outline(&self) -> Outline {
         let objects = self
-            .objects
+            .authored
+            .objects()
             .iter()
-            .enumerate()
-            .map(|(index, object)| ObjectOutline {
-                id: ObjectId(index),
-                name: object.name,
-                x: object.center.x,
-                y: object.center.y,
-                width: object.width,
-                height: object.height,
-                hue: object.hue,
+            .map(|(id, body)| {
+                let Front {
+                    center,
+                    width,
+                    height,
+                } = Front::of(body);
+                ObjectOutline {
+                    id: *id,
+                    name: body.name.clone(),
+                    kind: match body.shape {
+                        Shape::Brick { .. } => Kind::Brick,
+                        Shape::Ball { .. } => Kind::Ball,
+                    },
+                    x: center.x,
+                    y: center.y,
+                    width,
+                    height,
+                    hue: hue_of(*id),
+                }
             })
             .collect();
         Outline {
             objects,
             selected: self.selected,
             animate: self.animate,
-            applied: self.applied,
+            applied: self.noted,
         }
     }
 
@@ -537,61 +621,162 @@ impl Scene {
     ///
     /// When the scene holds no object `id`; the selection is then left as it was.
     pub(crate) fn select(&mut self, id: Option<ObjectId>) -> Result<bool, UnknownObject> {
-        if let Some(id) = id {
-            self.object(id)?;
+        if let Some(id) = id
+            && self.authored.body(id).is_none()
+        {
+            return Err(UnknownObject(id));
         }
         Ok(self.set_selected(id))
     }
 
-    /// Moves the selection one object along scene order. From no selection, `Next` selects the first object
-    /// and `Previous` the last; at either end the selection stays. `true` where the selection changed.
-    pub(crate) fn move_selection(&mut self, step: SelectionStep) -> bool {
-        let last = self.objects.len() - 1;
-        let next = match (self.selected, step) {
-            (None, SelectionStep::Next) => 0,
-            (None, SelectionStep::Previous) => last,
-            (Some(ObjectId(index)), SelectionStep::Next) => (index + 1).min(last),
-            (Some(ObjectId(index)), SelectionStep::Previous) => index.saturating_sub(1),
+    /// Moves the selection one object along the authored order. From no selection, `Next` selects the first
+    /// object and `Previous` the last; at either end the selection stays, and in a scene of no object it
+    /// stays none. `true` where the selection changed.
+    pub(crate) fn move_selection(&mut self, toward: Toward) -> bool {
+        let objects = self.authored.objects();
+        let Some(last) = objects.len().checked_sub(1) else {
+            return false;
         };
-        self.set_selected(Some(ObjectId(next)))
+        let at = self.selected.and_then(|id| self.index_of(id).ok());
+        let next = match (at, toward) {
+            (None, Toward::Next) => 0,
+            (None, Toward::Previous) => last,
+            (Some(index), Toward::Next) => (index + 1).min(last),
+            (Some(index), Toward::Previous) => index.saturating_sub(1),
+        };
+        let id = objects[next].0;
+        self.set_selected(Some(id))
     }
 
-    /// Changes one authored field of object `id`, and notes `number` as the last edit applied.
+    /// Makes one change to the authored state, once: only where `number` is above the last number noted,
+    /// which `number` then becomes, whether the authored state takes the change or refuses it.
     ///
     /// # Errors
     ///
-    /// When the scene holds no object `id`; nothing is changed then, and the last edit applied stays as it
-    /// was.
-    pub(crate) fn edit(
-        &mut self,
-        id: ObjectId,
-        edit: Edit,
-        number: EditNumber,
-    ) -> Result<(), UnknownObject> {
-        let object = self.objects.get_mut(id.0).ok_or(UnknownObject(id))?;
-        self.applied = number;
-        object.apply(edit);
+    /// [`Refused::NotNew`] where `number` is not above the last noted: nothing is changed or noted.
+    /// [`Refused::Invalid`] where the authored state refuses, as it does a change that names an object it
+    /// does not hold: the authored state and the selection are then as they were.
+    pub(crate) fn change(&mut self, change: Change, number: EditNumber) -> Result<(), Refused> {
+        if number <= self.noted {
+            return Err(Refused::NotNew {
+                number,
+                noted: self.noted,
+            });
+        }
+        self.noted = number;
+        self.make(change).map_err(Refused::Invalid)
+    }
+
+    /// Makes `change`, and moves the selection as the change asks: onto a new object, and off one taken out.
+    fn make(&mut self, change: Change) -> Result<(), Invalid> {
+        match change {
+            Change::Add(kind) => {
+                let body = self.new_body(kind);
+                let id = self.authored.add(body)?;
+                self.make_room();
+                self.selected = Some(id);
+            }
+            Change::Duplicate(id) => {
+                let copy = self.authored.duplicate(id)?;
+                self.make_room();
+                self.selected = Some(copy);
+            }
+            Change::Delete(id) => {
+                self.authored.remove(id)?;
+                if self.selected == Some(id) {
+                    self.selected = None;
+                }
+            }
+            Change::Rename(id, name) => {
+                let mut body = self.body(id)?.clone();
+                body.name = name;
+                self.authored.set_body(id, body)?;
+            }
+            Change::Move(id, toward) => {
+                let index = self.index_of(id)?;
+                // `place` takes an index past the last as the last, so a move at either end changes nothing.
+                let to = match toward {
+                    Toward::Previous => index.saturating_sub(1),
+                    Toward::Next => index + 1,
+                };
+                self.authored.place(id, to)?;
+            }
+            Change::Edit(id, edit) => {
+                let body = edit.applied_to(self.body(id)?.clone());
+                self.authored.set_body(id, body)?;
+            }
+        }
         Ok(())
+    }
+
+    /// Gives `shown` room for every object the authored state holds, here where the count rises and not in
+    /// the frame that next shows them.
+    fn make_room(&mut self) {
+        let count = self.authored.objects().len();
+        self.shown.reserve(count.saturating_sub(self.shown.len()));
+    }
+
+    /// A new object of `kind`: named `brick` or `ball`, at rest and unrotated, centred where the camera
+    /// looks, at z = 0, each coordinate within `MAX_EXTENT` of zero.
+    fn new_body(&self, kind: Kind) -> Body {
+        let at = |coordinate: f32| coordinate.clamp(-MAX_EXTENT, MAX_EXTENT);
+        let (name, shape, mass) = match kind {
+            Kind::Brick => (
+                "brick",
+                Shape::Brick {
+                    half_extents: BodyMetres(NEW_BRICK_HALF),
+                },
+                NEW_BRICK_MASS,
+            ),
+            Kind::Ball => (
+                "ball",
+                Shape::Ball {
+                    radius: Metres(NEW_BALL_RADIUS),
+                },
+                NEW_BALL_MASS,
+            ),
+        };
+        Body {
+            name: name.to_owned(),
+            shape,
+            mass: Kilograms(mass),
+            position: WorldMetres(Vec3::new(
+                at(self.camera.center.x),
+                at(self.camera.center.y),
+                0.0,
+            )),
+            rotation: BodyToWorld(Quat::IDENTITY),
+            velocity: WorldMetresPerSecond(Vec3::ZERO),
+        }
     }
 
     /// Notes that a frame of the scene as it is now, drawn on a surface of `extent`, was shown: until the next
     /// is, a click picks among the rectangles it drew, whatever has changed since.
     pub(crate) fn showed(&mut self, extent: Extent) {
         let view = self.view(extent);
-        self.shown = Some(std::array::from_fn(|index| {
-            self.edges(index, &view).clip(extent)
-        }));
+        let Self {
+            authored, shown, ..
+        } = self;
+        shown.clear();
+        shown.extend(
+            authored
+                .objects()
+                .iter()
+                .map(|(id, body)| (*id, edges(body, &view).clip(extent))),
+        );
     }
 
-    /// The topmost object the last shown frame drew at `pixel`: the last in draw order whose rectangle in
-    /// that frame holds it. The selection's outline is not an object, so a pixel of it picks what is
-    /// beneath. Nothing is picked before the first frame is shown.
+    /// The topmost object the last shown frame drew at `pixel`, of those the scene still holds: the last in
+    /// that frame's draw order whose rectangle there holds the pixel. The selection's outline is not an
+    /// object, so a pixel of it picks what is beneath. Nothing is picked before the first frame is shown.
     pub(crate) fn pick(&self, pixel: Pixel) -> Option<ObjectId> {
-        let shown = self.shown.as_ref()?;
-        shown
+        self.shown
             .iter()
-            .rposition(|rect| rect.is_some_and(|rect| rect.contains(pixel)))
-            .map(ObjectId)
+            .rev()
+            .find(|(id, rect)| {
+                rect.is_some_and(|rect| rect.contains(pixel)) && self.authored.body(*id).is_some()
+            })
+            .map(|(id, _)| *id)
     }
 
     /// A left click at `pixel` of the last shown frame: an object there is selected; empty space clears the
@@ -610,20 +795,21 @@ impl Scene {
     pub(crate) fn drawn(&self, extent: Extent) -> impl Iterator<Item = Drawn> + '_ {
         let view = self.view(extent);
         let objects = self
-            .objects
+            .authored
+            .objects()
             .iter()
-            .enumerate()
-            .filter_map(move |(index, object)| {
-                let rect = self.edges(index, &view).clip(extent)?;
+            .filter_map(move |(id, body)| {
+                let rect = edges(body, &view).clip(extent)?;
                 Some(Drawn {
                     rect,
-                    color: Srgb::of_hue(object.hue),
+                    color: Srgb::of_hue(hue_of(*id)),
                 })
             });
         let outline = self
             .selected
+            .and_then(|id| self.authored.body(id))
             .into_iter()
-            .flat_map(move |ObjectId(index)| self.edges(index, &view).outline(OUTLINE_WIDTH))
+            .flat_map(move |body| edges(body, &view).outline(OUTLINE_WIDTH))
             .filter_map(move |band| {
                 Some(Drawn {
                     rect: band.clip(extent)?,
@@ -633,8 +819,17 @@ impl Scene {
         objects.chain(outline)
     }
 
-    fn object(&self, id: ObjectId) -> Result<&Object, UnknownObject> {
-        self.objects.get(id.0).ok_or(UnknownObject(id))
+    fn body(&self, id: ObjectId) -> Result<&Body, Invalid> {
+        self.authored.body(id).ok_or(Invalid::UnknownObject(id))
+    }
+
+    /// The place of object `id` in the authored order.
+    fn index_of(&self, id: ObjectId) -> Result<usize, Invalid> {
+        self.authored
+            .objects()
+            .iter()
+            .position(|(held, _)| *held == id)
+            .ok_or(Invalid::UnknownObject(id))
     }
 
     /// Sets the selection; `true` where it changed.
@@ -652,33 +847,33 @@ impl Scene {
             extent,
         }
     }
+}
 
-    /// The edges of object `index` in `view`, the one rectangle both the draw and the pick use.
-    fn edges(&self, index: usize, view: &View) -> Edges {
-        let object = &self.objects[index];
-        debug_assert!(object.holds(), "{object:?}");
-        let offset = offset(view.frame);
-        let camera = &view.camera;
-        let center = camera.project(
-            WorldPoint {
-                x: f64::from(object.center.x) + f64::from(offset.x),
-                y: f64::from(object.center.y) + f64::from(offset.y),
-            },
-            view.extent,
-        );
-        let scale = f64::from(camera.pixels_per_unit);
-        let half_width = f64::from(object.width) / 2.0 * scale;
-        let half_height = f64::from(object.height) / 2.0 * scale;
-        Edges {
-            top_left: SurfacePoint {
-                x: (center.x - half_width).round(),
-                y: (center.y - half_height).round(),
-            },
-            bottom_right: SurfacePoint {
-                x: (center.x + half_width).round(),
-                y: (center.y + half_height).round(),
-            },
-        }
+/// The edges of `body`'s front view in `view`, the one rectangle both the draw and the pick use.
+fn edges(body: &Body, view: &View) -> Edges {
+    let front = Front::of(body);
+    debug_assert!(front.holds(), "{front:?}");
+    let offset = offset(view.frame);
+    let camera = &view.camera;
+    let center = camera.project(
+        WorldPoint {
+            x: f64::from(front.center.x) + f64::from(offset.x),
+            y: f64::from(front.center.y) + f64::from(offset.y),
+        },
+        view.extent,
+    );
+    let scale = f64::from(camera.pixels_per_unit);
+    let half_width = f64::from(front.width) / 2.0 * scale;
+    let half_height = f64::from(front.height) / 2.0 * scale;
+    Edges {
+        top_left: SurfacePoint {
+            x: (center.x - half_width).round(),
+            y: (center.y - half_height).round(),
+        },
+        bottom_right: SurfacePoint {
+            x: (center.x + half_width).round(),
+            y: (center.y + half_height).round(),
+        },
     }
 }
 
@@ -698,9 +893,15 @@ mod props;
 
 #[cfg(test)]
 mod tests {
+    use o2_engine::{
+        AuthoredState, Body, BodyMetres, BodyToWorld, Invalid, Kilograms, Metres, ObjectId, Quat,
+        Shape, Vec3, WorldMetres, WorldMetresPerSecond,
+    };
+
     use super::{
-        Camera, Drawn, Edit, EditError, EditNumber, Extent, Field, HIGHLIGHT, ORBIT_FRAMES,
-        ObjectId, Pixel, PixelRect, SAMPLE, Scene, SelectionStep, Srgb, UnknownObject, World,
+        Camera, Change, Drawn, Edit, EditError, EditNumber, Extent, Field, Front, HIGHLIGHT, Kind,
+        MAX_EXTENT, ORBIT_FRAMES, ORIGIN_VIEW, Pixel, PixelRect, Refused, Scene, Srgb, Start,
+        TOWER_FALL_VIEW, Toward, UnknownObject, World, edges, hue_of,
     };
 
     const VIEW: Extent = Extent {
@@ -716,33 +917,107 @@ mod tests {
         (a - b).abs() < 1e-4
     }
 
-    /// The sample scene with the floor given these authored fields and the other three objects moved far off
-    /// every surface, so only the floor shows.
+    fn body(name: &str, x: f32, y: f32, shape: Shape) -> Body {
+        Body {
+            name: name.to_owned(),
+            shape,
+            mass: Kilograms(1.0),
+            position: WorldMetres(Vec3::new(x, y, 0.0)),
+            rotation: BodyToWorld(Quat::IDENTITY),
+            velocity: WorldMetresPerSecond(Vec3::ZERO),
+        }
+    }
+
+    /// A brick whose front view is `width` by `height`, centred on `x`, `y`.
+    fn brick(name: &str, x: f32, y: f32, width: f32, height: f32) -> Body {
+        let half_extents = BodyMetres(Vec3::new(width / 2.0, height / 2.0, 0.2));
+        body(name, x, y, Shape::Brick { half_extents })
+    }
+
+    fn ball(name: &str, x: f32, y: f32, radius: f32) -> Body {
+        let radius = Metres(radius);
+        body(name, x, y, Shape::Ball { radius })
+    }
+
+    /// A scene of these bodies in this order, their ids counted from 0, the world's origin at the viewport's
+    /// centre.
+    fn showing(bodies: impl IntoIterator<Item = Body>) -> Scene {
+        let mut authored = AuthoredState::new();
+        for body in bodies {
+            authored.add(body).unwrap();
+        }
+        Scene::showing(authored, ORIGIN_VIEW)
+    }
+
+    /// Four objects in draw order: the crate and the plank overlap, and so do the ball and the floor.
+    fn sample() -> Scene {
+        showing([
+            brick("Floor", 0.0, -1.5, 6.0, 0.4),
+            brick("Crate", -1.2, -0.8, 1.0, 1.0),
+            brick("Plank", -0.6, -0.3, 2.0, 0.2),
+            ball("Ball", 1.2, -1.0, 0.4),
+        ])
+    }
+
+    /// A scene of one brick, id 0, with this front view.
     fn one_object(center: World, width: f32, height: f32) -> Scene {
-        let mut scene = Scene::default();
-        let far = |field| Edit::new(field, 1e6).unwrap();
-        for index in 1..SAMPLE.len() {
-            for field in [Field::X, Field::Y] {
-                scene
-                    .edit(ObjectId(index), far(field), EditNumber(1))
-                    .unwrap();
-            }
-        }
-        for (field, value) in [
-            (Field::X, center.x),
-            (Field::Y, center.y),
-            (Field::Width, width),
-            (Field::Height, height),
-        ] {
-            scene
-                .edit(FLOOR, Edit::new(field, value).unwrap(), EditNumber(1))
-                .unwrap();
-        }
+        showing([brick("Floor", center.x, center.y, width, height)])
+    }
+
+    /// Makes `change` under the next number after the last the scene noted.
+    fn change(scene: &mut Scene, change: Change) -> Result<(), Refused> {
+        let number = EditNumber(scene.noted.0 + 1);
+        scene.change(change, number)
+    }
+
+    /// Sets one field of object `id`, under the next number.
+    fn set(scene: &mut Scene, id: ObjectId, field: Field, value: f32) {
+        let edit = Edit::new(field, value).unwrap();
+        change(scene, Change::Edit(id, edit)).unwrap();
+    }
+
+    fn ids(scene: &Scene) -> Vec<ObjectId> {
+        scene.authored.objects().iter().map(|(id, _)| *id).collect()
+    }
+
+    fn names(scene: &Scene) -> Vec<&str> {
         scene
+            .authored
+            .objects()
+            .iter()
+            .map(|(_, body)| body.name.as_str())
+            .collect()
+    }
+
+    /// The outline's objects are the authored state's, id for id and name for name, in its order, and its
+    /// selection is the scene's.
+    fn assert_outline_agrees(scene: &Scene) {
+        let outline = scene.outline();
+        let listed: Vec<(ObjectId, &str)> = outline
+            .objects
+            .iter()
+            .map(|object| (object.id, object.name.as_str()))
+            .collect();
+        let held: Vec<(ObjectId, &str)> = scene
+            .authored
+            .objects()
+            .iter()
+            .map(|(id, body)| (*id, body.name.as_str()))
+            .collect();
+        assert_eq!(listed, held);
+        assert_eq!(outline.selected, scene.selected);
     }
 
     fn first_rect(scene: &Scene, extent: Extent) -> Option<PixelRect> {
         scene.drawn(extent).next().map(|drawn| drawn.rect)
+    }
+
+    /// The rectangle object `id` has on a surface of `extent`, clipped to it.
+    fn rect_of(scene: &Scene, id: ObjectId, extent: Extent) -> PixelRect {
+        let view = scene.view(extent);
+        edges(scene.authored.body(id).unwrap(), &view)
+            .clip(extent)
+            .unwrap()
     }
 
     #[test]
@@ -770,6 +1045,18 @@ mod tests {
     }
 
     #[test]
+    fn a_ball_is_drawn_as_the_square_around_it() {
+        let scene = showing([ball("Ball", 1.0, -1.0, 0.25)]);
+        let rect = PixelRect {
+            x: 475,
+            y: 375,
+            width: 50,
+            height: 50,
+        };
+        assert_eq!(first_rect(&scene, VIEW), Some(rect));
+    }
+
+    #[test]
     fn an_object_over_an_edge_is_clipped_to_the_surface() {
         let scene = one_object(World { x: -4.0, y: 0.0 }, 1.0, 1.0);
         let rect = PixelRect {
@@ -789,7 +1076,7 @@ mod tests {
 
     #[test]
     fn a_surface_of_no_size_shows_nothing() {
-        let scene = Scene::default();
+        let scene = sample();
         for extent in [
             Extent {
                 width: 0,
@@ -841,7 +1128,7 @@ mod tests {
 
     #[test]
     fn the_motion_moves_every_object_together_and_comes_back() {
-        let mut scene = Scene::default();
+        let mut scene = sample();
         let start: Vec<Drawn> = scene.drawn(VIEW).collect();
         scene.set_animate(true);
         scene.step();
@@ -870,7 +1157,7 @@ mod tests {
 
     #[test]
     fn a_toggle_flips_the_motion_and_two_end_where_they_began() {
-        let mut scene = Scene::default();
+        let mut scene = sample();
         let authored: Vec<Drawn> = scene.drawn(VIEW).collect();
         assert!(!scene.outline().animate);
         scene.toggle_animate();
@@ -884,8 +1171,8 @@ mod tests {
 
     #[test]
     fn the_motion_is_the_same_on_every_run() {
-        let mut first = Scene::default();
-        let mut second = Scene::default();
+        let mut first = sample();
+        let mut second = sample();
         first.set_animate(true);
         second.set_animate(true);
         for _ in 0..97 {
@@ -897,13 +1184,16 @@ mod tests {
 
     #[test]
     fn turning_the_motion_off_returns_the_objects_to_where_they_were_authored() {
-        let mut scene = Scene::default();
+        let mut scene = sample();
         let authored: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let before = scene.authored.clone();
         scene.set_animate(true);
         for _ in 0..50 {
             scene.step();
         }
         assert!(!scene.drawn(VIEW).eq(authored.iter().copied()));
+        // The motion moves what is drawn, never what is authored.
+        assert_eq!(scene.authored, before);
         scene.set_animate(false);
         assert!(scene.drawn(VIEW).eq(authored.iter().copied()));
     }
@@ -915,16 +1205,15 @@ mod tests {
             assert_eq!(Edit::new(field, -1.0), Err(EditError::TooSmall));
             assert!(Edit::new(field, 0.01).is_ok());
         }
-        for field in [Field::X, Field::Y, Field::Width, Field::Height, Field::Hue] {
+        for field in [Field::X, Field::Y, Field::Width, Field::Height] {
             assert_eq!(Edit::new(field, f32::NAN), Err(EditError::NotFinite));
             assert_eq!(Edit::new(field, f32::INFINITY), Err(EditError::NotFinite));
         }
         assert!(Edit::new(Field::X, -1.0).is_ok());
-        assert!(Edit::new(Field::Hue, -120.0).is_ok());
     }
 
     #[test]
-    fn an_edit_refuses_a_position_or_size_past_a_million_units_but_not_a_hue() {
+    fn an_edit_refuses_a_position_or_size_past_a_million_units() {
         for field in [Field::X, Field::Y, Field::Width, Field::Height] {
             assert_eq!(
                 Edit::new(field, 1.000_001e6),
@@ -938,12 +1227,26 @@ mod tests {
             assert!(Edit::new(field, -1e6).is_ok());
         }
         assert_eq!(Edit::new(Field::Width, 1e37), Err(EditError::TooLarge));
-        assert!(Edit::new(Field::Hue, 1e37).is_ok());
+    }
+
+    #[test]
+    fn a_field_is_named_in_lowercase_and_hue_is_not_one() {
+        for (text, field) in [
+            ("\"x\"", Field::X),
+            ("\"y\"", Field::Y),
+            ("\"width\"", Field::Width),
+            ("\"height\"", Field::Height),
+        ] {
+            assert_eq!(serde_json::from_str::<Field>(text).unwrap(), field);
+        }
+        for text in ["\"hue\"", "\"X\"", "\"depth\"", "0"] {
+            assert!(serde_json::from_str::<Field>(text).is_err(), "{text}");
+        }
     }
 
     #[test]
     fn the_largest_edits_still_project_to_finite_rectangles() {
-        let mut scene = Scene::default();
+        let mut scene = sample();
         scene.camera_mut().zoom(1_000.0);
         for (field, value) in [
             (Field::X, -1e6),
@@ -951,12 +1254,10 @@ mod tests {
             (Field::Width, 1e6),
             (Field::Height, 1e6),
         ] {
-            scene
-                .edit(FLOOR, Edit::new(field, value).unwrap(), EditNumber(1))
-                .unwrap();
+            set(&mut scene, FLOOR, field, value);
         }
         let view = scene.view(VIEW);
-        let edges = scene.edges(0, &view);
+        let edges = edges(scene.authored.body(FLOOR).unwrap(), &view);
         for edge in [
             edges.top_left.x,
             edges.top_left.y,
@@ -984,143 +1285,557 @@ mod tests {
 
     #[test]
     fn every_accepted_edit_leaves_an_object_that_holds() {
-        let mut scene = Scene::default();
-        for (field, value) in [
-            (Field::X, -1e6),
-            (Field::Y, 1e6),
-            (Field::Width, 0.01),
-            (Field::Height, 1e6),
-            (Field::Hue, -1e-6),
-            (Field::Hue, 1e30),
-            (Field::Hue, -720.5),
-        ] {
-            scene
-                .edit(FLOOR, Edit::new(field, value).unwrap(), EditNumber(1))
-                .unwrap();
-            assert!(scene.objects[0].holds(), "{field:?} {value}");
+        let mut scene = sample();
+        for id in [FLOOR, BALL] {
+            for (field, value) in [
+                (Field::X, -1e6),
+                (Field::Y, 1e6),
+                (Field::Width, 0.01),
+                (Field::Height, 1e6),
+                (Field::Width, 1e6),
+                (Field::Height, 0.01),
+            ] {
+                set(&mut scene, id, field, value);
+                let front = Front::of(scene.authored.body(id).unwrap());
+                assert!(front.holds(), "{id} {field:?} {value}: {front:?}");
+            }
         }
     }
 
     #[test]
     fn an_edit_changes_one_field_of_one_object() {
-        let mut scene = Scene::default();
+        let mut scene = sample();
         let before = scene.outline();
-        scene
-            .edit(CRATE, Edit::new(Field::Width, 2.5).unwrap(), EditNumber(2))
-            .unwrap();
+        set(&mut scene, CRATE, Field::Width, 2.5);
         let after = scene.outline();
         for (index, (old, new)) in before.objects.iter().zip(&after.objects).enumerate() {
             if index == 1 {
                 assert!(close(new.width, 2.5));
-                assert_eq!(
-                    (new.x, new.y, new.height, new.hue),
-                    (old.x, old.y, old.height, old.hue)
-                );
+                assert_eq!((new.x, new.y, new.height), (old.x, old.y, old.height));
+                assert_eq!((new.id, &new.name, new.kind), (old.id, &old.name, old.kind));
             } else {
                 assert_eq!(new, old);
             }
         }
-        scene
-            .edit(BALL, Edit::new(Field::Hue, -90.0).unwrap(), EditNumber(3))
-            .unwrap();
-        assert!(close(scene.outline().objects[3].hue, 270.0));
+        set(&mut scene, CRATE, Field::Height, 0.75);
+        set(&mut scene, CRATE, Field::X, -3.0);
+        set(&mut scene, CRATE, Field::Y, 4.5);
+        let Shape::Brick { half_extents } = scene.authored.body(CRATE).unwrap().shape else {
+            panic!("the crate is a brick")
+        };
+        // The width and height are the x and y half extents doubled; the z half extent is not shown.
+        assert_eq!(half_extents.0, Vec3::new(1.25, 0.375, 0.2));
+        assert_eq!(
+            scene.authored.body(CRATE).unwrap().position.0,
+            Vec3::new(-3.0, 4.5, 0.0)
+        );
     }
 
     #[test]
-    fn an_edit_or_a_selection_of_an_unknown_object_changes_nothing() {
-        let mut scene = Scene::default();
+    fn a_balls_width_or_height_sets_its_radius_to_half_the_value() {
+        let mut scene = sample();
+        let radius = |scene: &Scene| match scene.authored.body(BALL).unwrap().shape {
+            Shape::Ball { radius } => radius.0,
+            Shape::Brick { .. } => panic!("the ball is a ball"),
+        };
+        let size = |scene: &Scene| {
+            let outline = scene.outline();
+            (outline.objects[3].width, outline.objects[3].height)
+        };
+        set(&mut scene, BALL, Field::Width, 3.0);
+        assert_eq!(radius(&scene).to_bits(), 1.5_f32.to_bits());
+        assert_eq!(size(&scene), (3.0, 3.0));
+        set(&mut scene, BALL, Field::Height, 0.5);
+        assert_eq!(radius(&scene).to_bits(), 0.25_f32.to_bits());
+        assert_eq!(size(&scene), (0.5, 0.5));
+    }
+
+    #[test]
+    fn a_selection_of_an_unknown_object_is_refused_and_changes_nothing() {
+        let mut scene = sample();
         scene.select(Some(PLANK)).unwrap();
         let before = scene.outline();
-        let unknown = ObjectId(SAMPLE.len());
-        assert_eq!(
-            scene.edit(unknown, Edit::new(Field::X, 1.0).unwrap(), EditNumber(4)),
-            Err(UnknownObject(unknown))
-        );
+        let unknown = ObjectId(4);
         assert_eq!(scene.select(Some(unknown)), Err(UnknownObject(unknown)));
         assert_eq!(scene.outline(), before);
+        assert_eq!(scene.selected, Some(PLANK));
+
+        // An object taken out is unknown from then on, and its id is not handed out again.
+        change(&mut scene, Change::Delete(CRATE)).unwrap();
+        assert_eq!(scene.select(Some(CRATE)), Err(UnknownObject(CRATE)));
+        assert_eq!(scene.selected, Some(PLANK));
     }
 
     #[test]
-    fn the_outline_carries_the_number_of_the_last_edit_applied_to_any_object() {
-        let mut scene = Scene::default();
+    fn the_outline_carries_the_number_of_the_last_change_noted_made_or_refused() {
+        let mut scene = sample();
         assert_eq!(scene.outline().applied, EditNumber(0));
-        let x = Edit::new(Field::X, 1.0).unwrap();
-        scene.edit(FLOOR, x, EditNumber(1)).unwrap();
+        let x = Change::Edit(FLOOR, Edit::new(Field::X, 1.0).unwrap());
+        assert_eq!(scene.change(x.clone(), EditNumber(1)), Ok(()));
         assert_eq!(scene.outline().applied, EditNumber(1));
-        scene.edit(BALL, x, EditNumber(2)).unwrap();
-        assert_eq!(scene.outline().applied, EditNumber(2));
-        // An edit naming an object the scene lacks is dropped, and the number stays.
-        let unknown = ObjectId(SAMPLE.len());
-        assert!(scene.edit(unknown, x, EditNumber(3)).is_err());
-        assert_eq!(scene.outline().applied, EditNumber(2));
+        // Numbers need only rise.
+        assert_eq!(scene.change(x.clone(), EditNumber(5)), Ok(()));
+        assert_eq!(scene.outline().applied, EditNumber(5));
+        // A change the authored state refuses is noted too.
+        let unknown = ObjectId(4);
+        assert_eq!(
+            scene.change(Change::Delete(unknown), EditNumber(6)),
+            Err(Refused::Invalid(Invalid::UnknownObject(unknown)))
+        );
+        assert_eq!(scene.outline().applied, EditNumber(6));
         // A refused value makes no `Edit`, so it never reaches the scene: the number stays.
         assert!(Edit::new(Field::Width, 0.0).is_err());
-        assert_eq!(scene.outline().applied, EditNumber(2));
-        scene.edit(CRATE, x, EditNumber(4)).unwrap();
-        assert_eq!(scene.outline().applied, EditNumber(4));
+        assert_eq!(scene.outline().applied, EditNumber(6));
+        // Zero is no change.
+        let mut fresh = sample();
+        assert_eq!(
+            fresh.change(x, EditNumber(0)),
+            Err(Refused::NotNew {
+                number: EditNumber(0),
+                noted: EditNumber(0)
+            })
+        );
     }
 
     #[test]
-    fn the_outline_names_every_object_in_scene_order_with_the_selection() {
-        let mut scene = Scene::default();
+    fn the_outline_names_every_object_in_the_authored_order_with_the_selection() {
+        let mut scene = sample();
         let outline = scene.outline();
         assert_eq!(outline.selected, None);
-        let names: Vec<&str> = outline.objects.iter().map(|object| object.name).collect();
+        let names: Vec<&str> = outline
+            .objects
+            .iter()
+            .map(|object| object.name.as_str())
+            .collect();
         assert_eq!(names, ["Floor", "Crate", "Plank", "Ball"]);
+        let kinds: Vec<Kind> = outline.objects.iter().map(|object| object.kind).collect();
+        assert_eq!(kinds, [Kind::Brick, Kind::Brick, Kind::Brick, Kind::Ball]);
         for (index, object) in outline.objects.iter().enumerate() {
-            assert_eq!(object.id, ObjectId(index));
+            assert_eq!(object.id, ObjectId(index as u32));
         }
+        let floor = &outline.objects[0];
+        assert_eq!(
+            (floor.x, floor.y, floor.width, floor.height),
+            (0.0, -1.5, 6.0, 0.4)
+        );
+        let ball = &outline.objects[3];
+        assert_eq!(
+            (ball.x, ball.y, ball.width, ball.height),
+            (1.2, -1.0, 0.8, 0.8)
+        );
         assert_eq!(scene.select(Some(BALL)), Ok(true));
         assert_eq!(scene.select(Some(BALL)), Ok(false));
         assert_eq!(scene.outline().selected, Some(BALL));
+        assert_outline_agrees(&scene);
     }
 
     #[test]
-    fn a_step_moves_the_selection_along_scene_order_and_stops_at_the_ends() {
-        let mut scene = Scene::default();
-        assert!(scene.move_selection(SelectionStep::Next));
-        assert_eq!(scene.selected, Some(FLOOR));
-        assert!(!scene.move_selection(SelectionStep::Previous));
-        assert_eq!(scene.selected, Some(FLOOR));
-        assert!(scene.move_selection(SelectionStep::Next));
-        assert!(scene.move_selection(SelectionStep::Next));
-        assert_eq!(scene.selected, Some(PLANK));
-
-        scene.select(None).unwrap();
-        assert!(scene.move_selection(SelectionStep::Previous));
-        assert_eq!(scene.selected, Some(BALL));
-        assert!(!scene.move_selection(SelectionStep::Next));
-        assert_eq!(scene.selected, Some(BALL));
-    }
-
-    #[test]
-    fn a_step_is_named_by_an_offset_of_one() {
+    fn the_outline_is_written_with_bare_ids_and_lowercase_kinds() {
+        let mut scene = showing([
+            brick("a \"brick\"", 1.0, 2.0, 0.5, 0.25),
+            ball("b", 0.0, 0.0, 1.0),
+        ]);
+        scene.select(Some(ObjectId(1))).unwrap();
+        set(&mut scene, ObjectId(1), Field::X, 3.0);
+        let written = serde_json::to_value(scene.outline()).unwrap();
+        let expected = serde_json::json!({
+            "objects": [
+                { "id": 0, "name": "a \"brick\"", "kind": "brick",
+                  "x": 1.0, "y": 2.0, "width": 0.5, "height": 0.25, "hue": 0.0 },
+                { "id": 1, "name": "b", "kind": "ball",
+                  "x": 3.0, "y": 0.0, "width": 2.0, "height": 2.0, "hue": hue_of(ObjectId(1)) },
+            ],
+            "selected": 1,
+            "animate": false,
+            "applied": 1,
+        });
+        assert_eq!(written, expected);
         assert_eq!(
-            SelectionStep::from_offset(-1),
-            Some(SelectionStep::Previous)
+            serde_json::from_str::<Kind>("\"ball\"").unwrap(),
+            Kind::Ball
         );
-        assert_eq!(SelectionStep::from_offset(1), Some(SelectionStep::Next));
-        for offset in [0, 2, -2, i32::MAX] {
-            assert_eq!(SelectionStep::from_offset(offset), None);
+        assert_eq!(
+            serde_json::from_str::<Kind>("\"brick\"").unwrap(),
+            Kind::Brick
+        );
+        assert!(serde_json::from_str::<Kind>("\"reservoir\"").is_err());
+    }
+
+    #[test]
+    fn the_outline_agrees_with_the_authored_state_after_each_change_from_an_empty_scene() {
+        let mut scene = Scene::start(Start::Empty);
+        assert_outline_agrees(&scene);
+        assert!(scene.outline().objects.is_empty());
+
+        change(&mut scene, Change::Add(Kind::Brick)).unwrap();
+        assert_outline_agrees(&scene);
+        let brick = ObjectId(0);
+        assert_eq!((ids(&scene), names(&scene)), (vec![brick], vec!["brick"]));
+
+        change(&mut scene, Change::Add(Kind::Ball)).unwrap();
+        assert_outline_agrees(&scene);
+        let ball = ObjectId(1);
+        assert_eq!(ids(&scene), [brick, ball]);
+        assert_eq!(names(&scene), ["brick", "ball"]);
+
+        change(&mut scene, Change::Duplicate(brick)).unwrap();
+        assert_outline_agrees(&scene);
+        let copy = ObjectId(2);
+        assert_eq!(ids(&scene), [brick, copy, ball]);
+        assert_eq!(names(&scene), ["brick", "brick", "ball"]);
+        assert_eq!(scene.authored.body(copy), scene.authored.body(brick));
+
+        change(&mut scene, Change::Rename(copy, "keystone".to_owned())).unwrap();
+        assert_outline_agrees(&scene);
+        assert_eq!(ids(&scene), [brick, copy, ball]);
+        assert_eq!(names(&scene), ["brick", "keystone", "ball"]);
+
+        change(&mut scene, Change::Delete(brick)).unwrap();
+        assert_outline_agrees(&scene);
+        assert_eq!(ids(&scene), [copy, ball]);
+        assert_eq!(names(&scene), ["keystone", "ball"]);
+
+        let kinds: Vec<Kind> = scene
+            .outline()
+            .objects
+            .iter()
+            .map(|object| object.kind)
+            .collect();
+        assert_eq!(kinds, [Kind::Brick, Kind::Ball]);
+        assert_eq!(scene.outline().applied, EditNumber(5));
+    }
+
+    #[test]
+    fn a_change_that_names_an_object_no_longer_held_changes_nothing_but_the_number_noted() {
+        let mut scene = sample();
+        scene.select(Some(PLANK)).unwrap();
+        change(&mut scene, Change::Delete(CRATE)).unwrap();
+        let x = Edit::new(Field::X, 2.0).unwrap();
+        for gone in [
+            Change::Duplicate(CRATE),
+            Change::Delete(CRATE),
+            Change::Rename(CRATE, "box".to_owned()),
+            Change::Move(CRATE, Toward::Previous),
+            Change::Move(CRATE, Toward::Next),
+            Change::Edit(CRATE, x),
+            // An id the authored state has never handed out.
+            Change::Delete(ObjectId(4)),
+        ] {
+            let authored = scene.authored.clone();
+            let selected = scene.selected;
+            let number = EditNumber(scene.noted.0 + 1);
+            let named = match &gone {
+                Change::Delete(id) => *id,
+                _ => CRATE,
+            };
+            assert_eq!(
+                scene.change(gone.clone(), number),
+                Err(Refused::Invalid(Invalid::UnknownObject(named))),
+                "{gone:?}"
+            );
+            assert_eq!(scene.authored, authored, "{gone:?}");
+            assert_eq!(scene.selected, selected, "{gone:?}");
+            assert_eq!(scene.outline().applied, number, "{gone:?}");
+            assert_outline_agrees(&scene);
+        }
+        assert_eq!(scene.selected, Some(PLANK));
+    }
+
+    #[test]
+    fn a_change_delivered_twice_is_made_once_and_the_next_number_is_made() {
+        let x = Edit::new(Field::X, 2.0).unwrap();
+        for (delivered, next) in [
+            (Change::Add(Kind::Brick), Change::Add(Kind::Ball)),
+            (Change::Duplicate(CRATE), Change::Duplicate(CRATE)),
+            (Change::Delete(CRATE), Change::Delete(PLANK)),
+            (
+                Change::Rename(CRATE, "box".to_owned()),
+                Change::Rename(CRATE, "chest".to_owned()),
+            ),
+            (
+                Change::Move(CRATE, Toward::Next),
+                Change::Move(CRATE, Toward::Next),
+            ),
+            (Change::Edit(CRATE, x), Change::Edit(PLANK, x)),
+        ] {
+            let mut scene = sample();
+            let start = scene.authored.clone();
+            assert_eq!(scene.change(delivered.clone(), EditNumber(7)), Ok(()));
+            let once = scene.authored.clone();
+            let selected = scene.selected;
+            assert_ne!(once, start, "{delivered:?}");
+
+            // The same message again, and one that was sent before it.
+            for number in [7, 3] {
+                assert_eq!(
+                    scene.change(delivered.clone(), EditNumber(number)),
+                    Err(Refused::NotNew {
+                        number: EditNumber(number),
+                        noted: EditNumber(7)
+                    }),
+                    "{delivered:?}"
+                );
+                assert_eq!(scene.authored, once, "{delivered:?}");
+                assert_eq!(scene.selected, selected, "{delivered:?}");
+                assert_eq!(scene.outline().applied, EditNumber(7));
+            }
+
+            assert_eq!(scene.change(next.clone(), EditNumber(8)), Ok(()));
+            assert_ne!(scene.authored, once, "{next:?}");
+            assert_eq!(scene.outline().applied, EditNumber(8));
         }
     }
 
+    #[test]
+    fn the_selection_stays_on_its_object_through_a_rename_a_move_and_another_objects_deletion() {
+        // Two objects of one name, so a name cannot tell them apart.
+        let mut scene = showing([
+            brick("twin", -1.0, 0.0, 1.0, 1.0),
+            brick("twin", 1.0, 0.0, 1.0, 1.0),
+            brick("other", 0.0, 2.0, 1.0, 1.0),
+        ]);
+        let (first, second, other) = (ObjectId(0), ObjectId(1), ObjectId(2));
+        scene.select(Some(second)).unwrap();
+
+        change(&mut scene, Change::Rename(second, "renamed".to_owned())).unwrap();
+        assert_eq!(scene.selected, Some(second));
+        assert_eq!(names(&scene), ["twin", "renamed", "other"]);
+        change(&mut scene, Change::Rename(second, "twin".to_owned())).unwrap();
+        assert_eq!(scene.selected, Some(second));
+
+        // The selected object moves, then another moves past it.
+        change(&mut scene, Change::Move(second, Toward::Previous)).unwrap();
+        assert_eq!(ids(&scene), [second, first, other]);
+        assert_eq!(scene.selected, Some(second));
+        change(&mut scene, Change::Move(first, Toward::Previous)).unwrap();
+        assert_eq!(ids(&scene), [first, second, other]);
+        assert_eq!(scene.selected, Some(second));
+        change(&mut scene, Change::Move(other, Toward::Previous)).unwrap();
+        assert_eq!(ids(&scene), [first, other, second]);
+        assert_eq!(scene.selected, Some(second));
+
+        // Its twin goes, and the selection is still the one that was selected.
+        let kept = scene.authored.body(second).unwrap().clone();
+        change(&mut scene, Change::Delete(first)).unwrap();
+        assert_eq!(ids(&scene), [other, second]);
+        assert_eq!(scene.selected, Some(second));
+        assert_eq!(scene.authored.body(second), Some(&kept));
+        assert_eq!(scene.outline().selected, Some(second));
+        assert_outline_agrees(&scene);
+    }
+
+    #[test]
+    fn deleting_the_selected_object_selects_nothing_and_never_a_neighbour() {
+        for selected in [FLOOR, PLANK, BALL] {
+            let mut scene = sample();
+            scene.select(Some(selected)).unwrap();
+            change(&mut scene, Change::Delete(selected)).unwrap();
+            assert_eq!(scene.selected, None, "{selected}");
+            assert_eq!(scene.outline().selected, None);
+            assert_eq!(scene.outline().objects.len(), 3);
+            // The three objects left, and no highlight.
+            assert_eq!(scene.drawn(VIEW).count(), 3);
+        }
+    }
+
+    #[test]
+    fn an_added_or_duplicated_object_is_selected() {
+        let mut scene = sample();
+        scene.select(Some(FLOOR)).unwrap();
+        change(&mut scene, Change::Add(Kind::Ball)).unwrap();
+        assert_eq!(scene.selected, Some(ObjectId(4)));
+        change(&mut scene, Change::Duplicate(CRATE)).unwrap();
+        assert_eq!(scene.selected, Some(ObjectId(5)));
+        assert_eq!(
+            ids(&scene),
+            [FLOOR, CRATE, ObjectId(5), PLANK, BALL, ObjectId(4)]
+        );
+        assert_outline_agrees(&scene);
+    }
+
+    #[test]
+    fn a_new_object_is_tower_falls_brick_or_ball_at_rest_where_the_camera_looks() {
+        let tower_fall = AuthoredState::tower_fall();
+        let of_tower_fall = |name: &str| {
+            let (_, body) = tower_fall
+                .objects()
+                .iter()
+                .find(|(_, body)| body.name == name)
+                .unwrap();
+            body.clone()
+        };
+        let mut scene = Scene::start(Start::Empty);
+        scene.camera_mut().move_view(250.0, -100.0);
+        change(&mut scene, Change::Add(Kind::Brick)).unwrap();
+        change(&mut scene, Change::Add(Kind::Ball)).unwrap();
+        // 250 pixels right and 100 up, at 100 pixels a metre.
+        let at = WorldMetres(Vec3::new(2.5, 1.0, 0.0));
+        for (id, name, like) in [
+            (ObjectId(0), "brick", of_tower_fall("brick r0 c0")),
+            (ObjectId(1), "ball", of_tower_fall("ball")),
+        ] {
+            let expected = Body {
+                name: name.to_owned(),
+                position: at,
+                ..like
+            };
+            assert_eq!(scene.authored.body(id), Some(&expected));
+            assert_eq!(expected.rotation, BodyToWorld(Quat::IDENTITY));
+            assert_eq!(expected.velocity, WorldMetresPerSecond(Vec3::ZERO));
+        }
+        // The new object's centre is the viewport's.
+        scene.showed(VIEW);
+        assert_eq!(scene.pick(Pixel { x: 400, y: 300 }), Some(ObjectId(1)));
+    }
+
+    #[test]
+    fn a_new_objects_centre_is_kept_within_the_largest_extent() {
+        let mut scene = Scene::start(Start::Empty);
+        scene.camera.center = World { x: -3e7, y: 2e6 };
+        change(&mut scene, Change::Add(Kind::Brick)).unwrap();
+        let body = scene.authored.body(ObjectId(0)).unwrap();
+        assert_eq!(
+            body.position.0,
+            Vec3::new(-MAX_EXTENT, MAX_EXTENT, 0.0),
+            "{body:?}"
+        );
+        assert!(Front::of(body).holds());
+    }
+
+    #[test]
+    fn a_move_at_either_end_leaves_the_order_and_the_selection() {
+        let mut scene = sample();
+        scene.select(Some(FLOOR)).unwrap();
+        let before = scene.authored.clone();
+        let moved = |scene: &mut Scene, id, toward| change(scene, Change::Move(id, toward));
+        assert_eq!(moved(&mut scene, FLOOR, Toward::Previous), Ok(()));
+        assert_eq!(moved(&mut scene, BALL, Toward::Next), Ok(()));
+        assert_eq!(scene.authored, before);
+        assert_eq!(scene.selected, Some(FLOOR));
+        assert_eq!(scene.outline().applied, EditNumber(2));
+
+        assert_eq!(moved(&mut scene, FLOOR, Toward::Next), Ok(()));
+        assert_eq!(ids(&scene), [CRATE, FLOOR, PLANK, BALL]);
+        assert_eq!(moved(&mut scene, BALL, Toward::Previous), Ok(()));
+        assert_eq!(ids(&scene), [CRATE, FLOOR, BALL, PLANK]);
+        assert_eq!(scene.selected, Some(FLOOR));
+    }
+
+    #[test]
+    fn a_step_moves_the_selection_along_the_authored_order_and_stops_at_the_ends() {
+        let mut scene = sample();
+        assert!(scene.move_selection(Toward::Next));
+        assert_eq!(scene.selected, Some(FLOOR));
+        assert!(!scene.move_selection(Toward::Previous));
+        assert_eq!(scene.selected, Some(FLOOR));
+        assert!(scene.move_selection(Toward::Next));
+        assert!(scene.move_selection(Toward::Next));
+        assert_eq!(scene.selected, Some(PLANK));
+
+        scene.select(None).unwrap();
+        assert!(scene.move_selection(Toward::Previous));
+        assert_eq!(scene.selected, Some(BALL));
+        assert!(!scene.move_selection(Toward::Next));
+        assert_eq!(scene.selected, Some(BALL));
+
+        // The order the steps follow is the authored one, as a move leaves it.
+        change(&mut scene, Change::Move(BALL, Toward::Previous)).unwrap();
+        assert_eq!(ids(&scene), [FLOOR, CRATE, BALL, PLANK]);
+        assert!(scene.move_selection(Toward::Next));
+        assert_eq!(scene.selected, Some(PLANK));
+        assert!(scene.move_selection(Toward::Previous));
+        assert!(scene.move_selection(Toward::Previous));
+        assert_eq!(scene.selected, Some(CRATE));
+    }
+
+    #[test]
+    fn a_step_in_a_scene_of_no_object_leaves_nothing_selected() {
+        let mut scene = Scene::start(Start::Empty);
+        for toward in [Toward::Next, Toward::Previous] {
+            assert!(!scene.move_selection(toward));
+            assert_eq!(scene.selected, None);
+        }
+    }
+
+    #[test]
+    fn a_neighbour_is_named_by_an_offset_of_one() {
+        assert_eq!(Toward::from_offset(-1), Some(Toward::Previous));
+        assert_eq!(Toward::from_offset(1), Some(Toward::Next));
+        for offset in [0, 2, -2, i32::MAX] {
+            assert_eq!(Toward::from_offset(offset), None);
+        }
+    }
+
+    #[test]
+    fn tower_fall_starts_with_each_object_whole_on_a_surface_of_800_by_600() {
+        let scene = Scene::start(Start::TowerFall);
+        assert_eq!(scene.authored, AuthoredState::tower_fall());
+        assert_eq!(scene.selected, None);
+        assert_eq!(scene.outline().objects.len(), 25);
+        let view = scene.view(VIEW);
+        let (mut low, mut high) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for (id, body) in scene.authored.objects() {
+            let front = Front::of(body);
+            assert!(front.holds(), "{id}: {front:?}");
+            low.0 = low.0.min(front.center.x - front.width / 2.0);
+            low.1 = low.1.min(front.center.y - front.height / 2.0);
+            high.0 = high.0.max(front.center.x + front.width / 2.0);
+            high.1 = high.1.max(front.center.y + front.height / 2.0);
+            let edges = edges(body, &view);
+            assert!(edges.top_left.x >= 0.0 && edges.top_left.y >= 0.0, "{id}");
+            assert!(
+                edges.bottom_right.x <= 800.0 && edges.bottom_right.y <= 600.0,
+                "{id}"
+            );
+            // Whole: clipping to the surface takes no pixel of it away.
+            let whole = PixelRect {
+                x: edges.top_left.x as i32,
+                y: edges.top_left.y as i32,
+                width: (edges.bottom_right.x - edges.top_left.x) as u32,
+                height: (edges.bottom_right.y - edges.top_left.y) as u32,
+            };
+            assert!(whole.width > 0 && whole.height > 0, "{id}");
+            assert_eq!(edges.clip(VIEW), Some(whole), "{id}");
+        }
+        assert_eq!(scene.drawn(VIEW).count(), 25);
+        // The camera looks at the middle of the box around the objects.
+        assert!(
+            close(low.0, -6.45) && close(high.0, 1.6),
+            "{low:?} {high:?}"
+        );
+        assert!(close(low.1, 0.0) && close(high.1, 4.0), "{low:?} {high:?}");
+        assert!(close(TOWER_FALL_VIEW.center.x, (low.0 + high.0) / 2.0));
+        assert!(close(TOWER_FALL_VIEW.center.y, (low.1 + high.1) / 2.0));
+    }
+
+    #[test]
+    fn an_empty_start_holds_no_object_and_looks_at_the_origin() {
+        let mut scene = Scene::start(Start::Empty);
+        assert_eq!(scene.authored, AuthoredState::new());
+        assert!(scene.outline().objects.is_empty());
+        assert_eq!(scene.outline().selected, None);
+        assert_eq!(scene.camera, ORIGIN_VIEW);
+        assert_eq!(scene.drawn(VIEW).count(), 0);
+        scene.showed(VIEW);
+        assert_eq!(scene.pick(Pixel { x: 400, y: 300 }), None);
+    }
+
     /// Which object's colour each pixel of a surface of `extent` shows, as the frame's clears in draw order
-    /// leave it: an independent painter over `drawn`, for the pick to agree with. The frame is then noted
-    /// shown, as the viewport does after a frame it presented.
+    /// leave it: an independent painter over `drawn`, for the pick to agree with. A pixel of the selection's
+    /// outline shows no object's colour. The frame is then noted shown, as the viewport does after a frame it
+    /// presented.
     fn painted(scene: &mut Scene, extent: Extent) -> Vec<Option<ObjectId>> {
-        let colors: Vec<Srgb> = scene
-            .objects
-            .iter()
-            .map(|object| Srgb::of_hue(object.hue))
+        let colors: Vec<(ObjectId, Srgb)> = ids(scene)
+            .into_iter()
+            .map(|id| (id, Srgb::of_hue(hue_of(id))))
             .collect();
         let width = extent.width as usize;
         let mut pixels = vec![None; width * extent.height as usize];
         for drawn in scene.drawn(extent) {
             let id = colors
                 .iter()
-                .position(|color| *color == drawn.color)
-                .map(ObjectId);
+                .find(|(_, color)| *color == drawn.color)
+                .map(|(id, _)| *id);
             let PixelRect { x, y, .. } = drawn.rect;
             for row in y as usize..y as usize + drawn.rect.height as usize {
                 for column in x as usize..x as usize + drawn.rect.width as usize {
@@ -1140,38 +1855,81 @@ mod tests {
         }
     }
 
+    /// A pixel of a surface of `extent` that shows `id`'s colour in `painted`.
+    fn pixel_showing(painted: &[Option<ObjectId>], id: ObjectId, extent: Extent) -> Pixel {
+        let index = painted.iter().position(|shown| *shown == Some(id));
+        pixel(index.unwrap(), extent)
+    }
+
     #[test]
-    fn the_sample_has_distinct_hues_so_the_painter_can_tell_its_objects_apart() {
-        let mut colors: Vec<[u32; 3]> = SAMPLE
-            .iter()
-            .map(|object| Srgb::of_hue(object.hue).0.map(f32::to_bits))
+    fn the_objects_of_the_test_scenes_have_distinct_colours_so_the_painter_can_tell_them_apart() {
+        // Tower fall's ids and the next few, which cover every id a test scene holds.
+        let mut colors: Vec<[u32; 3]> = (0..32)
+            .map(|id| Srgb::of_hue(hue_of(ObjectId(id))).0.map(f32::to_bits))
             .collect();
+        colors.push(HIGHLIGHT.0.map(f32::to_bits));
         colors.sort_unstable();
         colors.dedup();
-        assert_eq!(colors.len(), SAMPLE.len());
+        assert_eq!(colors.len(), 33);
+    }
+
+    #[test]
+    fn a_hue_follows_from_the_id_and_stays_within_the_circle() {
+        assert_eq!(hue_of(ObjectId(0)).to_bits(), 0.0_f32.to_bits());
+        assert!(close(hue_of(ObjectId(1)), 137.507_77));
+        assert!(close(hue_of(ObjectId(3)), 52.523_29));
+        for id in [0, 1, 2, 24, 25, 1_000_003, u32::MAX - 1, u32::MAX] {
+            let hue = hue_of(ObjectId(id));
+            assert!((0.0..=360.0).contains(&hue), "{id}: {hue}");
+            let [r, g, b] = Srgb::of_hue(hue).0;
+            for channel in [r, g, b] {
+                assert!((0.0..=1.0).contains(&channel), "{id}: {channel}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_and_its_original_are_drawn_in_different_colours() {
+        let mut scene = sample();
+        change(&mut scene, Change::Duplicate(CRATE)).unwrap();
+        let outline = scene.outline();
+        let (original, copy) = (&outline.objects[1], &outline.objects[2]);
+        assert_eq!((original.id, copy.id), (CRATE, ObjectId(4)));
+        assert_eq!(original.name, copy.name);
+        assert!(!close(original.hue, copy.hue));
+        let drawn: Vec<Drawn> = scene.drawn(VIEW).collect();
+        assert_eq!(drawn[1].rect, drawn[2].rect);
+        assert_ne!(drawn[1].color, drawn[2].color);
     }
 
     #[test]
     fn a_pick_names_the_object_whose_colour_shows_at_every_pixel_of_several_surfaces() {
-        let mut zoomed = Scene::default();
+        let mut zoomed = sample();
         zoomed.camera_mut().zoom(4.0);
         zoomed.camera_mut().move_view(-37.0, 12.0);
-        let mut animated = Scene::default();
+        let mut animated = sample();
         animated.set_animate(true);
         for _ in 0..33 {
             animated.step();
         }
+        // A changed order, and a copy of the ball moved off it, with nothing selected, so no pixel shows
+        // the selection's outline.
+        let mut reordered = sample();
+        change(&mut reordered, Change::Move(PLANK, Toward::Previous)).unwrap();
+        change(&mut reordered, Change::Duplicate(BALL)).unwrap();
+        set(&mut reordered, ObjectId(4), Field::Y, -1.3);
+        reordered.select(None).unwrap();
         for (scene, extent) in [
-            (Scene::default(), VIEW),
+            (sample(), VIEW),
             (
-                Scene::default(),
+                sample(),
                 Extent {
                     width: 333,
                     height: 257,
                 },
             ),
             (
-                Scene::default(),
+                sample(),
                 Extent {
                     width: 64,
                     height: 48,
@@ -1191,6 +1949,14 @@ mod tests {
                     height: 377,
                 },
             ),
+            (reordered, VIEW),
+            (
+                Scene::start(Start::TowerFall),
+                Extent {
+                    width: 640,
+                    height: 360,
+                },
+            ),
         ] {
             let mut scene = scene;
             for (index, shown) in painted(&mut scene, extent).into_iter().enumerate() {
@@ -1202,7 +1968,7 @@ mod tests {
 
     #[test]
     fn at_the_start_each_object_shows_somewhere_and_an_overlap_picks_the_later_object() {
-        let mut scene = Scene::default();
+        let mut scene = sample();
         for extent in [
             VIEW,
             Extent {
@@ -1212,14 +1978,14 @@ mod tests {
         ] {
             let painted = painted(&mut scene, extent);
             for id in [FLOOR, CRATE, PLANK, BALL] {
-                let shows = painted.iter().position(|shown| *shown == Some(id));
-                let at = pixel(shows.unwrap(), extent);
+                let at = pixel_showing(&painted, id, extent);
                 assert_eq!(scene.pick(at), Some(id), "{id:?} {extent:?}");
             }
             for (below, above) in [(CRATE, PLANK), (FLOOR, BALL)] {
-                let view = scene.view(extent);
-                let rect = |id: ObjectId| scene.edges(id.0, &view).clip(extent).unwrap();
-                let (lower, upper) = (rect(below), rect(above));
+                let (lower, upper) = (
+                    rect_of(&scene, below, extent),
+                    rect_of(&scene, above, extent),
+                );
                 let both = (0..painted.len())
                     .map(|index| pixel(index, extent))
                     .find(|&at| lower.contains(at) && upper.contains(at));
@@ -1238,13 +2004,13 @@ mod tests {
 
     #[test]
     fn nothing_is_picked_before_a_frame_is_drawn() {
-        let scene = Scene::default();
+        let scene = sample();
         assert_eq!(scene.pick(Pixel { x: 400, y: 300 }), None);
     }
 
     #[test]
     fn a_pick_before_the_next_draw_names_what_the_last_frame_showed() {
-        let mut scene = Scene::default();
+        let mut scene = sample();
         scene.set_animate(true);
         let shown = painted(&mut scene, VIEW);
         // A pixel near the crate's right edge, which a one-line zoom about the centre moves off it.
@@ -1267,18 +2033,170 @@ mod tests {
 
     #[test]
     fn a_pick_before_the_next_draw_ignores_an_edit_made_since() {
-        let mut scene = Scene::default();
+        let mut scene = sample();
         painted(&mut scene, VIEW);
         // The ball, moved over the crate, would be topmost at this pixel; the frame shown drew the crate.
         let at = Pixel { x: 280, y: 390 };
-        scene
-            .edit(BALL, Edit::new(Field::X, -1.2).unwrap(), EditNumber(5))
-            .unwrap();
+        set(&mut scene, BALL, Field::X, -1.2);
         assert_eq!(scene.pick(at), Some(CRATE));
         assert!(scene.click(at, true));
         assert_eq!(scene.selected, Some(CRATE));
         painted(&mut scene, VIEW);
         assert_eq!(scene.pick(at), Some(BALL));
+    }
+
+    #[test]
+    fn a_pick_before_the_next_draw_ignores_a_reorder_and_an_object_added_since() {
+        let mut scene = sample();
+        painted(&mut scene, VIEW);
+        // Where the crate and the plank overlap, the frame shown drew the plank on top.
+        let at = Pixel { x: 280, y: 335 };
+        assert_eq!(scene.pick(at), Some(PLANK));
+        change(&mut scene, Change::Move(CRATE, Toward::Next)).unwrap();
+        assert_eq!(ids(&scene), [FLOOR, PLANK, CRATE, BALL]);
+        // A new brick at the viewport's centre, which the frame shown did not draw.
+        change(&mut scene, Change::Add(Kind::Brick)).unwrap();
+        let centre = Pixel { x: 400, y: 300 };
+        assert_eq!(scene.pick(at), Some(PLANK));
+        assert_eq!(scene.pick(centre), None);
+        painted(&mut scene, VIEW);
+        assert_eq!(scene.pick(at), Some(CRATE));
+        assert_eq!(scene.pick(centre), Some(ObjectId(4)));
+    }
+
+    #[test]
+    fn after_a_reorder_the_selection_is_one_object_in_the_outline_the_highlight_and_the_pick() {
+        let mut scene = sample();
+        change(&mut scene, Change::Move(CRATE, Toward::Next)).unwrap();
+        change(&mut scene, Change::Move(BALL, Toward::Previous)).unwrap();
+        assert_eq!(ids(&scene), [FLOOR, PLANK, BALL, CRATE]);
+        assert_eq!(scene.select(Some(PLANK)), Ok(true));
+
+        // The outliner and the inspector: the outline's selection is that id, in its new place.
+        let outline = scene.outline();
+        assert_eq!(outline.selected, Some(PLANK));
+        assert_eq!(outline.objects[1].id, PLANK);
+        assert_eq!(outline.objects[1].name, "Plank");
+
+        // The viewport: the four highlight bands lie just outside that object's rectangle.
+        let plank = rect_of(&scene, PLANK, VIEW);
+        let rect = |x, y, width, height| PixelRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(plank, rect(240, 320, 200, 20));
+        let drawn: Vec<Drawn> = scene.drawn(VIEW).collect();
+        assert_eq!(drawn.len(), 8);
+        assert_eq!(drawn[1].rect, plank);
+        assert_eq!(drawn[1].color, Srgb::of_hue(hue_of(PLANK)));
+        assert!(drawn[4..].iter().all(|band| band.color == HIGHLIGHT));
+        let bands: Vec<PixelRect> = drawn[4..].iter().map(|band| band.rect).collect();
+        assert_eq!(
+            bands,
+            [
+                rect(238, 318, 204, 2),
+                rect(238, 340, 204, 2),
+                rect(238, 320, 2, 20),
+                rect(440, 320, 2, 20),
+            ]
+        );
+
+        // The pick: a pixel that shows the object gives that id.
+        let painted = painted(&mut scene, VIEW);
+        let at = pixel_showing(&painted, PLANK, VIEW);
+        assert!(plank.contains(at));
+        assert_eq!(scene.pick(at), Some(PLANK));
+        assert!(!scene.click(at, true));
+        assert_eq!(scene.selected, Some(PLANK));
+    }
+
+    #[test]
+    fn a_click_where_the_last_frame_drew_a_deleted_object_selects_no_such_object() {
+        let mut scene = sample();
+        scene.select(Some(FLOOR)).unwrap();
+        let painted = painted(&mut scene, VIEW);
+        // A pixel only the ball was drawn at, and one where it was drawn over the floor.
+        let alone = Pixel { x: 520, y: 400 };
+        let over_floor = Pixel { x: 520, y: 435 };
+        for at in [alone, over_floor] {
+            assert_eq!(
+                painted[at.y as usize * VIEW.width as usize + at.x as usize],
+                Some(BALL)
+            );
+        }
+        change(&mut scene, Change::Delete(BALL)).unwrap();
+        assert_eq!(scene.selected, Some(FLOOR));
+
+        // No frame has been shown since: the ball's rectangle is still among those the last frame drew.
+        assert!(scene.shown.iter().any(|(id, _)| *id == BALL));
+        assert_eq!(scene.pick(alone), None);
+        assert_eq!(scene.pick(over_floor), Some(FLOOR));
+
+        // Where only the ball was drawn, the click is one on empty space.
+        assert!(!scene.click(alone, false));
+        assert_eq!(scene.selected, Some(FLOOR));
+        assert!(scene.click(alone, true));
+        assert_eq!(scene.selected, None);
+        // Where the floor was drawn beneath it, the click selects the floor, which the scene still holds.
+        assert!(scene.click(over_floor, true));
+        assert_eq!(scene.selected, Some(FLOOR));
+        // A click on an object still held selects it.
+        let on_crate = Pixel { x: 280, y: 390 };
+        assert!(scene.click(on_crate, false));
+        assert_eq!(scene.selected, Some(CRATE));
+        assert_outline_agrees(&scene);
+    }
+
+    #[test]
+    fn the_frames_shown_reuse_one_list_of_rectangles() {
+        let mut scene = sample();
+        scene.showed(VIEW);
+        let (storage, capacity) = (scene.shown.as_ptr(), scene.shown.capacity());
+        assert_eq!(scene.shown.len(), 4);
+        scene.camera_mut().move_view(10.0, 0.0);
+        scene.showed(VIEW);
+        change(&mut scene, Change::Delete(PLANK)).unwrap();
+        scene.showed(VIEW);
+        assert_eq!(scene.shown.len(), 3);
+        assert_eq!(
+            (scene.shown.as_ptr(), scene.shown.capacity()),
+            (storage, capacity)
+        );
+        let listed: Vec<ObjectId> = scene.shown.iter().map(|(id, _)| *id).collect();
+        assert_eq!(listed, [FLOOR, CRATE, BALL]);
+    }
+
+    #[test]
+    fn the_list_of_shown_rectangles_has_its_room_before_a_frame_is_shown() {
+        // What `showed` must not do: grow the list. Its capacity is at least the object count beforehand.
+        let roomy = |scene: &mut Scene, what: &str| {
+            let count = scene.authored.objects().len();
+            let capacity = scene.shown.capacity();
+            assert!(capacity >= count, "{what}: room for {capacity} of {count}");
+            scene.showed(VIEW);
+            assert_eq!(scene.shown.len(), count, "{what}");
+            assert_eq!(scene.shown.capacity(), capacity, "{what}");
+        };
+        let mut scene = Scene::start(Start::TowerFall);
+        roomy(&mut scene, "Tower fall at the start");
+        // Each new object, with no frame shown since it came.
+        for _ in 0..40 {
+            change(&mut scene, Change::Add(Kind::Brick)).unwrap();
+            roomy(&mut scene, "after an add");
+            change(&mut scene, Change::Duplicate(ObjectId(0))).unwrap();
+            roomy(&mut scene, "after a duplicate");
+        }
+        // Two new objects between one frame and the next.
+        change(&mut scene, Change::Add(Kind::Ball)).unwrap();
+        change(&mut scene, Change::Duplicate(ObjectId(1))).unwrap();
+        roomy(&mut scene, "after an add and a duplicate");
+
+        let mut empty = Scene::start(Start::Empty);
+        roomy(&mut empty, "an empty scene at the start");
+        change(&mut empty, Change::Add(Kind::Ball)).unwrap();
+        roomy(&mut empty, "the first object of an empty scene");
     }
 
     #[test]
@@ -1369,12 +2287,8 @@ mod tests {
     }
 
     #[test]
-    fn a_hue_just_under_zero_is_red_not_past_the_last_sector() {
-        let mut scene = Scene::default();
-        scene
-            .edit(FLOOR, Edit::new(Field::Hue, -1e-6).unwrap(), EditNumber(6))
-            .unwrap();
-        let [r, g, b] = Srgb::of_hue(scene.objects[0].hue).0;
+    fn a_hue_of_the_whole_circle_is_red_not_past_the_last_sector() {
+        let [r, g, b] = Srgb::of_hue(360.0).0;
         assert!(r > g && r > b);
         assert!(r <= 1.0 && g >= 0.0 && b >= 0.0);
     }

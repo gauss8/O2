@@ -19,15 +19,18 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
+use o2_engine::ObjectId;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use winit::raw_window_handle::Win32WindowHandle;
 
 use crate::gpu::{Options, PresentMode};
-use crate::scene::{Edit, EditNumber, Extent, Field, ObjectId, Outline, PixelRect, SelectionStep};
-use crate::viewport::{Host, Message, NoPanels, Panels, Undelivered};
+use crate::scene::{
+    Change, Edit, EditNumber, Extent, Field, Kind, Outline, PixelRect, Start, Toward,
+};
+use crate::viewport::{Host, Message, NoPanels, Panels, Request, Undelivered};
 
 const USAGE: &str = "\
-usage: o2-editor [--standalone] [--size WxH] [--present fifo|mailbox|immediate] [--validate]
+usage: o2-editor [--standalone] [--size WxH] [--present fifo|mailbox|immediate] [--validate] [--empty]
        o2-editor --version";
 /// The editor's build version, which `build.rs` works out by the engine's file: the package version alone
 /// for a release build, and for any other the package version, `-dev+` and the checked-out commit's short
@@ -56,6 +59,8 @@ struct Args {
     /// `Some` for a standalone run, with its window's size; `None` for the editor.
     standalone: Option<Extent>,
     options: Options,
+    /// What the scene starts with: Tower fall, or no object for `--empty`.
+    start: Start,
 }
 
 /// Reads the command line, without the program's name.
@@ -75,6 +80,7 @@ fn parse(words: impl Iterator<Item = String>) -> Result<Command, String> {
 fn parse_run(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut standalone = false;
     let mut size = None;
+    let mut start = Start::TowerFall;
     let mut options = Options {
         present: PresentMode::Fifo,
         validate: false,
@@ -83,6 +89,7 @@ fn parse_run(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
         match word.as_str() {
             "--standalone" => standalone = true,
             "--validate" => options.validate = true,
+            "--empty" => start = Start::Empty,
             "--size" => {
                 let value = words.next().ok_or("--size needs a value, WxH")?;
                 size = Some(
@@ -102,10 +109,12 @@ fn parse_run(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
         (true, size) => Ok(Args {
             standalone: Some(size.unwrap_or(STANDALONE_SIZE)),
             options,
+            start,
         }),
         (false, None) => Ok(Args {
             standalone: None,
             options,
+            start,
         }),
         (false, Some(_)) => Err(
             "--size is for --standalone: in the editor, the layout sizes the viewport".to_owned(),
@@ -134,7 +143,8 @@ fn main() -> ExitCode {
     stats::say(format_args!("version: {BUILD_VERSION}"));
     match args.standalone {
         Some(size) => {
-            match viewport::run(Host::Standalone { size }, args.options, Box::new(NoPanels)) {
+            let host = Host::Standalone { size };
+            match viewport::run(host, args.options, args.start, Box::new(NoPanels)) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     stats::complain(format_args!("viewport: {error}"));
@@ -142,7 +152,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        None => editor(args.options),
+        None => editor(args.options, args.start),
     }
 }
 
@@ -173,24 +183,79 @@ impl Inbox {
             .send(message)
             .map_err(|error| format!("the viewport has stopped: {error}"))
     }
+
+    /// Sends one numbered change to the authored state. The scene makes it once, and the outline that
+    /// answers it carries the last number the scene noted: `number` where the change is made or the
+    /// authored state refuses it.
+    fn change(&self, change: Change, number: EditNumber) -> Result<(), String> {
+        self.send(Message::Scene(Request::Change(change, number)))
+    }
+}
+
+/// The neighbour a `step` names: -1 for the previous in the authored order, +1 for the next.
+fn toward(step: i32) -> Result<Toward, String> {
+    Toward::from_offset(step).ok_or_else(|| "the step must be -1 or 1".to_owned())
 }
 
 /// Selects object `id`, or nothing for `null`.
 #[tauri::command]
 fn select(inbox: State<'_, Inbox>, id: Option<ObjectId>) -> Result<(), String> {
-    inbox.send(Message::Select(id))
+    inbox.send(Message::Scene(Request::Select(id)))
 }
 
-/// Moves the selection one object along scene order: `step` is -1 for the previous, +1 for the next.
+/// Moves the selection one object along the authored order: `step` is -1 for the previous, +1 for the next.
 #[tauri::command]
 fn move_selection(inbox: State<'_, Inbox>, step: i32) -> Result<(), String> {
-    let step = SelectionStep::from_offset(step).ok_or("the step must be -1 or 1")?;
-    inbox.send(Message::MoveSelection(step))
+    inbox.send(Message::Scene(Request::MoveSelection(toward(step)?)))
 }
 
-/// Sets one authored field of object `id`: its centre's `x` or `y`, its `width` or `height` in world units,
-/// or its `hue` in degrees. `number` is the edit's number, which the outline carries once the edit is
-/// applied. An unknown field is refused as Tauri reads the arguments.
+/// Adds a new object of `kind`, `brick` or `ball`, where the camera looks, and selects it. An unknown kind is
+/// refused as Tauri reads the arguments.
+#[tauri::command]
+fn add_object(inbox: State<'_, Inbox>, kind: Kind, number: EditNumber) -> Result<(), String> {
+    inbox.change(Change::Add(kind), number)
+}
+
+/// Adds a copy of object `id` right after it, and selects the copy.
+#[tauri::command]
+fn duplicate_object(
+    inbox: State<'_, Inbox>,
+    id: ObjectId,
+    number: EditNumber,
+) -> Result<(), String> {
+    inbox.change(Change::Duplicate(id), number)
+}
+
+/// Takes object `id` out of the scene.
+#[tauri::command]
+fn delete_object(inbox: State<'_, Inbox>, id: ObjectId, number: EditNumber) -> Result<(), String> {
+    inbox.change(Change::Delete(id), number)
+}
+
+/// Gives object `id` the name `name`: any text, which another object may share.
+#[tauri::command]
+fn rename_object(
+    inbox: State<'_, Inbox>,
+    id: ObjectId,
+    name: String,
+    number: EditNumber,
+) -> Result<(), String> {
+    inbox.change(Change::Rename(id, name), number)
+}
+
+/// Moves object `id` one place along the authored order: `step` is -1 toward the first, +1 toward the last.
+#[tauri::command]
+fn move_object(
+    inbox: State<'_, Inbox>,
+    id: ObjectId,
+    step: i32,
+    number: EditNumber,
+) -> Result<(), String> {
+    inbox.change(Change::Move(id, toward(step)?), number)
+}
+
+/// Sets one authored field of object `id`: its position's `x` or `y`, or its `width` or `height`, in metres.
+/// An unknown field is refused as Tauri reads the arguments.
 #[tauri::command]
 fn set_field(
     inbox: State<'_, Inbox>,
@@ -200,7 +265,7 @@ fn set_field(
     number: EditNumber,
 ) -> Result<(), String> {
     let edit = Edit::new(field, value).map_err(|error| error.to_string())?;
-    inbox.send(Message::Edit(id, edit, number))
+    inbox.change(Change::Edit(id, edit), number)
 }
 
 /// Asks the render thread for the scene's outline and whether the viewport has the keyboard, which come back
@@ -214,7 +279,7 @@ fn request_scene(inbox: State<'_, Inbox>) -> Result<(), String> {
 /// state, comes back as a `scene` event.
 #[tauri::command]
 fn toggle_animate(inbox: State<'_, Inbox>) -> Result<(), String> {
-    inbox.send(Message::ToggleAnimate)
+    inbox.send(Message::Scene(Request::ToggleAnimate))
 }
 
 /// Places the viewport over this rectangle of the main window's client area, in physical pixels.
@@ -285,10 +350,11 @@ fn render_thread(
     parent: Win32WindowHandle,
     inbox: mpsc::Receiver<Message>,
     options: Options,
+    start: Start,
     app: &AppHandle,
 ) {
     let panels = Box::new(TauriPanels(app.clone()));
-    let code = match viewport::run(Host::Editor { parent, inbox }, options, panels) {
+    let code = match viewport::run(Host::Editor { parent, inbox }, options, start, panels) {
         Ok(()) => 0,
         Err(error) => {
             stats::complain(format_args!("viewport: {error}"));
@@ -310,12 +376,17 @@ fn context() -> tauri::Context {
 /// Runs the editor: Tauri on this thread, the viewport on a render thread started once the main window
 /// exists. This thread never waits on the render thread while that thread's child window exists: making and
 /// destroying it sends messages this thread must pump.
-fn editor(options: Options) -> ExitCode {
+fn editor(options: Options, scene: Start) -> ExitCode {
     let (started, start) = mpsc::channel::<JoinHandle<()>>();
     let built = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             select,
             move_selection,
+            add_object,
+            duplicate_object,
+            delete_object,
+            rename_object,
+            move_object,
             set_field,
             toggle_animate,
             set_viewport_rect,
@@ -331,7 +402,7 @@ fn editor(options: Options) -> ExitCode {
             let handle = app.handle().clone();
             let thread = thread::Builder::new()
                 .name("viewport".to_owned())
-                .spawn(move || render_thread(parent, messages, options, &handle))?;
+                .spawn(move || render_thread(parent, messages, options, scene, &handle))?;
             started.send(thread)?;
             Ok(())
         })
@@ -384,9 +455,9 @@ fn editor(options: Options) -> ExitCode {
 mod tests {
     use std::path::Path;
 
-    use super::{Args, Command, STANDALONE_SIZE, context, parse};
+    use super::{Args, Command, STANDALONE_SIZE, USAGE, context, parse, toward};
     use crate::gpu::{Options, PresentMode};
-    use crate::scene::Extent;
+    use crate::scene::{Extent, Start, Toward};
 
     fn command(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(str::to_owned))
@@ -406,15 +477,32 @@ mod tests {
     }
 
     #[test]
-    fn no_arguments_run_the_editor_with_fifo() {
+    fn no_arguments_run_the_editor_with_fifo_and_tower_fall() {
         let expected = Args {
             standalone: None,
             options: Options {
                 present: PresentMode::Fifo,
                 validate: false,
             },
+            start: Start::TowerFall,
         };
         assert_eq!(args(""), Ok(expected));
+    }
+
+    #[test]
+    fn empty_starts_the_scene_with_no_object_in_the_editor_and_standalone() {
+        let editor = args("--empty").unwrap();
+        assert_eq!((editor.standalone, editor.start), (None, Start::Empty));
+        for line in ["--standalone --empty", "--empty --standalone"] {
+            let standalone = args(line).unwrap();
+            assert_eq!(standalone.standalone, Some(STANDALONE_SIZE), "{line}");
+            assert_eq!(standalone.start, Start::Empty, "{line}");
+        }
+        let sized = args("--empty --standalone --size 800x600 --validate").unwrap();
+        assert_eq!(sized.start, Start::Empty);
+        assert!(sized.options.validate);
+        assert_eq!(args("--standalone").unwrap().start, Start::TowerFall);
+        assert!(USAGE.contains("[--empty]"), "{USAGE}");
     }
 
     #[test]
@@ -470,8 +558,23 @@ mod tests {
             "--standalone --size 800x600 --version",
             "--present --version",
             "--version fifo",
+            "--version --empty",
+            "--empty --version",
         ] {
-            assert!(command(line).is_err(), "{line}");
+            assert_eq!(
+                command(line),
+                Err("--version takes no other argument".to_owned()),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_of_one_names_a_neighbour_and_any_other_is_refused() {
+        assert_eq!(toward(-1), Ok(Toward::Previous));
+        assert_eq!(toward(1), Ok(Toward::Next));
+        for step in [0, 2, -2, i32::MIN] {
+            assert_eq!(toward(step), Err("the step must be -1 or 1".to_owned()));
         }
     }
 

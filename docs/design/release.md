@@ -49,8 +49,10 @@ those of `docs/design/glossary.md`: package version, build version, release buil
   stdout refuses the line, `o2-editor --version` ends with exit code 1 and one line on stderr, as `o2-run` does.
 - How it is worked out: one source file in the engine's folder, `crates/engine/src/build_version.rs`, asks git and holds
   the rule. The engine's and the editor's build scripts both compile it, and each writes the string into a generated
-  source file its crate includes. The editor does not depend on the engine for it: `cargo deny` refuses a path
-  dependency with no version (`deny.toml`, `wildcards = "deny"`). That row is open, in issue #278. Git's own environment
+  source file its crate includes. The editor's build script still works its build version out for itself, and the editor takes the engine by path
+  for the authored state (#209). `deny.toml` holds `allow-wildcard-paths = true` (Ruled, 2026-12-19), so a path
+  dependency with no version passes; wildcards from crates.io stay denied. Whether the build script reports
+  `o2_engine::build_version()` instead is open, in issue #278, as is whether the scratch test keeps building the editor. Git's own environment
   variables (`GIT_DIR` and its kin) are removed before git is asked, so a hook's variables do not move the answer. The
   tags on the checked-out commit are asked with `git for-each-ref`, so a column setting in the user's git config does
   not join two tags on one line; a line of git's output is read whole but for its line end.

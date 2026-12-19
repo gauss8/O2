@@ -2,13 +2,20 @@
 // panels send back. Rust owns the scene: these are a mirror, replaced whole by each event. Design:
 // docs/design/editor.md.
 
-/** An object's index in scene order, which names it for the whole run. */
+/** An object's id in the authored state: handed out once and never reused, so it names one object or none. */
 export type ObjectId = number;
 
-/** One object: its id, its name and its authored fields (centre and size in world units, hue in degrees). */
+/** Which shape an object has. */
+export type Kind = "brick" | "ball";
+
+/**
+ * One object: its id, its name, its kind, the rectangle the viewport's front view gives it (centre and size in
+ * metres) and the hue it is drawn in, in degrees.
+ */
 export interface ObjectOutline {
   id: ObjectId;
   name: string;
+  kind: Kind;
   x: number;
   y: number;
   width: number;
@@ -17,8 +24,8 @@ export interface ObjectOutline {
 }
 
 /**
- * Every object in scene order, the selection, whether the scripted motion is on, and the number of the last
- * edit Rust applied (0 for none).
+ * Every object in the authored order, the selection, whether the scripted motion is on, and the number of the
+ * last change Rust noted, made or refused (0 for none).
  */
 export interface Outline {
   objects: ObjectOutline[];
@@ -28,9 +35,24 @@ export interface Outline {
 }
 
 /** An authored field, as the `set_field` command names it. */
-export type Field = "x" | "y" | "width" | "height" | "hue";
+export type Field = "x" | "y" | "width" | "height";
 
 /** The inspector's fields, in the order it shows them. */
-export const FIELDS: Field[] = ["x", "y", "width", "height", "hue"];
+export const FIELDS: Field[] = ["x", "y", "width", "height"];
 
-export const LABELS: Record<Field, string> = { x: "X", y: "Y", width: "Width", height: "Height", hue: "Hue" };
+export const LABELS: Record<Field, string> = { x: "X", y: "Y", width: "Width", height: "Height" };
+
+/** One numbered change on its way to Rust. */
+export interface Sent {
+  /** The change's number: an outline whose `applied` is at least this holds the change, or its refusal. */
+  number: number;
+  /** Settles when the command is answered: rejected where it was refused or did not reach the render thread. */
+  answered: Promise<void>;
+}
+
+/**
+ * Sends one numbered change to the scene, as its command and the command's arguments but the number. The
+ * change takes the next number of the panels' one counter, and is sent once every change before it has been
+ * answered, so Rust receives the changes in number order.
+ */
+export type SendChange = (command: string, args: Record<string, unknown>) => Sent;

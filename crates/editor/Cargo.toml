@@ -12,6 +12,10 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 ash = "0.38.0"
+# The authored state, which the outliner, the viewport and the inspector read and change. By path with no
+# version, so the release number stays written once, in the root manifest; `allow-wildcard-paths` in deny.toml
+# lets the row through cargo deny.
+o2-engine = { path = "../engine" }
 # The notices the render thread emits to the React panels: Tauri's emit takes a Serialize payload. The
 # version Tauri 2.13.0 already takes, so the tree holds one copy.
 serde = { version = "1.0.230", features = ["derive"] }

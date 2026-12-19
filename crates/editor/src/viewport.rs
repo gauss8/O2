@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
+use o2_engine::ObjectId;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::error::{EventLoopError, OsError};
@@ -25,7 +26,7 @@ use winit::window::{Window, WindowId};
 use crate::gpu::{self, Begun, Frame, GpuError, Options, Renderer};
 use crate::input::{FocusPoll, Held, Input, KeyAction, Stroke};
 use crate::scene::{
-    Edit, EditNumber, Extent, ObjectId, Outline, Pixel, PixelRect, Scene, SelectionStep,
+    Change, EditNumber, Extent, Outline, Pixel, PixelRect, Refused, Scene, Start, Toward,
 };
 use crate::stats::{self, Clock, Stats};
 use crate::win32;
@@ -41,20 +42,27 @@ const IDLE_POLL: Duration = Duration::from_millis(50);
 /// What the panels send the render thread.
 #[derive(Debug)]
 pub(crate) enum Message {
-    /// Select this object, or nothing.
-    Select(Option<ObjectId>),
-    /// Move the selection one object along scene order.
-    MoveSelection(SelectionStep),
-    /// Change one authored field of this object; the edit's number.
-    Edit(ObjectId, Edit, EditNumber),
-    /// Turn the scripted motion on where it is off, and off where it is on.
-    ToggleAnimate,
+    /// A request for the scene.
+    Scene(Request),
     /// Place the viewport over this rectangle of the main window's client area.
     Place(PixelRect),
     /// Send the scene's outline once, and whether the viewport has the keyboard.
     RequestScene,
     /// Drop the window and the Vulkan objects, and end the event loop.
     Quit,
+}
+
+/// What the panels ask of the scene.
+#[derive(Debug)]
+pub(crate) enum Request {
+    /// Select this object, or nothing.
+    Select(Option<ObjectId>),
+    /// Move the selection one object along the authored order.
+    MoveSelection(Toward),
+    /// Make this change to the authored state, once; the change's number.
+    Change(Change, EditNumber),
+    /// Turn the scripted motion on where it is off, and off where it is on.
+    ToggleAnimate,
 }
 
 /// The panels beside the viewport, as the render thread sees them: where its notices go, and how it hands
@@ -64,8 +72,8 @@ pub(crate) enum Message {
 /// panels took it.
 pub(crate) trait Panels {
     /// The scene's outline and selection: on request, after every selection request the scene accepts
-    /// (changed or not), after an edit, after a click that changes the selection, and after the scripted
-    /// motion is toggled.
+    /// (changed or not), once after every numbered change, made or refused, after a click that changes the
+    /// selection, and after the scripted motion is toggled.
     ///
     /// # Errors
     ///
@@ -204,8 +212,45 @@ struct Viewport {
     failure: Option<ViewportError>,
 }
 
+/// Hands the scene one request of the panels, and sends them the outline that answers it. A selection the
+/// scene refuses is dropped with a line on stderr and no outline. Every other request is answered with one
+/// outline: a selection the scene accepts, changed or not, so the panels can recover a `scene` event they
+/// missed by asking again; a step of the selection; a numbered change, whether the scene made it, the
+/// authored state refused it or its number was not new, so the panels learn the last number noted; and a
+/// toggle of the scripted motion, whose `animate` is all the panels' toggle shows.
+fn answer(request: Request, scene: &mut Scene, panels: &mut dyn Panels, behind: &mut Behind) {
+    match request {
+        Request::Select(id) => {
+            if let Err(error) = scene.select(id) {
+                stats::complain(format_args!("dropping a selection: {error}"));
+                return;
+            }
+        }
+        Request::MoveSelection(toward) => {
+            scene.move_selection(toward);
+        }
+        Request::Change(change, number) => {
+            if let Err(refused) = scene.change(change, number) {
+                let what = match refused {
+                    Refused::NotNew { .. } => "dropping a change",
+                    Refused::Invalid(_) => "a change was refused",
+                };
+                stats::complain(format_args!("{what}: {refused}"));
+            }
+        }
+        Request::ToggleAnimate => scene.toggle_animate(),
+    }
+    send_scene(scene, panels, behind);
+}
+
+/// Sends the panels the scene's outline, and notes in `behind` whether it reached them.
+fn send_scene(scene: &Scene, panels: &mut dyn Panels, behind: &mut Behind) {
+    let sent = panels.scene(&scene.outline());
+    behind.sent("scene's outline", sent);
+}
+
 /// Runs the viewport until it is told to quit, its window is closed, or it fails; then prints the run's
-/// statistics. `panels` takes its notices.
+/// statistics. The scene starts as `start` names, and `panels` takes the viewport's notices.
 ///
 /// # Errors
 ///
@@ -213,6 +258,7 @@ struct Viewport {
 pub(crate) fn run(
     host: Host,
     options: Options,
+    start: Start,
     panels: Box<dyn Panels>,
 ) -> Result<(), ViewportError> {
     let mut builder = EventLoop::builder();
@@ -231,7 +277,7 @@ pub(crate) fn run(
         host,
         options,
         renderer: None,
-        scene: Scene::default(),
+        scene: Scene::start(start),
         panels,
         scene_behind: Behind::default(),
         stats: Stats::new(clock.now()),
@@ -292,30 +338,17 @@ impl Viewport {
                 Err(TryRecvError::Disconnected) => return false,
             };
             match message {
-                // Answered changed or not, so the panels can recover a `scene` event they missed by asking
-                // again.
-                Message::Select(id) => match self.scene.select(id) {
-                    Ok(_) => self.send_scene(),
-                    Err(error) => stats::complain(format_args!("dropping a selection: {error}")),
-                },
-                Message::MoveSelection(step) => {
-                    self.scene.move_selection(step);
-                    self.send_scene();
-                }
-                Message::Edit(id, edit, number) => match self.scene.edit(id, edit, number) {
-                    Ok(()) => self.send_scene(),
-                    Err(error) => stats::complain(format_args!("dropping an edit: {error}")),
-                },
+                Message::Scene(request) => answer(
+                    request,
+                    &mut self.scene,
+                    self.panels.as_mut(),
+                    &mut self.scene_behind,
+                ),
                 // A listener that has just attached, after a webview reload say, learns both the scene and
                 // whether the viewport has the keyboard, which is otherwise sent only when it changes.
                 Message::RequestScene => {
                     self.send_scene();
                     self.input.send_focus(self.panels.as_mut());
-                }
-                // Answered with the outline, whose `animate` is all the panels' toggle shows.
-                Message::ToggleAnimate => {
-                    self.scene.toggle_animate();
-                    self.send_scene();
                 }
                 Message::Place(rect) => {
                     if let Some(window) = self.window()
@@ -330,8 +363,7 @@ impl Viewport {
     }
 
     fn send_scene(&mut self) {
-        let sent = self.panels.scene(&self.scene.outline());
-        self.scene_behind.sent("scene's outline", sent);
+        send_scene(&self.scene, self.panels.as_mut(), &mut self.scene_behind);
     }
 
     /// Sends again each kind of notice the panels missed, as its current state.
@@ -695,10 +727,221 @@ impl ApplicationHandler for Viewport {
 
 #[cfg(test)]
 mod tests {
-    use super::{Behind, Undelivered};
+    use o2_engine::ObjectId;
+    use serde_json::{Value, json};
+
+    use super::{Behind, Panels, Request, Undelivered, answer, send_scene};
+    use crate::scene::{Change, Edit, EditNumber, Field, Kind, Outline, Scene, Start, Toward};
 
     fn missed() -> Result<(), Undelivered> {
         Err(Undelivered("missed".to_owned()))
+    }
+
+    /// Panels that keep each outline that reaches them, as the `scene` event would carry it; the next
+    /// `misses` outlines do not reach them.
+    #[derive(Default)]
+    struct Kept {
+        outlines: Vec<Value>,
+        misses: usize,
+    }
+
+    impl Panels for Kept {
+        fn scene(&mut self, outline: &Outline) -> Result<(), Undelivered> {
+            if self.misses > 0 {
+                self.misses -= 1;
+                return missed();
+            }
+            self.outlines.push(serde_json::to_value(outline).unwrap());
+            Ok(())
+        }
+
+        fn viewport_focus(&mut self, _has_keyboard: bool) -> Result<(), Undelivered> {
+            Ok(())
+        }
+
+        fn takes_keyboard(&self) -> bool {
+            true
+        }
+
+        fn take_keyboard(&mut self) -> bool {
+            true
+        }
+    }
+
+    /// A scene, the panels that mirror it, and whether they are behind.
+    struct Told {
+        scene: Scene,
+        panels: Kept,
+        behind: Behind,
+    }
+
+    impl Told {
+        fn new(start: Start) -> Self {
+            Self {
+                scene: Scene::start(start),
+                panels: Kept::default(),
+                behind: Behind::default(),
+            }
+        }
+
+        /// Hands the scene `request`, and returns the outlines the panels were sent for it.
+        fn ask(&mut self, request: Request) -> Vec<Value> {
+            let before = self.panels.outlines.len();
+            answer(request, &mut self.scene, &mut self.panels, &mut self.behind);
+            self.panels.outlines[before..].to_vec()
+        }
+
+        /// Asks for `change` under `number`, and returns the one outline the panels were sent for it.
+        fn change(&mut self, change: Change, number: u64) -> Value {
+            let sent = self.ask(Request::Change(change, edit_number(number)));
+            let [outline] = sent.as_slice() else {
+                panic!("{} outlines were sent, not one", sent.len())
+            };
+            outline.clone()
+        }
+    }
+
+    /// The number as a command's argument gives it.
+    fn edit_number(number: u64) -> EditNumber {
+        serde_json::from_value(json!(number)).unwrap()
+    }
+
+    /// The outline's list: each object's id and name, in order.
+    fn listed(outline: &Value) -> Vec<(u64, String)> {
+        let objects = outline["objects"].as_array().unwrap();
+        objects
+            .iter()
+            .map(|object| {
+                let id = object["id"].as_u64().unwrap();
+                (id, object["name"].as_str().unwrap().to_owned())
+            })
+            .collect()
+    }
+
+    fn list(objects: &[(u64, &str)]) -> Vec<(u64, String)> {
+        objects
+            .iter()
+            .map(|(id, name)| (*id, (*name).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn each_action_from_an_empty_scene_is_answered_with_one_outline_that_lists_the_scene() {
+        let mut told = Told::new(Start::Empty);
+
+        let outline = told.change(Change::Add(Kind::Brick), 1);
+        assert_eq!(listed(&outline), list(&[(0, "brick")]));
+        assert_eq!(outline["selected"], json!(0));
+        assert_eq!(outline["objects"][0]["kind"], json!("brick"));
+
+        let outline = told.change(Change::Add(Kind::Ball), 2);
+        assert_eq!(listed(&outline), list(&[(0, "brick"), (1, "ball")]));
+        assert_eq!(outline["selected"], json!(1));
+        assert_eq!(outline["objects"][1]["kind"], json!("ball"));
+
+        let outline = told.change(Change::Duplicate(ObjectId(0)), 3);
+        assert_eq!(
+            listed(&outline),
+            list(&[(0, "brick"), (2, "brick"), (1, "ball")])
+        );
+        assert_eq!(outline["selected"], json!(2));
+
+        let outline = told.change(Change::Rename(ObjectId(2), "keystone".to_owned()), 4);
+        assert_eq!(
+            listed(&outline),
+            list(&[(0, "brick"), (2, "keystone"), (1, "ball")])
+        );
+        assert_eq!(outline["selected"], json!(2));
+
+        let outline = told.change(Change::Delete(ObjectId(0)), 5);
+        assert_eq!(listed(&outline), list(&[(2, "keystone"), (1, "ball")]));
+        assert_eq!(outline["selected"], json!(2));
+        assert_eq!(outline["applied"], json!(5));
+
+        // Each outline sent is the scene's own, so the list and the Rust scene agree.
+        assert_eq!(told.panels.outlines.len(), 5);
+        assert_eq!(outline, serde_json::to_value(told.scene.outline()).unwrap());
+    }
+
+    #[test]
+    fn a_change_made_refused_or_delivered_again_is_answered_with_one_outline() {
+        let mut told = Told::new(Start::Empty);
+        let made = told.change(Change::Add(Kind::Brick), 1);
+        assert_eq!(listed(&made), list(&[(0, "brick")]));
+        assert_eq!(made["applied"], json!(1));
+
+        // The same message again: one outline, of a scene the second delivery did not change.
+        let again = told.change(Change::Add(Kind::Brick), 1);
+        assert_eq!(again, made);
+
+        // A change that names an object the scene does not hold: one outline, which carries its number.
+        let refused = told.change(Change::Delete(ObjectId(7)), 2);
+        assert_eq!(listed(&refused), listed(&made));
+        assert_eq!(refused["selected"], made["selected"]);
+        assert_eq!(refused["applied"], json!(2));
+
+        // The next number is made.
+        let x = Edit::new(Field::X, 1.5).unwrap();
+        let edited = told.change(Change::Edit(ObjectId(0), x), 3);
+        assert_eq!(edited["objects"][0]["x"], json!(1.5));
+        assert_eq!(edited["applied"], json!(3));
+
+        let moved = told.change(Change::Move(ObjectId(0), Toward::Next), 4);
+        assert_eq!(listed(&moved), listed(&made));
+        assert_eq!(told.panels.outlines.len(), 5);
+    }
+
+    #[test]
+    fn a_selection_is_answered_with_one_outline_unless_the_scene_refuses_it() {
+        let mut told = Told::new(Start::TowerFall);
+        let ball = ObjectId(0);
+        for _ in 0..2 {
+            let sent = told.ask(Request::Select(Some(ball)));
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0]["selected"], json!(0));
+        }
+        // Tower fall holds ids 0 to 24.
+        assert!(told.ask(Request::Select(Some(ObjectId(25)))).is_empty());
+        assert_eq!(told.scene.outline(), {
+            let mut expected = Scene::start(Start::TowerFall);
+            expected.select(Some(ball)).unwrap();
+            expected.outline()
+        });
+
+        let stepped = told.ask(Request::MoveSelection(Toward::Next));
+        assert_eq!(stepped.len(), 1);
+        assert_eq!(stepped[0]["selected"], json!(1));
+        let cleared = told.ask(Request::Select(None));
+        assert_eq!(cleared.len(), 1);
+        assert_eq!(cleared[0]["selected"], Value::Null);
+        let toggled = told.ask(Request::ToggleAnimate);
+        assert_eq!(toggled.len(), 1);
+        assert_eq!(toggled[0]["animate"], json!(true));
+    }
+
+    #[test]
+    fn a_step_of_the_selection_in_an_empty_scene_is_answered_with_one_outline_of_no_selection() {
+        let mut told = Told::new(Start::Empty);
+        for toward in [Toward::Next, Toward::Previous] {
+            let sent = told.ask(Request::MoveSelection(toward));
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0]["selected"], Value::Null);
+            assert_eq!(sent[0]["objects"], json!([]));
+        }
+    }
+
+    #[test]
+    fn an_outline_the_panels_miss_leaves_them_behind_until_one_reaches_them() {
+        let mut told = Told::new(Start::Empty);
+        told.panels.misses = 1;
+        let sent = told.ask(Request::Change(Change::Add(Kind::Ball), edit_number(1)));
+        assert!(sent.is_empty());
+        assert!(told.behind.is_behind());
+        // The change was made once all the same; the outline sent again carries it.
+        send_scene(&told.scene, &mut told.panels, &mut told.behind);
+        assert!(!told.behind.is_behind());
+        assert_eq!(listed(&told.panels.outlines[0]), list(&[(0, "ball")]));
+        assert_eq!(told.panels.outlines[0]["applied"], json!(1));
     }
 
     #[test]

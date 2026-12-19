@@ -61,6 +61,11 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# One crate of this workspace takes another by path with no version, so the release number stays written once,
+# in the root manifest (docs/design/release.md). cargo deny lets a wildcard through only for a path or git
+# dependency of a crate that is not published, which every crate here is; a wildcard on a crate from a registry
+# is still refused, and `unknown-git` below refuses a git source. On Tyler's word (2026-12-19, #209).
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
