@@ -65,7 +65,8 @@ Done when it passes.
 ## 6. Review
 
 Run `python tools/review.py`, reading previews and its `state:` line, and again after each thing it asks for.
-What it leaves open goes to Tyler, as does `--without`.
+What it leaves open goes to Tyler, as does `--without`. Steps 7 and 8 overlap a second reading: "While
+the second reading runs" in `build.md`.
 
 Done when the stamp stands, or no review is owed.
 
