@@ -51,7 +51,8 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   look.py                  # a worker's lookup: lists files, finds a word, prints a name's rows, a word's passages, the ranked passages of a few words (`cite`), or a pinned crate's source (`crate`); only reads
   names.py                 # where a Python or Rust name is defined and what may call it; writes the names folder
   readtrial.py             # the read trial: what each CLI's worker can read; model runs, on Tyler's word
-  tests/                   # the tools' own tests, on the standard library's unittest; verify runs them
+  tooltest.py              # the tools' own tests, run side by side: verify's tooltest step
+  tests/                   # the tools' own tests, on the standard library's unittest; verify runs them through tooltest.py
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of an issue; the backlog itself is GitHub's issues
 
@@ -81,8 +82,11 @@ What every session reads:
 
 What a tool does, in its module docstring, its manual:
 
-- `tools/verify.py` — the one check: its steps and their order, what skips the Rust steps, `--focused`,
+- `tools/verify.py` — the one check: its steps and their order, what skips the Rust steps, what skips the
+  tooltest step on a docs-only change and the shared record that skip reads (`o2-tooltest-passed`), `--focused`,
   `--if-changed`, the records of a pass, the evidence record (`--evidence`), what reaches the terminal.
+- `tools/tooltest.py` — the tools' own tests: how each file's tests are found, which run in a process of their
+  own and why, how a run ends and what a failed process reports. Verify's tooltest step runs it.
 - `tools/pins.py`, `tools/pins.toml` — the pinned tools, when a pin is met, and each tool's install line.
 - `tools/check/` — the check registry (`__main__.py`, `core.py`) and one module per concern. A rule's
   sentence is in its `@check`, and `python tools/check --list` prints them all; what a check reads and passes

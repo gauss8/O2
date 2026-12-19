@@ -32,6 +32,7 @@ import land  # noqa: E402
 import launch  # noqa: E402
 import report  # noqa: E402
 import review  # noqa: E402
+import tooltest  # noqa: E402
 import verify  # noqa: E402
 from test_verify import Scratch  # noqa: E402
 
@@ -558,6 +559,10 @@ class HandOn(unittest.TestCase):
         self.assertEqual([given[name] for name in ("stdin", "stdout", "stderr")], [subprocess.DEVNULL] * 3)
         self.assertEqual(process.method_calls, [])
         self.assertEqual(lines, [])
+
+
+# Each test in a process of its own: nearly all of this file's time is git's process start-up (#298).
+load_tests = tooltest.alone(__name__)
 
 
 if __name__ == "__main__":

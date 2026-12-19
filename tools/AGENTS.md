@@ -8,7 +8,7 @@ A tool's docstring is its manual; read that before running it a new way.
 - `verify.py` — run `--focused` before review and reporting. Pre-push runs the full check.
 - `pins.py` — verify's first step.
 - `check/` — the harness rules, run by verify.
-- `tests/` — the tools' own tests; verify runs them.
+- `tests/` — the tools' own tests; verify runs them through `tooltest.py`.
 - `review.py` — after the focused checks pass, before asking for the commit: both other vendors review the change.
 - `hooks/` — `commit-msg` checks the subject;
   `pre-push` refuses a dirty tree, runs `check --push`, which wants the review stamp, then verify.
