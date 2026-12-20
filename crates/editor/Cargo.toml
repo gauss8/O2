@@ -20,6 +20,9 @@ o2-engine = { path = "../engine" }
 o2-gpu = { path = "../gpu" }
 o2-platform = { path = "../platform" }
 o2-renderer = { path = "../renderer" }
+# The build version the editor reports, at start and on --version. Only that crate's build asks git, so a
+# commit or a tag rebuilds neither the engine nor this crate's build script.
+o2-build-info = { path = "../build-info" }
 # The notices the render thread emits to the React panels: Tauri's emit takes a Serialize payload. The
 # version Tauri 2.13.0 already takes, so the tree holds one copy.
 serde = { version = "1.0.230", features = ["derive"] }

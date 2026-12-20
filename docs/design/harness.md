@@ -137,7 +137,9 @@ What a session or a worker follows:
 - `.agents/skills/file-issue/SKILL.md` — whether a thing earns an issue, and what each slot says.
 - `.agents/skills/keep-docs/SKILL.md` — what each kind of doc holds, a decisions entry's shape, and the
   hand-over to the `doc-keeper`.
-- `.agents/skills/house-review/SKILL.md` — the line-level rules for engine code that no gate holds.
+- `.agents/skills/house-review/SKILL.md` — the line-level rules for engine code that no gate holds: comments
+  and doc comments. `build-cost.md` beside it, part of the same rulebook — what a change under `crates/` costs
+  the Rust build: the rules, how to measure each cost, and a worked review.
 - `.agents/skills/council/SKILL.md` — when and how a council is convened.
 - `harness/agents/<name>.md` — one brief each, with what its worker is given, does, never does and reports:
   `bug-reviewer`, `house-reviewer`, `design-reviewer`, `request-reader`, `builder`, `doc-keeper`,

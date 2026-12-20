@@ -2165,9 +2165,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "o2-build-info"
+version = "0.0.0"
+
+[[package]]
 name = "o2-editor"
 version = "0.0.0"
 dependencies = [
+ "o2-build-info",
  "o2-engine",
  "o2-gpu",
  "o2-platform",
@@ -2210,6 +2215,16 @@ name = "o2-renderer"
 version = "0.0.0"
 dependencies = [
  "o2-gpu",
+]
+
+[[package]]
+name = "o2-run"
+version = "0.0.0"
+dependencies = [
+ "o2-build-info",
+ "o2-engine",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

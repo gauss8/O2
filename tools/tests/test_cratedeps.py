@@ -356,7 +356,7 @@ class TheList(unittest.TestCase):
         listed = tomllib.loads(cratedeps.LIST.read_text(encoding="utf-8"))
         found, wrong = cratedeps.rows(listed)
         self.assertEqual(wrong, [])
-        self.assertEqual(found["workspace"]["o2-editor"], ["o2-engine", "o2-gpu", "o2-platform", "o2-renderer"])
+        self.assertEqual(found["workspace"]["o2-editor"], ["o2-engine", "o2-build-info", "o2-gpu", "o2-platform", "o2-renderer"])
         for crate in ("o2-gpu", "o2-platform", "o2-renderer"):
             self.assertNotIn("o2-editor", found["workspace"][crate])
         owners = {"ash": ["o2-gpu"], "gpu-allocator": ["o2-gpu"], "windows-sys": ["o2-platform"]}

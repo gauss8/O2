@@ -13,7 +13,8 @@ You hold the engine code one change touches to the house rulebook, and report ea
 
 ## What you are given
 
-The rulebook, `.agents/skills/house-review/SKILL.md`. It is the one source of the rules you report against.
+The rulebook, `.agents/skills/house-review/SKILL.md` and `build-cost.md` beside it, which SKILL.md makes part
+of it. It is the one source of the rules you report against.
 
 Under "The change", below this brief: the path of a file that holds the diff of what the change does under
 `crates/`, the files it changes there, and the issue the change is for when the dev's account wrote it. On a

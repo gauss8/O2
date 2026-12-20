@@ -8,10 +8,12 @@
 # each a hit.
 [workspace]
 o2-engine = { may = [], why = "the engine is what a game links, so it takes no crate of ours above it: an engine test on the editor would build Tauri into the engine's tests (#322)" }
-o2-editor = { may = ["o2-engine", "o2-gpu", "o2-platform", "o2-renderer"], why = "the editor shows and edits the engine's authored state, which it takes by path (#209); its viewport owns the GPU owner and the viewport's window, and draws through the renderer (#324)" }
+o2-editor = { may = ["o2-engine", "o2-build-info", "o2-gpu", "o2-platform", "o2-renderer"], why = "the editor shows and edits the engine's authored state, which it takes by path (#209), and reports the build version (#278); its viewport owns the GPU owner and the viewport's window, and draws through the renderer (#324)" }
 o2-gpu = { may = [], why = "the GPU owner: every Vulkan call, with or without a window, so compute can use it apart from rendering and the desktop shell (#324)" }
 o2-platform = { may = ["o2-gpu"], why = "the platform owner implements the GPU owner's unsafe trait for the window it owns, so only a window whose handle lives as long as it can be presented to (#324)" }
 o2-renderer = { may = ["o2-gpu"], why = "the renderer draws through the GPU owner's safe API alone, so it builds and tests without the editor (#324)" }
+o2-build-info = { may = [], why = "the build version, worked out from git: it takes no crate of ours, so a commit or a tag rebuilds no other crate's code but the executables' (#278)" }
+o2-run = { may = ["o2-engine", "o2-build-info"], why = "the headless runner steps the engine's state and reports the build version (#278)" }
 
 # Each crate from outside the workspace that only the workspace crates named may declare as a dependency of their own,
 # of any kind and for any target. Reaching it through another crate is not held here: that is [reach]'s.

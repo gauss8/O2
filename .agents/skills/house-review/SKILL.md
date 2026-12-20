@@ -1,6 +1,6 @@
 ---
 name: house-review
-description: The line-level rules for engine code that no gate holds, each with its reason. So far it holds the rules for comments and doc comments. Use before writing or changing Rust or Slang under crates/, and when reviewing a diff there. Not for the harness's Python or for prose under docs/.
+description: The line-level rules for engine code that no gate holds, each with its reason, for comments and doc comments and for what a change costs the Rust build. Use before writing or changing Rust, Slang or a manifest under crates/, and when reviewing a diff there. Not for the harness's Python or for prose under docs/.
 ---
 
 # House review
@@ -40,12 +40,9 @@ The test: which fact would be lost if this comment went? If none would, the comm
 
 - It states a fact the code cannot: a reason, an invariant, a unit, a source, a measured result.
 - It does not restate the code. That is a second home for the same fact, and the two drift.
-- It does not narrate a change ("previously did X, now does Y"). Its reader never saw the old code, and
-  git holds the history.
-- It does not quote or answer the conversation that produced it.
-- It does not hedge ("for now"). Unfinished work is an issue, and the code that lands is finished.
-- It does not cite an issue number or a date: an issue closes and a date ages. Code cites `docs/design/`
-  only, the one kind of doc kept current.
+- It does not narrate a change, quote or answer the conversation that produced it, hedge, or cite an
+  issue number, a date or a doc outside `docs/design/`, in any words: the `comment-` checks print why, and
+  hold only the words they list.
 - Code is not left commented out. git holds what was removed.
 - A `//` comment is three lines at most. A longer one is a design file and a one-line pointer to it.
 
@@ -59,3 +56,8 @@ is false. It leaves every other comment alone, so the diff holds only claims the
 Each claim in a changed comment, doc line or `// SAFETY:` line is checked against the code. A claim the
 reviewer cannot confirm is reported with its line as not confirmed. It is never passed over, and never
 reworded by guess.
+
+## Build cost
+
+The rules for what a change costs the Rust build, how to measure it and a worked review are in
+`.agents/skills/house-review/build-cost.md`, part of this rulebook: read it to its end too.

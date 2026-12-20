@@ -1,0 +1,10 @@
+[package]
+name = "o2-build-info"
+description = "The build version O2's executables report: worked out from git while this crate is built, so no other crate's build depends on git."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
