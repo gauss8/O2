@@ -172,7 +172,8 @@ struct Scratch {
     root: PathBuf,
     /// Where the scratch checkout's git folder is moved to, to leave the copy with no repository of its own.
     aside: PathBuf,
-    /// The folder the scratch checkout is built into. It lies outside the checkout and starts empty each run:
+    /// The folder the scratch checkout is built into, cargo's build directory as well as its target folder. It
+    /// lies outside the checkout and starts empty each run:
     /// the copy's modified times are set back by `MARGIN`, so an artifact an earlier run left here, built less
     /// than `MARGIN` before, would look fresh for sources changed since.
     target: PathBuf,
@@ -323,6 +324,9 @@ impl Scratch {
             .arg("--offline")
             .current_dir(&self.root)
             .env("CARGO_TARGET_DIR", &self.target)
+            // Cargo judges freshness by the fingerprints in its build directory, which a caller's
+            // `CARGO_BUILD_BUILD_DIR` or config can put outside `target`; here it is `target`, emptied each run.
+            .env("CARGO_BUILD_BUILD_DIR", &self.target)
             .env("CARGO_INCREMENTAL", "0")
             // `Build::warnings` reads stderr as plain text, which a caller's `CARGO_TERM_COLOR=always`
             // would break by wrapping each `warning` label in escape codes.

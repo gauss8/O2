@@ -83,9 +83,11 @@ those of `docs/design/glossary.md`: package version, build version, release buil
   began, so a clock stepped back after the copy would make every later build compile the workspace's crates again; a
   step back of less than the margin leaves the copy older than every later build. The test's own target folder starts
   empty each run, so that no artifact an earlier run left, built less than the margin before, looks fresh for sources
-  changed since; the compiler cache still serves the dependencies. The clock-step case moves every copied file 43.552 s
-  ahead, `STEP_SEEN`, the step seen in a timing run, and shows the engine's library still fresh and the build version
-  unchanged. The files a case edits, the root `Cargo.toml` of the bump and the rewritten `crates/build-info/build.rs`,
+  changed since; the compiler cache still serves the dependencies. That folder is the nested build's build directory
+  too (`CARGO_BUILD_BUILD_DIR`): cargo judges freshness by the fingerprints there, which a caller's environment or
+  cargo config could otherwise put outside the emptied folder, where an earlier run's would outlive it.
+  The clock-step case moves every copied file 43.552 s ahead, `STEP_SEEN`, the step seen in a timing run, and shows
+  the engine's library still fresh and the build version unchanged. The files a case edits, the root `Cargo.toml` of the bump and the rewritten `crates/build-info/build.rs`,
   are written at the current time, so the rebuilds those cases expect still happen.
 - `tools/buildcost.py` measures this test's run, in its `test-run-first` and `test-run` cases, with the nested
   cargo builds counted in it.
