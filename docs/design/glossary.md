@@ -127,6 +127,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **pinned tool** — a program from outside whose version `tools/pins.toml` or `rust-toolchain.toml` fixes.
 - **approved list** — `tools/check/crates.toml`, one row per crate a manifest may name directly, its value the
   row's reason. The `crate-approved` check holds each direct dependency to it. A row is added only on Tyler's word.
+- **edges list** — `tools/check/edges.toml`, one row per workspace crate for the workspace crates it may depend on,
+  and one `[reach]` row per outside crate that only some workspace crates may reach. The `crate-edges` check holds
+  the workspace's dependency graph to it. A row is added or changed only on Tyler's word.
 - **gate file** — a file that decides what passes: anything under `tools/`, a lint file or a pin file. It
   changes only when Tyler's message names it.
 - **hit** — one place where a gate found its rule broken: the rule, the path and the line.
