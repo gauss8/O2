@@ -107,6 +107,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   Verify's tooltest step runs it.
 - **tooltest record** — `o2-tooltest-passed`, in the git directory every worktree shares: a line for each whole
   tooltest step that passed. A full run skips the step when nothing but `docs/` differs from a tree in it.
+- **seed** — the scratch git repository of one test's build, which `seeded()` in `tools/tooltest.py` makes once per run and
+  copies into each later test's own folder, so no test sees another's files, index or refs. A run keeps its seeds in a
+  folder under its temporary folder, named by `O2_TOOLTEST_SEEDS`, and removes them when it ends. It is not the random
+  seed of a property test.
 - **guard** — a gate that refuses a tool call before it runs. In Claude Code, `tools/hook.py` holds it on the calls of a worker a lead starts, by its agent type, and on a lead's own `Agent` calls, which it refuses unless the type is `builder`, `doc-keeper` or `reader`; and on every agent's foreground `Bash` or `PowerShell` call that waits by sleeping, in a loop or over 10 seconds. No other gate is called one.
 - **launch module** — `tools/check/launch.py`, the one way a tool starts a program: its `run()`, `start()` and
   `stop()`.
@@ -127,6 +131,9 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **pinned tool** — a program from outside whose version `tools/pins.toml` or `rust-toolchain.toml` fixes.
 - **approved list** — `tools/check/crates.toml`, one row per crate a manifest may name directly, its value the
   row's reason. The `crate-approved` check holds each direct dependency to it. A row is added only on Tyler's word.
+- **edges list** — `tools/check/edges.toml`, one row per workspace crate for the workspace crates it may depend on,
+  and one `[reach]` row per outside crate that only some workspace crates may reach. The `crate-edges` check holds
+  the workspace's dependency graph to it. A row is added or changed only on Tyler's word.
 - **gate file** — a file that decides what passes: anything under `tools/`, a lint file or a pin file. It
   changes only when Tyler's message names it.
 - **hit** — one place where a gate found its rule broken: the rule, the path and the line.
@@ -238,6 +245,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **reading** — one pass by one reviewer over a diff. A reviewer reads a change twice at most, across every
   review of its branch, a restart included (Tyler, 2026-12-18, issue #263). Not: review round.
 - **second reading** — the reading of a change that a reviewer makes after its first one: round 2 of its record in the review log, which the cap allows once. It is not a follow-up, which is a reviewer's run after its tries and part of the same reading.
+- **text change** — a change whose only edits are to comments and docstrings. One bug-reviewer reads it, once: the first vendor that did not write it, and the house-reviewer beside it where the change touches crates/. Its fixes are not read back. A Rust doc comment, a docstring that a tool parses and a comment in a `.toml` file are code, not text. Not: prose change.
+- **short change** — a code change under the review's size, `SIZE` in `tools/review.py`, 32 lines: each reviewer reads it once, and its fixes are not read back. A change that holds a lint or pin file is never short. Not: small change.
 - **try** — a script a reviewer asks for before its report (`Try N:`), run once in a sandboxed clone of the tree it reads: `passed`, `failed`, `broke`, `timed out` or `not run`. No model runs during a try.
 - **follow-up** — a reviewer's second run after its tries, given its first report and each try's outcome, and no other reviewer's investigation. Its report is the reading's; it is one attempt, neither a retry nor a failure.
 - **file list** — the file a `bug-reviewer` is given for one reading: every path of the tree that reading reads,

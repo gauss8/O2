@@ -94,7 +94,7 @@ What a tool does, in its module docstring, its manual:
 - `tools/hooks/` — the three git hooks, each with its order in its own comments: `commit-msg`, `pre-push`
   and `reference-transaction`.
 - `tools/review.py` — the landing gate: who reads a change and what each is given, tries and the
-  follow-up, previews, what fixes call for, a prose change, the stamp, its base and its carry, the tally.
+  follow-up, previews, what fixes call for, a text change, a short change, the stamp, its base and its carry, the tally.
   `tools/check/reviewed.py` — what holds a push to the stamp.
 - `tools/land.py` — the push agent: the pull request, the review's comments, the squash merge, the
   clean-up, what it leaves alone.
@@ -119,7 +119,9 @@ What the Rust toolchain holds, each row with its reason:
 - `clippy.toml` — the banned types and methods. `deny.toml` — advisories, licences and sources.
 - `.cargo/config.toml` — the publish age a release must reach, and the compiler cache.
 - `tools/check/crates.toml` — the approved crates. `tools/check/lintrows.py` — the crates that may lift
-  `unsafe_code`. `tools/check/budgets.toml` — the word budgets.
+  `unsafe_code`. `tools/check/budgets.toml` — the word budgets. `tools/check/cratedeps.py` and
+  `tools/check/edges.toml` — which way the workspace's crates may depend on each other, and the crates only
+  some of them may reach.
 
 What a session or a worker follows:
 
@@ -169,8 +171,6 @@ later build leaves untried is in its build report, under "Not tried".
   refuse a write into the git directory, where the open review and the stamp are kept), running `verify`
   inside the sandbox, running `tools/notify.py`, the idle queue or the correction rule, and ending its report
   with its faults.
-- The hand-over template and `python tools/check --handover FILE` in a live hand-over: no lead is known to have
-  filled the template.
 - A lead's second stop in one build; a resume after the main agent's session was closed, cleared or compacted;
   a named issue sent on to a lead that already has it.
 - The correction rule in a live build with a correction from Tyler; during review or after the docs hand-over;
