@@ -756,11 +756,45 @@ class IssueUsage(unittest.TestCase):
         with (self.logs / name.format(month="2026-06")).open("a", encoding="utf-8") as log:
             log.writelines(json.dumps(record) + "\n" for record in records)
 
+    def said(self, *argv: str) -> tuple[object, str, str]:
+        """What `--issue` gives for `argv`: its exit, or the failure it ended with, and its two streams."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code: object = dispatch.issue_usage(list(argv))
+            except Exception as error:  # noqa: BLE001 - a failure is part of what the two ways must share
+                code = type(error).__name__
+        return code, out.getvalue(), err.getvalue()
+
+    def both(self, number: str = "7", answered: bool = True, rebuilt: bool = False) -> tuple[object, str, str]:
+        """The one report `--issue NUMBER` gets by a scan and through the issue index, once the two are seen to be
+        the same, and the index seen to have given it, or not, as `answered` says, and built again first only where
+        `rebuilt` says so. Each way moves the spools in as often as the other."""
+        swept = [gatelog._sweep.call_count]
+        scanned = self.said(number, "--scan")
+        swept.append(gatelog._sweep.call_count)
+        gave = []
+        real = dispatch._issue_through_index
+
+        def watched(*args: object) -> object:
+            gave.append(real(*args))
+            return gave[-1]
+
+        indexed = mock.patch.object(dispatch, "_issue_indexed", wraps=dispatch._issue_indexed)
+        with mock.patch.object(dispatch, "_issue_through_index", watched), indexed as asked:
+            through = self.said(number)
+        swept.append(gatelog._sweep.call_count)
+        self.assertEqual(through, scanned)
+        self.assertEqual(gave != [] and gave[0] is not None, answered, "the index answered" if not answered else "")
+        self.assertEqual(swept[2] - swept[1], swept[1] - swept[0])
+        if answered:
+            self.assertEqual(asked.call_count, 2 if rebuilt else 1)
+        return scanned
+
     def report(self) -> str:
-        said = io.StringIO()
-        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(dispatch.issue_usage(["7"]), 0)
-        return said.getvalue()
+        code, out, _ = self.both()
+        self.assertEqual(code, 0)
+        return out
 
     def test_a_failed_run_its_copy_and_a_retry_with_its_cache_inside_count_100(self) -> None:
         failed = logged_run(
@@ -1103,6 +1137,179 @@ class IssueUsage(unittest.TestCase):
         self.assertRegex(said, r"(?m)^pull request +pr-text +claude +claude-model +2 +0 +0  30, partial: 1 run")
         self.assertNotIn("carry the id of a run counted above", said)
 
+    # --- the issue index (#313): each report above is held to the scan's by `report()`; these are the cases the
+    # index finds its records for in ways a scan never has to.
+
+    def add(self, name: str, data: bytes) -> None:
+        with (self.logs / name.format(month="2026-06")).open("ab") as log:
+            log.write(data)
+
+    def test_a_last_line_with_no_end_and_a_held_stub_are_read_and_said_in_the_scans_order(self) -> None:
+        usage = {"input_tokens": 1, "cache_creation_input_tokens": 0, "output_tokens": 3}
+        self.write(dispatch.NAME, logged_run("a" * 32, 1, usage=usage))
+        # The run log's last record and the session log's have no LF yet: each is the issue's alone.
+        self.add(dispatch.NAME, json.dumps(logged_run("b" * 32, 2, kind="idleq", tags={"issue": "7"})).encode())
+        written = json.dumps(hooked(3, "", HERE, name="Write", target="a.py")).encode()
+        self.add(gatelog.SESSIONS, b"\xff torn\n" + written)
+        # A stub of a run still held, tied by its branch alone, and a line of the stubs that is no record.
+        stub = {key: value for key, value in logged_run("c" * 32, 4).items() if key in dispatch.STUB_KEYS}
+        self.write(dispatch.STUBS, stub)
+        self.add(dispatch.STUBS, b"not a record\n")
+        code, out, err = self.both()
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"(?m)^trace +idleq +claude +claude-model +1 +0 +0  unknown$")
+        self.assertRegex(out, r"(?m)^pull request +pr-text +claude +claude-model +2 +0 +0  4, partial: 1 run")
+        self.assertRegex(out, r"(?m)^build +session +claude +not given +1 +1 +0$")
+        self.assertEqual([line.split(":")[0] for line in err.splitlines()], ["dispatch", "gatelog"])
+        self.assertIn(dispatch.STUBS.format(month="2026-06"), err.splitlines()[0])
+        # Once the LF is written the same records are rows of the index, and the report is the same.
+        for name in (dispatch.NAME, gatelog.SESSIONS):
+            self.add(name, b"\n")
+        self.assertEqual(self.both()[1], out)
+
+    def test_overlapping_runs_an_early_span_two_issues_one_agent_and_a_late_record_agree(self) -> None:
+        tags = {"review": "r1", "round": "1"}
+        self.write(
+            "o2-review-{month}.jsonl",
+            {"at": at(20), "kind": "reading", "review": "r1", "issue": 7, "vendor": "chatgpt", "model": "m",
+             "status": "ok", "runs": ["r" * 32]},
+            {"at": at(21), "kind": "reading", "review": "r2", "issue": 8, "vendor": "chatgpt", "model": "m",
+             "status": "ok", "runs": ["s" * 32]},
+        )
+        self.write(
+            dispatch.NAME,
+            logged_run("a" * 32, 10),
+            # Issue 8's run and a run of no issue, at the same time as issue 7's.
+            logged_run("b" * 32, 11, tags={"branch": "8-other"}, worktree=THERE),
+            logged_run("c" * 32, 11, kind="readtrial", tags={}, vendor="chatgpt", usage={"total_tokens": 3}),
+            # A run of no issue that began long before the window and ended inside it.
+            logged_run(
+                "d" * 32, 12, kind="readtrial", tags={}, vendor="chatgpt", seconds=86_400.0, usage={"total_tokens": 9}
+            ),
+            # A run that ended before the window began: outside it, whatever its id.
+            logged_run("e" * 32, 1, kind="readtrial", tags={}),
+            logged_run("s" * 32, 19, kind="review", tags={"review": "r2", "round": "1"}, vendor="chatgpt", model="m"),
+            # Issue 7's review run, released after the runs that ended later.
+            logged_run("r" * 32, 18, kind="review", tags=tags, vendor="chatgpt", model="m", usage={"total_tokens": 7}),
+        )
+        self.write(
+            gatelog.SESSIONS,
+            hooked(9, "", HERE, name="Write", target="a.py"),
+            # One native subagent whose records name issues 7 and 8: each record goes by its own worktree.
+            hooked(10, "x1", HERE),
+            hooked(11, "x1", THERE),
+            hooked(12, "x1", ""),
+            # Its first model is given before the window by its session's start.
+            {"at": at(2), "kind": "session", "phase": "start", "tool": "claude", "session": "s1", "model": "model-a",
+             "worktree": HERE},
+            # A worker's read in the window, joined to no run in the log; and a record whose time does not read.
+            hooked(13, "", "", worker=True, dispatch_id="z" * 32),
+            hooked(14, "", "", at="whenever"),
+        )
+        self.write(
+            gatelog.NAME,
+            {"at": at(15), "kind": "verify", "issue": 7, "branch": "7-sample", "result": "pass", "focused": True},
+            {"at": at(16), "kind": "verify", "issue": None, "branch": "main", "result": "fail"},
+            {"at": at(59), "kind": "verify", "issue": None, "branch": "main", "result": "fail"},
+        )
+        out = self.report()
+        self.assertIn("model runs: 2 (readtrial 2), tokens 12", out)
+        self.assertIn("native subagents' records: 1, of 1 subagent(s), 1 of which name two or more", out)
+        self.assertIn("workers' hook records joined to no run in the log: 1", out)
+        self.assertIn("verify runs on no issue's branch: 1", out)
+        self.assertRegex(out, r"(?m)^review +bug-reviewer +chatgpt +m +1 +0 +0  7$")
+
+    def test_a_sessions_model_given_before_the_window_and_a_hook_record_out_of_time_are_followed(self) -> None:
+        # The session began outside the issue's worktree, and gave its model then: no record of the issue, and before
+        # the window. Its own write in issue 7's worktree later takes that model.
+        start = {"at": at(1), "kind": "session", "phase": "start", "tool": "claude", "session": "s1"}
+        start |= {"model": "model-a", "worktree": ROOT}
+        self.write(gatelog.SESSIONS, start, hooked(20, "", HERE, name="Write", target="a.py"))
+        # Issue 7's run, whose worker also read in issue 8's worktree at a time that does not read: the run is tied
+        # to two issues, so it is no one issue's.
+        self.write(dispatch.NAME, logged_run("a" * 32, 20, worktree=HERE, tags={}, kind="readtrial"))
+        self.write(gatelog.SESSIONS, hooked(0, "", THERE, worker=True, dispatch_id="a" * 32, at="whenever"))
+        out = self.report()
+        self.assertRegex(out, r"(?m)^build +session +claude +model-a +1 +1 +0$")
+        self.assertIn("model runs: 1 (readtrial 1)", out)
+
+    def test_a_line_written_over_in_place_past_the_guard_is_read_again(self) -> None:
+        # A session log longer than both ends the guard reads. In its middle, the issue's one record is by subagent x1;
+        # x1 and x9 each made two more records, in no worktree.
+        filler = [hooked(1, "", ROOT, call=f"filler-{n}") for n in range(120)]
+        others = [hooked(10, "x1", ""), hooked(11, "x1", ""), hooked(12, "x9", ""), hooked(13, "x9", "")]
+        self.write(gatelog.SESSIONS, *filler[:60], hooked(9, "x1", HERE), *others, *filler[60:])
+        self.assertRegex(self.report(), r"(?m)^build +reader +claude +claude-model +1 +3 +0$")
+        path = self.logs / gatelog.SESSIONS.format(month="2026-06")
+        data = path.read_bytes()
+        self.assertGreater(len(data), 3 * 4096)
+        # The record is written over in place, as by x9: the same size, the same file. Its index row still names x1,
+        # whose records the report no longer needs; it needs x9's, which only the line's digest says to look for.
+        line = json.dumps(hooked(9, "x1", HERE)).encode()
+        at = data.index(line)
+        path.write_bytes(data[:at] + line.replace(b"x1", b"x9") + data[at + len(line) :])
+        self.assertRegex(self.both(rebuilt=True)[1], r"(?m)^build +reader +claude +claude-model +1 +3 +0$")
+
+    def test_an_issue_row_whose_place_the_index_lost_is_built_again(self) -> None:
+        self.write(dispatch.NAME, logged_run("a" * 32, 1))
+        first = self.report()
+        with contextlib.closing(sqlite3.connect(self.logs / dispatch.INDEX)) as db:
+            db.execute("UPDATE places SET start = start + 1")
+            db.commit()
+        self.assertEqual(self.both(rebuilt=True)[1], first)
+
+    def test_an_issue_row_moved_to_another_record_is_built_again(self) -> None:
+        self.write(dispatch.NAME, logged_run("a" * 32, 1), logged_run("b" * 32, 2, tags={"branch": "8-other"}))
+        first = self.report()
+        with contextlib.closing(sqlite3.connect(self.logs / dispatch.INDEX)) as db:
+            # Issue 7's row now names issue 8's run: a place that holds a record, whose line's digest is right.
+            other = db.execute("SELECT start FROM named WHERE issue = 8").fetchone()[0]
+            db.execute("UPDATE named SET start = ? WHERE issue = 7", (other,))
+            db.commit()
+        self.assertEqual(self.both(rebuilt=True)[1], first)
+
+    def test_a_held_run_that_ends_while_the_index_is_read_comes_with_its_workers_records_or_not_at_all(self) -> None:
+        self.write(dispatch.NAME, logged_run("a" * 32, 1))
+        self.both()
+        real = dispatch._refresh
+
+        def refresh(db: object, log: str, paths: list[Path]) -> object:
+            ended = real(db, log, paths)
+            if log == dispatch.SESSION_LOG:
+                # Once the session log is read, a run of issues 7 and 8 ends: its worker's record, then its stub.
+                self.write(gatelog.SESSIONS, hooked(2, "", THERE, worker=True, dispatch_id="b" * 32))
+                stub = {key: value for key, value in logged_run("b" * 32, 2).items() if key in dispatch.STUB_KEYS}
+                self.write(dispatch.STUBS, stub)
+            return ended
+
+        with mock.patch.object(dispatch, "_refresh", refresh):
+            code, out, _ = self.said("7")
+        self.assertEqual(code, 0)
+        # Neither is read: the stubs were read before the session log, as a scan reads them.
+        self.assertRegex(out, r"(?m)^pull request +pr-text +claude +claude-model +1 +0 +0 ")
+        # Read now, the run is no one issue's: its worker read in issue 8's worktree.
+        self.assertRegex(self.both()[1], r"(?m)^pull request +pr-text +claude +claude-model +1 +0 +0 ")
+
+    def test_a_hook_event_writes_no_index(self) -> None:
+        import hook
+
+        event = {"session_id": "s", "tool_name": "Read", "tool_use_id": "t", "tool_input": {"file_path": "a.py"},
+                 "cwd": str(dispatch.ROOT), "tool_response": {}}
+
+        def fire() -> None:
+            given = mock.patch.object(sys, "stdin", io.StringIO(json.dumps(event)))
+            with given, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(hook.main(["claude", "PostToolUse"]), 0)
+
+        index = self.logs / dispatch.INDEX
+        fire()
+        self.assertTrue(list(self.logs.glob("o2-session-*.jsonl")), "the hook wrote its record")
+        self.assertFalse(index.exists())
+        self.both()
+        held, when = index.read_bytes(), index.stat().st_mtime_ns
+        fire()
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), (held, when))
+
 
 class Reads(unittest.TestCase):
     """`--reads` over logs written by hand: each run beside the hook records that carry its id."""
@@ -1304,6 +1511,16 @@ class Index(unittest.TestCase):
             for log in (dispatch.RUN_LOG, dispatch.SESSION_LOG):
                 asked = db.execute(f"SELECT id, file, start, stop FROM {log}")
                 held[log] = sorted((made, names[file], start, stop) for made, file, start, stop in asked)
+            # The issue index, each key by its text: two builds may number the same keys otherwise. A text no row
+            # holds is not kept.
+            keys = dict(db.execute("SELECT key, text FROM keys"))
+            held["keys"] = sorted(keys.values())
+            held["places"] = sorted(
+                (names[file], start, stop, line, at, began, *(keys.get(key) for key in followed), of_session)
+                for file, start, stop, line, at, began, *followed, of_session in db.execute("SELECT * FROM places")
+            )
+            named = db.execute("SELECT * FROM named")
+            held["named"] = sorted((issue, names[file], start) for issue, file, start in named)
         return held
 
     def fresh(self) -> dict[str, list]:
@@ -1366,18 +1583,24 @@ class Index(unittest.TestCase):
         self.assertEqual(rows["files"], sorted(files))
         with contextlib.closing(sqlite3.connect(self.index)) as db:
             tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(tables, {"made", "files", "runs", "sessions"})
+        self.assertEqual(tables, {"made", "files", "runs", "sessions", "keys", "places", "named"})
+        # The issue index holds no text of a record but its keys: ids, a session's tool, and the run's review.
+        with contextlib.closing(sqlite3.connect(self.index)) as db:
+            texts = {text for (text,) in db.execute("SELECT text FROM keys")}
+        # Each review run here names no review, which groups it with a review log record named `None`.
+        self.assertEqual(texts, {RUN_A, RUN_AB, RUN_B, "None", "sclaude\0ss1"})
 
     def test_the_command_builds_refreshes_and_rebuilds_and_says_what_the_index_holds(self) -> None:
         self.three_runs()
         code, out = self.build()
         self.assertEqual(code, 0)
         self.assertIn(str(self.index), out)
-        self.assertRegex(out, r"run log\s+1 file\(s\),\s+[0-9,]+ bytes indexed,\s+3 record\(s\) with an id,\s+1 line")
-        self.assertRegex(out, r"session log\s+1 file\(s\),.*\s5 record\(s\) with an id,\s+1 line")
+        self.assertRegex(out, r"run log\s+1 file\(s\),\s+[0-9,]+ bytes indexed,\s+3 record\(s\),\s+1 line")
+        self.assertRegex(out, r"session log\s+1 file\(s\),.*\s6 record\(s\),\s+1 line")
+        self.assertRegex(out, r"review log\s+0 file\(s\),.*\s0 record\(s\),\s+0 line")
         first = self.rows()
         self.write(gatelog.SESSIONS, self.worker(RUN_B, "6"))
-        self.assertRegex(self.build()[1], r"session log.*\s6 record\(s\) with an id")
+        self.assertRegex(self.build()[1], r"session log.*\s7 record\(s\),")
         self.assertEqual(self.rows()[dispatch.RUN_LOG], first[dispatch.RUN_LOG])
         refreshed = self.rows()
         self.assertEqual(self.fresh(), refreshed)
@@ -1752,6 +1975,11 @@ class Index(unittest.TestCase):
         finally:
             sys.set_int_max_str_digits(digits)
         self.assertEqual(dispatch._decides(), stamp)
+        # The patterns that read an issue from a worktree, a tag and a branch decide the issue index's rows too.
+        commits = dispatch._commits()
+        for owner, name in ((dispatch, "ISSUE_WORKTREE"), (dispatch, "NUMBER"), (commits, "BRANCH")):
+            with self.subTest(name=name), mock.patch.object(owner, name, re.compile("another")):
+                self.assertNotEqual(dispatch._decides(), stamp)
 
     def test_a_failure_the_scan_meets_is_met_the_same_way_through_the_index(self) -> None:
         self.three_runs()
@@ -1785,6 +2013,237 @@ class Index(unittest.TestCase):
         self.path(dispatch.NAME).mkdir()
         failure = "PermissionError" if os.name == "nt" else "IsADirectoryError"
         self.assertEqual(self.both(RUN_A, answered=False)[0], failure)
+
+
+class Checks(unittest.TestCase):
+    """`--checks` over a gate log written by hand, whose trees are real trees of a scratch repository."""
+
+    def setUp(self) -> None:
+        held = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_")}
+        self.addCleanup(lambda: os.environ.update(held))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        self.root, self.logs = folder / "repo", folder / "logs"
+        self.root.mkdir()
+        self.logs.mkdir()
+        self.git("init", "-q")
+        self.enterContext(mock.patch.object(gatelog, "log_dir", return_value=self.logs))
+        self.enterContext(mock.patch.object(gatelog, "_sweep"))
+        self.enterContext(mock.patch.object(dispatch, "ROOT", self.root))
+        self.minute = 0
+        self.lines: list[dict] = []
+
+    def git(self, *args: str) -> str:
+        done = launch.run(["git", *args], cwd=self.root, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    def tree(self, named: dict[str, str] | None = None, **files: str) -> str:
+        """The tree of the scratch repository holding these files under docs/: each of `named` by its name, and
+        each `name_ext` of `files` as `name.ext`."""
+        for name in [path for path in self.root.rglob("*") if ".git" not in path.parts and path.is_file()]:
+            name.unlink()
+        files = {name.replace("_", "."): body for name, body in files.items()} | (named or {})
+        for name, body in files.items():
+            path = self.root / "docs" / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        self.git("add", "--all")
+        return self.git("write-tree")
+
+    def verify(self, issue: int | None, tree: str, steps: dict[str, tuple[str, float]], **more: object) -> str:
+        """A verify run on issue `issue`'s branch, its steps each `name: (result, seconds)`; gives its id."""
+        self.minute += 1
+        made = f"v{self.minute:03d}"
+        notes = [{"name": name, "result": result, "seconds": took} for name, (result, took) in steps.items()]
+        branch = f"{issue}-work" if issue else "main"
+        self.lines.append(
+            {"at": at(self.minute), "kind": "verify", "run": made, "branch": branch, "issue": issue, "tree": tree,
+             "result": "fail" if any(r == "fail" for r, _ in steps.values()) else "pass", "steps": notes} | more
+        )
+        return made
+
+    def check(
+        self, parent: str, rules: list[str], found: list[tuple[str, str]], result: str = "", **more: object
+    ) -> None:
+        """A check run under the verify run `parent`, and a hit record for each `(rule, path)` it `found`."""
+        self.minute += 1
+        verify = next(line for line in self.lines if line.get("run") == parent)
+        made = f"c{self.minute:03d}"
+        self.lines.append(
+            {"at": at(self.minute), "kind": "check", "run": made, "parent": parent, "branch": verify["branch"],
+             "issue": verify["issue"], "result": result or ("fail" if found else "pass"), "seconds": 2.0,
+             "rules": rules, "hits": len(found)} | more
+        )
+        for rule, path in found:
+            hit = {"at": at(self.minute), "kind": "hit", "run": made, "rule": rule, "path": path, "line": 1}
+            self.lines.append(hit)
+
+    def report(self) -> str:
+        with (self.logs / gatelog.NAME.format(month="2026-06")).open("w", encoding="utf-8") as log:
+            log.writelines(json.dumps(line) + "\n" for line in self.lines)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(dispatch.checks([]), 0)
+        return out.getvalue()
+
+    def test_slow_checks_count_only_steps_that_ran_to_their_end_and_focused_runs_apart(self) -> None:
+        tree = self.tree(a_md="one\n")
+        for took in (100.0, 200.0, 300.0):
+            self.verify(None, tree, {"tooltest": ("pass", took)})
+        # A run stopped from the keyboard keeps the seconds until the stop: never a step's time.
+        self.verify(None, tree, {"tooltest": ("unfinished", 2.0)}, result="unfinished")
+        self.verify(None, tree, {"tooltest": ("pass", 9.0)}, focused=True)
+        said = self.report()
+        self.assertRegex(said, r"(?m)^tooltest +3 +200\.00 +300\.00 +300\.00$")
+        self.assertRegex(said, r"(?m)^focused tooltest +1 +9\.00 +9\.00 +9\.00$")
+        self.assertLess(said.index("\ntooltest"), said.index("\nfocused tooltest"))
+
+    def test_repeated_failures_and_mixed_results_on_one_tree_are_listed_with_no_cause(self) -> None:
+        first, second, third = self.tree(a_md="one\n"), self.tree(a_md="two\n"), self.tree(a_md="three\n")
+        # tooltest fails on two trees: a repeated failure. On the first it also passed: possibly flaky.
+        self.verify(5, first, {"tooltest": ("fail", 1.0)})
+        self.verify(5, first, {"tooltest": ("pass", 1.0)})
+        self.verify(6, second, {"tooltest": ("fail", 1.0)})
+        # A focused pass and a full failure on one tree ran different tests: no mixed result.
+        self.verify(6, second, {"harness": ("pass", 1.0)}, focused=True)
+        self.verify(6, second, {"harness": ("fail", 1.0)})
+        # A rule that hit on one tree and not on it later is mixed; a check whose hit is lost says neither.
+        hit = self.verify(7, first, {"harness": ("pass", 1.0)})
+        self.check(hit, ["glossary-word"], [("glossary-word", "docs/a.md")])
+        quiet = self.verify(7, first, {"harness": ("pass", 1.0)})
+        self.check(quiet, ["glossary-word"], [])
+        lost = self.verify(8, third, {"harness": ("pass", 1.0)})
+        self.check(lost, ["prose-budget"], [("prose-budget", "docs/a.md")], hits=2)
+        later = self.verify(8, third, {"harness": ("pass", 1.0)})
+        self.check(later, ["prose-budget"], [])
+        said = self.report()
+        repeated = said[said.index("repeated failures") : said.index("possibly flaky")]
+        self.assertIn("step tooltest: 2 failure(s), 2 tree(s), 2 issue(s)", repeated)
+        self.assertNotIn("harness", repeated)
+        self.assertNotIn("glossary-word", repeated)
+        self.assertIn("1 check run(s) whose hits are not each in the log once, and 0 hit(s) joined to no", repeated)
+        flaky = said[said.index("possibly flaky") : said.index("earlier fixes")]
+        self.assertIn(f"step tooltest on tree {first[:12]}: 1 passed, 1 failed (#5)", flaky)
+        self.assertIn(f"rule glossary-word on tree {first[:12]}: 1 passed, 1 failed (#7)", flaky)
+        self.assertNotIn("harness", flaky)
+        self.assertNotIn("prose-budget", flaky)
+        self.assertNotIn(second[:12], flaky)
+        self.assertNotIn(third[:12], flaky)
+
+    def test_an_earlier_fix_needs_a_later_run_with_no_hit_and_the_file_changed_between_the_trees(self) -> None:
+        hit_tree = self.tree(a_md="one\n", b_md="one\n")
+        fixed_tree = self.tree(a_md="two\n", b_md="one\n")
+        other_tree = self.tree(a_md="one\n", b_md="two\n")
+        rules = ["glossary-word", "prose-budget"]
+        # Issue 5 hit docs/a.md, and a later run on its branch, on a tree where that file changed, had no hit there.
+        self.check(self.verify(5, hit_tree, {"harness": ("fail", 1.0)}), rules, [("glossary-word", "docs/a.md")])
+        self.check(self.verify(5, fixed_tree, {"harness": ("pass", 1.0)}), rules, [])
+        # Issue 6 hit it too, and its later pass was on a tree where docs/a.md did not change: no cause.
+        self.check(self.verify(6, hit_tree, {"harness": ("fail", 1.0)}), rules, [("glossary-word", "docs/a.md")])
+        self.check(self.verify(6, other_tree, {"harness": ("pass", 1.0)}), rules, [])
+        # Issue 7 hit it and fixed it on its own branch, then hits it last: the failure that recurs. Its own fix is
+        # not the earlier fix of another issue.
+        self.check(self.verify(7, hit_tree, {"harness": ("fail", 1.0)}), rules, [("glossary-word", "docs/a.md")])
+        self.check(self.verify(7, fixed_tree, {"harness": ("pass", 1.0)}), rules, [])
+        self.check(self.verify(7, hit_tree, {"harness": ("fail", 1.0)}), rules, [("glossary-word", "docs/a.md")])
+        # prose-budget at docs/b.md: issue 8's later run with no hit ended unfinished, and issue 9's later pass was on
+        # a tree git does not have. Neither shows a fix.
+        self.check(self.verify(8, hit_tree, {"harness": ("fail", 1.0)}), rules, [("prose-budget", "docs/b.md")])
+        self.check(self.verify(8, other_tree, {"harness": ("pass", 1.0)}), rules, [], result="unfinished")
+        self.check(self.verify(9, hit_tree, {"harness": ("fail", 1.0)}), rules, [("prose-budget", "docs/b.md")])
+        self.check(self.verify(9, "f" * 40, {"harness": ("pass", 1.0)}), rules, [])
+        self.check(self.verify(10, hit_tree, {"harness": ("fail", 1.0)}), rules, [("prose-budget", "docs/b.md")])
+        said = self.report()
+        fixes = said[said.index("earlier fixes") :]
+        self.assertIn("rule glossary-word at docs/a.md: hit on 3 issues, latest on #7", fixes)
+        self.assertIn(
+            f"earlier fix on #5: check c002 on tree {hit_tree[:12]} hit; check c004 on tree {fixed_tree[:12]} ran the"
+            " rule with no hit there; the file changed between them",
+            fixes,
+        )
+        self.assertIn("rule prose-budget at docs/b.md: hit on 3 issues, latest on #10", fixes)
+        # Issue 8's run is never taken for a fix; issue 9's says no cause, since git cannot compare the trees.
+        self.assertIn("no cause shown: a later run on #9 had no hit there", fixes)
+        self.assertNotIn("earlier fix on #8", fixes)
+        self.assertNotIn("earlier fix on #9", fixes)
+        self.assertNotIn("earlier fix on #6", fixes)
+        self.assertNotIn("earlier fix on #7", fixes)
+
+    def test_a_later_run_is_found_by_its_time_and_the_latest_hit_with_no_cause_is_the_one_said(self) -> None:
+        hit_tree = self.tree(a_md="one\n")
+        fixed_tree = self.tree(a_md="two\n")
+        rule, hit = ["glossary-word"], [("glossary-word", "docs/a.md")]
+        # Issue 5's hit was spooled and swept in after the clean check that followed it: later in time, earlier in
+        # the log.
+        self.check(self.verify(5, fixed_tree, {"harness": ("pass", 1.0)}), rule, [])
+        self.check(self.verify(5, hit_tree, {"harness": ("fail", 1.0)}), rule, hit)
+        for line in self.lines[-3:]:
+            line["at"] = at(0)
+        self.check(self.verify(9, hit_tree, {"harness": ("fail", 1.0)}), rule, hit)
+        fixes = self.report().split("earlier fixes", 1)[1]
+        self.assertIn(f"earlier fix on #5: check c004 on tree {hit_tree[:12]} hit; check c002 on tree", fixes)
+
+    def test_of_two_earlier_hits_with_no_cause_the_latest_is_said(self) -> None:
+        hit_tree, other_tree = self.tree(a_md="one\n", b_md="one\n"), self.tree(a_md="one\n", b_md="two\n")
+        rule, hit = ["glossary-word"], [("glossary-word", "docs/a.md")]
+        for issue in (5, 6):
+            self.check(self.verify(issue, hit_tree, {"harness": ("fail", 1.0)}), rule, hit)
+            self.check(self.verify(issue, other_tree, {"harness": ("pass", 1.0)}), rule, [])
+        self.check(self.verify(7, hit_tree, {"harness": ("fail", 1.0)}), rule, hit)
+        fixes = self.report().split("earlier fixes", 1)[1]
+        self.assertIn("no cause shown: a later run on #6 had no hit there", fixes)
+        self.assertNotIn("#5", fixes)
+
+    def test_a_check_with_no_id_or_no_count_of_hits_says_neither_a_hit_nor_none(self) -> None:
+        tree = self.tree(a_md="one\n")
+        rule = ["glossary-word"]
+        self.check(self.verify(5, tree, {"harness": ("pass", 1.0)}), rule, [("glossary-word", "docs/a.md")])
+        # Its hit's record is lost; so is the other's, which has no id to be named by.
+        self.check(self.verify(5, tree, {"harness": ("pass", 1.0)}), ["glossary-word"], [], result="fail")
+        del self.lines[-1]["hits"]
+        self.check(self.verify(5, tree, {"harness": ("pass", 1.0)}), ["glossary-word"], [], result="fail", run="")
+        said = self.report()
+        self.assertNotIn("rule glossary-word on tree", said)
+        self.assertIn("2 check run(s) whose hits are not each in the log once, and 0 hit(s)", said)
+
+    def test_a_hit_whose_time_does_not_read_is_ordered_by_its_place_and_an_unfinished_check_is_no_partial(self) -> None:
+        hit_tree, other_tree = self.tree(a_md="one\n", b_md="one\n"), self.tree(a_md="one\n", b_md="two\n")
+        rule, hit = ["glossary-word"], [("glossary-word", "docs/a.md")]
+        for issue in (5, 6):
+            self.check(self.verify(issue, hit_tree, {"harness": ("fail", 1.0)}), rule, hit)
+            if issue == 6:
+                for line in self.lines[-3:]:
+                    line["at"] = "whenever"
+            self.check(self.verify(issue, other_tree, {"harness": ("pass", 1.0)}), rule, [])
+        self.check(self.verify(7, hit_tree, {"harness": ("fail", 1.0)}), rule, hit)
+        # A check stopped from the keyboard records no hits: it is neither evidence nor a check with hits lost.
+        self.check(self.verify(7, hit_tree, {"harness": ("pass", 1.0)}), rule, [], result="unfinished")
+        del self.lines[-1]["hits"]
+        said = self.report()
+        fixes = said.split("earlier fixes", 1)[1]
+        self.assertIn("no cause shown: a later run on #6 had no hit there", fixes)
+        self.assertNotIn("check run(s) whose hits are not each in the log once", said)
+
+    def test_a_path_is_a_files_name_and_no_pattern(self) -> None:
+        first = self.tree({"[ab].md": "kept\n", "a.md": "one\n"})
+        then = self.tree({"[ab].md": "kept\n", "a.md": "two\n"})
+        rule, hit = ["glossary-word"], [("glossary-word", "docs/[ab].md")]
+        self.check(self.verify(5, first, {"harness": ("fail", 1.0)}), rule, hit)
+        self.check(self.verify(5, then, {"harness": ("pass", 1.0)}), rule, [])
+        self.check(self.verify(6, first, {"harness": ("fail", 1.0)}), rule, hit)
+        fixes = self.report().split("earlier fixes", 1)[1]
+        self.assertIn("no cause shown: a later run on #5", fixes)
+        self.assertNotIn("earlier fix on", fixes)
+
+    def test_a_later_pass_alone_is_no_fix(self) -> None:
+        hit_tree = self.tree(a_md="one\n", b_md="one\n")
+        other_tree = self.tree(a_md="one\n", b_md="two\n")
+        rule, hit = ["glossary-word"], [("glossary-word", "docs/a.md")]
+        self.check(self.verify(5, hit_tree, {"harness": ("fail", 1.0)}), rule, hit)
+        self.check(self.verify(5, other_tree, {"harness": ("pass", 1.0)}), rule, [])
+        self.check(self.verify(6, hit_tree, {"harness": ("fail", 1.0)}), rule, hit)
+        fixes = self.report().split("earlier fixes", 1)[1]
+        self.assertIn("no cause shown: a later run on #5 had no hit there, and the file did not change", fixes)
+        self.assertNotIn("earlier fix on", fixes)
 
 
 class Sandbox(unittest.TestCase):
