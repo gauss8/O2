@@ -102,7 +102,9 @@ What a tool does, in its module docstring, its manual:
 - `tools/land.py` — the push agent: the pull request, the review's comments, the squash merge, the
   clean-up, what it leaves alone.
 - `tools/dispatch.py` — a model run: each CLI's flags, a worker's reads, its copy and its limit, the run
-  log, held runs, reads by model run (`--reads`), the reads index (`--index`), the passages index (`--passages`, with `--rebuild`) and the usage report for one issue (`--issue`).
+  log, held runs, reads by model run (`--reads`), the reads index and in its file the issue index (`--index`), the
+  passages index (`--passages`, with `--rebuild`), the usage report for one issue (`--issue`, through the issue
+  index), and the gate log's slow, repeated and possibly flaky checks with earlier fixes (`--checks`).
 - `tools/hook.py` — the hook adapter: what each CLI's event becomes in the session log; and in Claude Code the
   guard on what a worker a lead starts may change, and on every agent's foreground wait by sleeping, in a loop or
   over 10 seconds (`foreground-sleep`). `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` are the wiring.
@@ -155,7 +157,8 @@ What was ruled, studied and planned:
 - `docs/research/` — dated studies. For the harness: `2026-12-06-three-vendor-orchestrator.md`,
   `2026-12-06-ai-rust-tendencies.md`, `2026-12-06-rust-stack-facts.md`, `2026-12-15-reviewer-tries.md`,
   `2026-12-18-harness-cut.md`, `2026-12-19-reads-index.md`, the reads index's cost by a scan and through it
-  (#270), and `2026-12-19-passage-lookup.md`, the `cite` verb beside `about` and `find` on ten questions, and its
+  (#270), `2026-12-20-issue-index.md`, the usage report's cost by a scan and through the issue index (#313), and
+  `2026-12-19-passage-lookup.md`, the `cite` verb beside `about` and `find` on ten questions, and its
   cost (#271). `2026-12-18-harness-cut.md` holds what this file held on that day that no owner does: what each build
   tried, measured and saw; the plans and their reasons, among them the audit toolset, the slow tier, the two
   axes of tier and vendor, the build order as it stood and the crates the layout assumes; and "Not checked" as

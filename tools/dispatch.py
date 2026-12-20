@@ -11,15 +11,19 @@ Usage, from the repo root:
                                         answer names. FILE is a person's list to hold them against. The run's
                                         records are found through the reads index; `--scan` reads every log
     python tools/dispatch.py --index [--rebuild]
-                                        build the reads index, or bring it up to the logs, and print what it
-                                        holds, in counts; `--rebuild` empties it first
+                                        build the reads index, or bring it up to the four logs, and print what
+                                        it holds, in counts; `--rebuild` empties it first
     python tools/dispatch.py --passages [--rebuild]
                                         build the lookup's passages index for this checkout, or bring it up to
                                         its files, and print what it holds, in counts; `--rebuild` empties it
                                         first
-    python tools/dispatch.py --issue NN what issue NN's work used, from its first record through its landing:
+    python tools/dispatch.py --issue NN [--scan]
+                                        what issue NN's work used, from its first record through its landing:
                                         model runs and their tokens, and the work no hook counts tokens for,
-                                        by stage, role, vendor and model. Counts alone
+                                        by stage, role, vendor and model. Counts alone. Its records are found
+                                        through the reads index; `--scan` reads every log
+    python tools/dispatch.py --checks   from the gate log: slow checks, repeated failures, possibly flaky
+                                        checks, and for a failure that recurs, an earlier fix and its evidence
 
 Every run of a vendor's model by a harness tool goes through `run()`, so one log shows what each vendor and
 model did. tools/council.py is its first caller.
@@ -163,20 +167,25 @@ not known.
 
 The reads index (#270) says where one run's records are, so that `--reads ID` opens those and not every month of
 both logs. It gives the report `--reads ID --scan` gives, with the same lines on stderr and the same exit;
-docs/research/2026-12-19-reads-index.md has what each costs. `--reads` alone and `--issue` read no index. The
+docs/research/2026-12-19-reads-index.md has what each costs. `--reads` alone and `--checks` read no index. The
 index is a SQLite file beside the logs, `o2-reads.sqlite`, one for every worktree, made by the first `--reads ID`
-or by `--index`. It is a cache and no history: the logs stay the record, and the file may be deleted at any time.
-It holds, for each file of the run log and the session log, a checkpoint: how far the file is indexed, how many
-lines up to there were no record, and a digest of its first bytes and of its last bytes before that point. For
-each record with a `dispatch_id` it holds the id, the file and the two offsets `gatelog.located()` gave its line.
-It holds no prompt, answer, target, pattern or any other field of a record.
+or `--issue NN`, or by `--index`. It is a cache and no history: the logs stay the record, and the file may be
+deleted at any time. It holds, for each file of the run log, the session log, the review log and the gate log, a
+checkpoint: how far the file is indexed, how many lines up to there were no record, and a digest of its first
+bytes and of its last bytes before that point. For each record of the run log and the session log with a
+`dispatch_id` it holds the id, the file and the two offsets `gatelog.located()` gave its line. The issue index
+(#313), in the same file, holds every record of the four logs by its file and offsets, with a digest of its line,
+its time, the issues it names on its own, and the keys `--issue NN` follows from one record to another: a run's
+id, a review's id, a session's tool and id, and a native subagent's. It holds no prompt, answer, target, pattern,
+path or any other field of a record. No hook reads or writes the index: only the commands above that use it.
 
 Each use brings the index up to the logs first, in one transaction: a file's new bytes are read from its
 checkpoint and each whole line is indexed; a file shorter than its checkpoint, or whose digest no longer matches,
 is read again from its start; a file that is gone is forgotten. A last line with no LF yet is put in no table, and
 is read each time as a scan reads it, until its end is written. Each place the index then gives is held to the
 logs before it is used: its file is one this report reads, its bytes are one whole line, and that line is a
-record with the id asked for. An index with a place that fails is built again from nothing, once, where it is, and
+record with the id asked for, or for the issue index, a line whose digest is the one kept. An index with a place
+that fails is built again from nothing, once, where it is, and
 a file that is no database is deleted and built again, once. The index also keeps a digest of the code that
 decides its rows (`_decides()`), and one made by a worktree whose tools differ there is built again. When another
 process holds the index for longer than INDEX_WAIT, or this one may not write the file, as in a sandbox that
@@ -185,15 +194,23 @@ in memory. When no index can give the report the logs are scanned, and nothing i
 scan's either way, and `--index` says what is wrong with an index.
 
 What the digest does not see: bytes changed in place in a file whose size, first GUARD_HEAD bytes and last
-GUARD_TAIL bytes before its checkpoint all stay as they were. The session log's writer only ever adds at the
-end. The run log's is Python's append mode, whose write on Windows is a move to the end and then a write, so a
-second process's record can land on one just written: the run log's digest reaches back further for that, and
-`--index --rebuild` builds the index from nothing.
+GUARD_TAIL bytes before its checkpoint all stay as they were. The session log's and the gate log's writer only
+ever adds at the end. The run log's is Python's append mode, and the review log's a move to the end and then a
+write, so a second process's record can land on one just written: those two logs' digests reach back further for
+that, and `--index --rebuild` builds the index from nothing.
 
-`--issue NN` reads the run log, the session log, the gate log and the review log, and starts no model. It prints
-counts, kinds, briefs, vendors and models, never a prompt, an answer, a path or a search pattern. Which records
-are the issue's follows the rules below: each rule gives a record a set of issues, and a record is NN's when
-that set is NN alone.
+`--issue NN` reads the run log with the held runs' stubs, the session log, the review log and the gate log, and
+starts no model. Through the issue index it reads only the records that can change its report, and gives the
+report `--issue NN --scan` gives, with the same lines on stderr: `_issue_indexed()` has the three steps that find
+them. The report over them is the scan's because every record a rule below ties to NN names NN on its own, or is
+reached from one that does by a run's id, a review's id or a native subagent; every group a rule reads whole (a
+run's copies and its worker's records, a review's runs and records, a subagent's records, a session's start and
+models) is taken whole; every count of records tied to no one issue is limited to the window, whose every record
+is taken; each held stub and each last line with no LF is taken, the stubs read where a scan reads them, after the
+run log and before the session log; and each log keeps its order. It falls back to
+the scan as `--reads ID` does. It prints counts, kinds, briefs, vendors and models, never a prompt, an answer, a
+path or a search pattern. Which records are the issue's follows the rules below: each rule gives a record a set of
+issues, and a record is NN's when that set is NN alone.
 
     a model run    its tags (`idleq`: `issue`; `pr-text`: `branch`; `review`: the issue the review log gives
                    its review id, or for an older review that names none, the issues its runs' worktrees
@@ -247,6 +264,29 @@ native subagent's or a session's record, a worker's hook record joined to no run
 issue's branch. A count it could add to says `partial`, the token total among them. The landing is the first commit
 on origin/main whose subject starts `Issue #NN:`; a record a rule ties to the issue after it is still the issue's.
 
+`--checks` reads the whole gate log by a scan: it reads every record, so an index could only add its own cost. It
+starts no model, judges nothing and claims no cause, and like `--reads ID` it is for the terminal: it prints step
+names, rule ids, ids and short hashes of trees, seconds, issues and the paths hits name. A step or a check run
+counts only when it ran to its end, `pass` or `fail`; a check run says whether a rule hit only when it has an id
+of its own, counts its hits, and as many hit records name it as it counts (`gatelog.links()`), and the verify run
+that started it names its tree.
+
+    slow checks       each verify step, focused runs apart: its runs, median, p90 and longest seconds; and the
+                      check runs'
+    repeated failures each step and each rule that failed on two or more trees, with its failures, trees and
+                      issues
+    possibly flaky    each step, focused runs apart, and each rule, with both a pass and a failure on one tree. A
+                      check that reads more than the tree, as the commits or the advisory database, is listed the
+                      same: mixed results are no cause (Tyler, 2026-12-20)
+    earlier fixes     for each rule that hit one path on two or more issues' branches: going back from its latest
+                      hit, the first earlier hit on another issue's branch that a later check on that branch, on
+                      another tree, ran the rule after with no hit at that path, where `git diff` says the file
+                      differs between the two trees. Later is by the records' times, and by their places in the
+                      log only where a time does not read or two are the same, since a swept spool's record lands
+                      after later ones. That is the fix, with its issue and the two checks and trees.
+                      A later pass where the file did not change, or whose trees git no longer has, is said to show
+                      no cause: a later pass alone establishes none (Tyler, 2026-12-20)
+
 A dispatched worker cannot dispatch: `run()` refuses inside one, so a council seat cannot convene a council.
 """
 
@@ -270,6 +310,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
@@ -545,15 +586,20 @@ def sources() -> list[Path]:
     return [folder / FIRST, *sorted(folder.glob(NAME.format(month="*")))]
 
 
-def ended() -> list[dict]:
+def ended(paths: list[Path] | None = None) -> list[dict]:
     """Every run that has ended: each recorded run, then the stub of each held run whose record is not written yet.
+    `paths` are the run log's files when the caller has listed them.
 
     A stub has no prompt and no answer. This is the count of runs spent, which a held run must not leave short.
     """
-    logged = entries()
+    logged = records(sources() if paths is None else paths)
     written = {entry.get("dispatch_id") for entry in logged}
-    stubs = records(sorted(gatelog.log_dir().glob(STUBS.format(month="*"))))
-    return logged + [stub for stub in stubs if stub.get("dispatch_id") not in written]
+    return logged + [stub for stub in records(stub_sources()) if stub.get("dispatch_id") not in written]
+
+
+def stub_sources() -> list[Path]:
+    """The held runs' stubs' files, oldest first."""
+    return sorted(gatelog.log_dir().glob(STUBS.format(month="*")))
 
 
 def records(paths: list[Path]) -> list[dict]:
@@ -1696,14 +1742,21 @@ INDEX = "o2-reads.sqlite"
 INDEX_WAIT = 0.25
 # How much of a log a refresh reads at once, so that a build from nothing never holds a whole log.
 INDEX_CHUNK = 4 * 1024 * 1024
-# The index's two tables, each named for the log it indexes, and the reader that says a log's passed-over lines.
-RUN_LOG, SESSION_LOG = "runs", "sessions"
-READER = {RUN_LOG: "dispatch", SESSION_LOG: "gatelog"}
+# The four logs the index holds, in the order a report lists them, and the reader that says a log's passed-over
+# lines. The run log and the session log each have a table of their records' ids, named for the log, for `--reads`.
+RUN_LOG, SESSION_LOG, REVIEW_LOG, GATE_LOG = "runs", "sessions", "reviews", "gates"
+LOGS_INDEXED = (RUN_LOG, SESSION_LOG, REVIEW_LOG, GATE_LOG)
+READER = {RUN_LOG: "dispatch", SESSION_LOG: "gatelog", REVIEW_LOG: "dispatch", GATE_LOG: "gatelog"}
 # How many bytes at a log's start the guard is the digest of, and how many before its checkpoint. The run log's
-# reach is the longer: `_append()` writes it in Python's append mode, whose write on Windows is a move to the end
-# and then a write, so a second process's record can land on the start of a record just indexed.
+# reach and the review log's are the longer: `_append()` writes the one in Python's append mode, and tools/review.py
+# the other by a move to the end and then a write, so a second process's record can land on the start of a record
+# just indexed. tools/gatelog.py appends in one step.
 GUARD_HEAD = 4096
-GUARD_TAIL = {RUN_LOG: 1024 * 1024, SESSION_LOG: 4096}
+GUARD_TAIL = {RUN_LOG: 1024 * 1024, SESSION_LOG: 4096, REVIEW_LOG: 1024 * 1024, GATE_LOG: 4096}
+# The bytes of a record's line the index keeps a digest of, to hold the place to the line before it is used.
+LINE_DIGEST = 8
+# How many keys one query of the issue index asks for at once: SQLite caps a statement's parameters.
+KEYS_AT_ONCE = 500
 
 
 class Stale(Exception):
@@ -1724,23 +1777,42 @@ def index_path() -> Path:
 
 
 class _Logs:
-    """The files one `--reads ID` reads, by whichever way it comes to read them, the index or a scan.
+    """The files one report reads, by whichever way it comes to read them, the index or a scan.
 
     Each is listed as it is asked for, and the session log's are asked for once the run log is read: a worker's
     records are written before its run's, so a run that was read has its records in a file listed after. The
     spools are moved in before the session log is first listed, and once for the command: a sweep that fails
-    part-way puts its spool back, and a second sweep would move the same lines in again.
+    part-way puts its spool back, and a second sweep would move the same lines in again. `--issue NN`'s scan
+    moves them in a second time as it lists the gate log, and `gates_swept` says so: its index does the same.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, gates_swept: bool = False) -> None:
         self._swept = False
+        self._gates_swept = not gates_swept
+        # What is read once the run log is and before the session log is listed, as a scan reads the stubs.
+        self.before_sessions: Callable[[], None] | None = None
+
+    def listed(self, log: str) -> list[Path]:
+        """The files of one of the four logs, oldest first."""
+        if log == RUN_LOG:
+            return sources()
+        if log == SESSION_LOG:
+            if self.before_sessions is not None:
+                self.before_sessions()
+            swept, self._swept = self._swept, True
+            return gatelog.sources(gatelog.SESSIONS, sweep=not swept)
+        if log == REVIEW_LOG:
+            import review
+
+            return sorted(gatelog.log_dir().glob(review.LOG.format(month="*")))
+        swept, self._gates_swept = self._gates_swept, True
+        return gatelog.sources(gatelog.NAME, sweep=not swept)
 
     def runs(self) -> list[Path]:
-        return sources()
+        return self.listed(RUN_LOG)
 
     def sessions(self) -> list[Path]:
-        swept, self._swept = self._swept, True
-        return gatelog.sources(gatelog.SESSIONS, sweep=not swept)
+        return self.listed(SESSION_LOG)
 
 
 def _database(path: Path | None = None) -> sqlite3.Connection:
@@ -1788,17 +1860,34 @@ def _decides() -> str:
     """
     import hashlib
 
+    commits = _commits()
     deciding = (gatelog.located, gatelog._lines, gatelog._no_constant, _indexed_id, _refresh, _tables)
+    # And what decides a row of the issue index: the keys of a record, and the rules that read an issue from it.
+    deciding += (_keyed, _norm, _interned, _line_digest, _run_issues, _issues_named, _moment, _span, commits.issue_of)
+    patterns = f"{ISSUE_WORKTREE.pattern} {NUMBER.pattern} {commits.BRANCH.pattern} {LINE_DIGEST}"
     python = f"{sys.version} {sys.get_int_max_str_digits()} {sys.getrecursionlimit()}"
-    return hashlib.sha256(b"\0".join([python.encode(), *map(_source, deciding)])).hexdigest()
+    return hashlib.sha256(b"\0".join([python.encode(), patterns.encode(), *map(_source, deciding)])).hexdigest()
+
+
+def _commits() -> ModuleType:
+    """tools/check/commits.py, which owns how a branch names an issue; on the path from this module's start."""
+    import commits
+
+    return commits
 
 
 def _tables(db: sqlite3.Connection, stamp: str) -> None:
-    """Make the index's tables, unless the file holds them as made under the digest `stamp`."""
+    """Make the index's tables, unless the file holds them as made under the digest `stamp`.
+
+    `files` holds each log file's checkpoint. RUN_LOG and SESSION_LOG hold each record with a `dispatch_id` by that
+    id, for `--reads ID`. The issue index: `places` holds every record of the four logs, its line's digest, its
+    time, and the keys `--issue NN` follows from one record to the others it needs (`_keyed()`), each key as a
+    number that `keys` holds the text of; `named` holds each issue a record names on its own.
+    """
     if db.execute("SELECT count(*) FROM sqlite_master WHERE name = 'made'").fetchone()[0]:
         if db.execute("SELECT stamp FROM made").fetchall() == [(stamp,)]:
             return
-    for table in ("made", "files", RUN_LOG, SESSION_LOG):
+    for table in ("made", "files", RUN_LOG, SESSION_LOG, "places", "named", "keys"):
         db.execute(f"DROP TABLE IF EXISTS {table}")
     db.execute("CREATE TABLE made (stamp TEXT)")
     db.execute("INSERT INTO made VALUES (?)", (stamp,))
@@ -1811,6 +1900,19 @@ def _tables(db: sqlite3.Connection, stamp: str) -> None:
             f"CREATE TABLE {table} (id TEXT, file INTEGER, start INTEGER, stop INTEGER,"
             " PRIMARY KEY (id, file, start)) WITHOUT ROWID"
         )
+    db.execute("CREATE TABLE keys (key INTEGER PRIMARY KEY, text TEXT UNIQUE)")
+    db.execute(
+        "CREATE TABLE places (file INTEGER, start INTEGER, stop INTEGER, line BLOB, at REAL, began REAL,"
+        " made INTEGER, review INTEGER, session INTEGER, agent INTEGER, of_session INTEGER, PRIMARY KEY (file, start))"
+        " WITHOUT ROWID"
+    )
+    db.execute("CREATE TABLE named (issue, file INTEGER, start INTEGER)")
+    db.execute("CREATE INDEX named_issue ON named (issue)")
+    db.execute("CREATE INDEX named_place ON named (file)")
+    db.execute("CREATE INDEX places_at ON places (at)")
+    for key in ("made", "review", "agent"):
+        db.execute(f"CREATE INDEX places_{key} ON places ({key}) WHERE {key} IS NOT NULL")
+    db.execute("CREATE INDEX places_session ON places (session) WHERE of_session")
 
 
 def _guarded(log: str, opened: BinaryIO, done: int) -> tuple[bytes, bytes]:
@@ -1845,11 +1947,105 @@ def _indexed_id(log: str, entry: dict) -> str:
     return made
 
 
+def _line_digest(line: bytes) -> bytes:
+    """The digest a place keeps of its record's line, without its LF."""
+    import hashlib
+
+    return hashlib.blake2b(line, digest_size=LINE_DIGEST).digest()
+
+
+def _norm(value: object) -> str:
+    """A field of a key as text, the same for any two values Python takes as equal: a string as itself, every
+    number in one group, and null. A list or an object, which no dict of `--issue NN` can be keyed by, is Unindexed:
+    the scan meets it as it does."""
+    if isinstance(value, str):
+        return "s" + value
+    if value is None:
+        return "n"
+    if isinstance(value, (int, float)):
+        return "#"
+    raise Unindexed("a key of a record is a list or an object")
+
+
+@dataclass
+class _Keys:
+    """What `--issue NN` follows from one record to the others it needs, and where in time the record is.
+
+    `at` is its time, and for a run `began` the start of its span, as `_moment()` and `_span()` read them. `made` is
+    a run's `dispatch_id` as its record gives it, or a worker's when it carries one. `review` groups a review's runs
+    with the review log's records of it. `session` and `agent` group a session's records and a native subagent's.
+    `of_session` says a record is a session's start or model. `issues` are the issues the record names on its own.
+    """
+
+    at: float | None = None
+    began: float | None = None
+    made: str | None = None
+    review: str | None = None
+    session: str | None = None
+    agent: str | None = None
+    of_session: bool = False
+    issues: tuple = ()
+
+
+def _keyed(log: str, entry: dict) -> _Keys:
+    """The keys of one record of `log`, read by the very rules `--issue NN` reads it by. Raises Unindexed where
+    those rules fail on the record: the scan then meets the failure as it always has."""
+    try:
+        keys = _Keys(at=_moment(entry.get("at")))
+        if log == RUN_LOG:
+            made = entry.get("dispatch_id")
+            keys.made = made if isinstance(made, str) else None
+            keys.began = span[0] if (span := _span(entry)) else None
+            if entry.get("kind") == "review":
+                # A run looks its review up by this text, and a review's lead by `str(record["review"])`: "" and
+                # "None" are one group here, so that a run with no review named meets the records of either.
+                keys.review = str((entry.get("tags") or {}).get("review", "")) or "None"
+            keys.issues = tuple(sorted(_run_issues(entry, [], {}, _commits().issue_of)))
+        elif log == SESSION_LOG:
+            made = entry.get("dispatch_id")
+            keys.made = made if made and isinstance(made, str) else None
+            keys.session = _norm(entry.get("tool")) + "\0" + _norm(entry.get("session"))
+            if entry.get("agent"):
+                keys.agent = keys.session + "\0" + _norm(entry.get("agent"))
+            keys.of_session = entry.get("kind") == "session"
+            keys.issues = tuple(sorted(_issues_named(entry)))
+        elif log == REVIEW_LOG:
+            keys.review = str(entry.get("review")) or "None"
+            keys.issues = (entry["issue"],) if type(entry.get("issue")) is int else ()
+        else:
+            # A gate record is the issue its `issue` equals, as a number: true is 1 to Python, and 7.0 is 7.
+            issue = entry.get("issue")
+            keys.issues = (int(issue) if isinstance(issue, bool) else issue,) if isinstance(issue, (int, float)) else ()
+        for text in (keys.made, keys.review, keys.session, keys.agent):
+            if text is not None:
+                text.encode()
+        for issue in keys.issues:
+            if isinstance(issue, int) and not -(2**63) <= issue < 2**63:
+                raise Unindexed("an issue is a number SQLite cannot hold")
+    except Unindexed:
+        raise
+    except Exception as error:  # noqa: BLE001 - what fails here fails the scan too, which meets it as it always has
+        raise Unindexed(f"a record's keys cannot be read ({type(error).__name__})") from None
+    return keys
+
+
+def _interned(db: sqlite3.Connection, known: dict[str, int], text: str | None) -> int | None:
+    """The number of a key's text in `keys`, given it the first time it is asked for."""
+    if text is None:
+        return None
+    if text not in known:
+        found = db.execute("SELECT key FROM keys WHERE text = ?", (text,)).fetchone()
+        known[text] = found[0] if found else db.execute("INSERT INTO keys (text) VALUES (?)", (text,)).lastrowid
+    return known[text]
+
+
 def _unindex(db: sqlite3.Connection, file: int) -> None:
-    """Take one file's rows out of the index."""
-    for table in (RUN_LOG, SESSION_LOG):
+    """Take one file's rows out of the index, and each key's text that no row holds any longer."""
+    for table in (RUN_LOG, SESSION_LOG, "places", "named"):
         db.execute(f"DELETE FROM {table} WHERE file = ?", (file,))
     db.execute("DELETE FROM files WHERE file = ?", (file,))
+    held = " UNION ".join(f"SELECT {key} FROM places WHERE {key} IS NOT NULL" for key in FOLLOWED)
+    db.execute(f"DELETE FROM keys WHERE key NOT IN ({held})")
 
 
 def _refresh(db: sqlite3.Connection, log: str, paths: list[Path]) -> dict[str, tuple[int, list[tuple]]]:
@@ -1867,6 +2063,7 @@ def _refresh(db: sqlite3.Connection, log: str, paths: list[Path]) -> dict[str, t
     for name in set(known) - {path.name for path in paths}:
         _unindex(db, known[name][0])
     ends: dict[str, tuple[int, list[tuple]]] = {}
+    interned: dict[str, int] = {}
     for path in paths:
         row = known.get(path.name)
         try:
@@ -1896,8 +2093,20 @@ def _refresh(db: sqlite3.Connection, log: str, paths: list[Path]) -> dict[str, t
                     continue
                 lines, rest = rest[:whole], rest[whole:]
                 found, bad = gatelog.located(lines)
-                rows = [(_indexed_id(log, entry), file, done + start, done + stop) for start, stop, entry in found]
-                db.executemany(f"INSERT INTO {log} VALUES (?, ?, ?, ?)", [one for one in rows if one[0]])
+                if log in (RUN_LOG, SESSION_LOG):
+                    rows = [(_indexed_id(log, entry), file, done + start, done + stop) for start, stop, entry in found]
+                    db.executemany(f"INSERT INTO {log} VALUES (?, ?, ?, ?)", [one for one in rows if one[0]])
+                places, named = [], []
+                for start, stop, entry in found:
+                    keys = _keyed(log, entry)
+                    numbered = [_interned(db, interned, text) for text in (keys.made, keys.review, keys.session)]
+                    numbered.append(_interned(db, interned, keys.agent))
+                    line = _line_digest(lines[start:stop])
+                    place = (file, done + start, done + stop, line, keys.at, keys.began)
+                    places.append((*place, *numbered, keys.of_session))
+                    named += [(issue, file, done + start) for issue in keys.issues]
+                db.executemany("INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", places)
+                db.executemany("INSERT INTO named VALUES (?, ?, ?)", named)
                 rejected += bad
                 done += whole
                 head = head if len(head) == GUARD_HEAD else (head + lines[:GUARD_HEAD])[:GUARD_HEAD]
@@ -1909,13 +2118,14 @@ def _refresh(db: sqlite3.Connection, log: str, paths: list[Path]) -> dict[str, t
             last, bad = gatelog.located(rest)
             for _, _, entry in last:
                 _indexed_id(log, entry)
+                _keyed(log, entry)
             ends[path.name] = (rejected + bad, [(done + start, done + stop, entry) for start, stop, entry in last])
     return ends
 
 
 def _with_index(work: Callable, logs: _Logs, must_write: bool = False, empty: bool = False) -> object:
-    """Bring the index up to the logs, and give what `work(db, runs, sessions, ends)` gives of it: the two logs'
-    files as they were listed, and `ends`, what `_refresh()` gave for each.
+    """Bring the index up to the logs, and give what `work(db, files, ends)` gives of it: `files`, each log's
+    files as they were listed, by the log, and `ends`, what `_refresh()` gave for each file.
 
     The refresh and `work` are one transaction on the index's file. `BEGIN IMMEDIATE` lets one process refresh
     at a time: a second waits INDEX_WAIT for it, and then finds the checkpoints the first left. `empty` drops
@@ -1932,11 +2142,14 @@ def _with_index(work: Callable, logs: _Logs, must_write: bool = False, empty: bo
 
     def worked(db: sqlite3.Connection) -> object:
         _tables(db, stamp)
-        # The run log first, and the session log listed only then: `_Logs` has why.
-        runs = logs.runs()
-        ends = _refresh(db, RUN_LOG, runs)
-        sessions = logs.sessions()
-        return work(db, runs, sessions, ends | _refresh(db, SESSION_LOG, sessions))
+        # The run log first, and the session log listed only then: `_Logs` has why. Each log is listed as it is
+        # refreshed, in the order a scan lists them.
+        files: dict[str, list[Path]] = {}
+        ends: dict[str, tuple[int, list[tuple]]] = {}
+        for log in LOGS_INDEXED:
+            files[log] = logs.listed(log)
+            ends |= _refresh(db, log, files[log])
+        return work(db, files, ends)
 
     with contextlib.closing(_database()) as db:
         try:
@@ -2007,7 +2220,9 @@ def _looked_up(
     record, as `(reader, path, count)` in the order a scan says them. Raises when it cannot give all three.
     `empty` builds the index from nothing first."""
 
-    def places(db: sqlite3.Connection, runs: list[Path], sessions: list[Path], ends: dict) -> tuple:
+    def places(db: sqlite3.Connection, files: dict[str, list[Path]], ends: dict) -> tuple:
+        runs, sessions = files[RUN_LOG], files[SESSION_LOG]
+
         def last(paths: list[Path]) -> list[tuple]:
             """The record of each of these files' last line that has no end yet, with its place."""
             return [(path.name, *one) for path in paths for one in ends.get(path.name, (0, []))[1]]
@@ -2077,11 +2292,11 @@ def index(argv: list[str]) -> int:
         print(f"dispatch: the reads index was not written ({type(error).__name__}: {error})")
         return 1
 
-    def held(db: sqlite3.Connection, _runs: list, _sessions: list, _ends: dict) -> list[tuple]:
+    def held(db: sqlite3.Connection, _files: dict, _ends: dict) -> list[tuple]:
         counts = []
-        for log in (RUN_LOG, SESSION_LOG):
+        for log in LOGS_INDEXED:
             asked = "SELECT count(*), coalesce(sum(done), 0), coalesce(sum(rejected), 0) FROM files WHERE log = ?"
-            rows = db.execute(f"SELECT count(*) FROM {log}").fetchone()[0]
+            rows = db.execute("SELECT count(*) FROM places JOIN files USING (file) WHERE log = ?", (log,)).fetchone()[0]
             counts.append((*db.execute(asked, (log,)).fetchone(), rows))
         return counts
 
@@ -2098,9 +2313,10 @@ def index(argv: list[str]) -> int:
         print(f"dispatch: the reads index was not written ({type(error).__name__}: {error})")
         return 1
     print(f"the reads index: {index_path()}, {index_path().stat().st_size:,} bytes")
-    for title, (files, read, rejected, rows) in zip(("run log", "session log"), counts, strict=True):
+    titles = ("run log", "session log", "review log", "gate log")
+    for title, (files, read, rejected, rows) in zip(titles, counts, strict=True):
         print(
-            f"  {title:12} {files:3} file(s), {read:14,} bytes indexed, {rows:9,} record(s) with an id, "
+            f"  {title:12} {files:3} file(s), {read:14,} bytes indexed, {rows:9,} record(s), "
             f"{rejected:5,} line(s) passed over"
         )
     return 0
@@ -2367,9 +2583,214 @@ def _sorted(rows: dict[tuple, object]) -> list[tuple]:
     return sorted(rows, key=lambda key: (STAGES.index(key[0]), key[1:]))
 
 
+@dataclass
+class _IssueLogs:
+    """The records `--issue NN` reads, each log's in log order: every record by a scan, or through the issue index
+    those that can change the report (`_issue_indexed()`). `runs` is `ended()`: the run log's records, then the stub
+    of each held run not written yet. `known` is the `dispatch_id` of every run `ended()` gives, whichever records
+    are here."""
+
+    runs: list[dict]
+    sessions: list[dict]
+    reviews: list[dict]
+    gates: list[dict]
+    known: set
+
+
+def _issue_through_index(
+    number: int, landing: tuple[str, float | None], logs: _Logs
+) -> _IssueLogs | None:
+    """What the issue index gives `--issue NN`, its passed-over lines said, or None when the logs are to be scanned.
+    Built again and fallen back from as `_through_index()` is, and silent the same way."""
+    try:
+        import sqlite3
+
+        try:
+            given, said = _issue_indexed(number, landing, logs)
+        except Stale:
+            given, said = _issue_indexed(number, landing, logs, empty=True)
+        except sqlite3.DatabaseError as error:
+            if not _damaged(error):
+                raise
+            _drop_index()
+            given, said = _issue_indexed(number, landing, logs)
+    except Exception:  # noqa: BLE001 - whatever the index could not do, the scan gives the report
+        return None
+    for reader, path, rejected in said:
+        gatelog.passed_over(reader, path, rejected)
+    return given
+
+
+# The columns of a place `_issue_indexed()` reads, and the keys it follows, each by the column that holds it.
+PLACE = "p.file, p.start, p.stop, p.line, p.made, p.review, p.session, p.agent"
+FOLLOWED = ("made", "review", "session", "agent")
+
+
+def _issue_indexed(
+    number: int, landing: tuple[str, float | None], logs: _Logs, empty: bool = False
+) -> tuple[_IssueLogs, list[tuple[str, Path, int]]]:
+    """The records that can change issue `number`'s report, from the issue index, with each file's count of lines
+    that are no record, as `(reader, path, count)` in the order a scan says them. Raises when it cannot give both.
+
+    The records are a closed set, built in three steps; the docstring of this module has why the report over it is
+    the scan's:
+        seed      each record that names the issue on its own (`named`); each last line no LF ends yet, of any log;
+                  and each held run's stub not written yet, which the stubs' files give whole
+        closure   repeated until it adds nothing: for each record taken, every record of the four logs with its run's
+                  id, its review, or its native subagent, and every start or model of its session
+        window    the window `_issue_parts()` gives over those; then each run whose span meets it, and each session
+                  record and gate record inside it, and the closure again
+    """
+
+    # The stubs, read where a scan reads them: after the run log, before the session log is listed, so that a stub
+    # read has its worker's records in the session log read after it.
+    stubs: list[dict] = []
+    stubs_said: list[tuple[str, Path, int]] = []
+
+    def read_stubs() -> None:
+        stubs.clear()
+        stubs_said.clear()
+        for path in stub_sources():
+            try:
+                found, rejected = gatelog.parsed(path.read_bytes())
+            except FileNotFoundError:
+                continue
+            stubs.extend(found)
+            stubs_said.append((READER[RUN_LOG], path, rejected))
+
+    logs.before_sessions = read_stubs
+
+    def work(db: sqlite3.Connection, files: dict[str, list[Path]], ends: dict) -> tuple:
+        log_of = {path.name: log for log in LOGS_INDEXED for path in files[log]}
+        name_of = {file: name for file, name in db.execute("SELECT file, name FROM files")}
+        asked = "SELECT k.text FROM places p JOIN files f USING (file) LEFT JOIN keys k ON k.key = p.made"
+        asked += " WHERE f.log = ?"
+        written = {text for (text,) in db.execute(asked, (RUN_LOG,))}
+        last = {name: [entry for _, _, entry in held[1]] for name, held in ends.items()}
+        written |= {entry.get("dispatch_id") for path in files[RUN_LOG] for entry in last.get(path.name, [])}
+        said = [(READER[RUN_LOG], path, ends[path.name][0]) for path in files[RUN_LOG] if path.name in ends]
+        said += stubs_said
+        for log in (SESSION_LOG, REVIEW_LOG, GATE_LOG):
+            said += [(READER[log], path, ends[path.name][0]) for path in files[log] if path.name in ends]
+        held = [stub for stub in stubs if stub.get("dispatch_id") not in written]
+        known = written | {stub.get("dispatch_id") for stub in held}
+
+        # Every record that is no row: each held stub as a run, and each last line, each with its keys.
+        loose = [(RUN_LOG, stub) for stub in held]
+        loose += [(log_of[name], entry) for name, entries in last.items() for entry in entries]
+        number_of = {}
+        for log, entry in loose:
+            keys = _keyed(log, entry)
+            for column in FOLLOWED:
+                if (text := getattr(keys, column)) is not None:
+                    found = db.execute("SELECT key FROM keys WHERE text = ?", (text,)).fetchone()
+                    number_of.setdefault(column, set()).update([found[0]] if found else [])
+        nothing = db.execute("SELECT key FROM keys WHERE text = ''").fetchone()
+        taken: dict[tuple[int, int], tuple[int, bytes]] = {}
+        followed: dict[str, set[int]] = {column: set() for column in FOLLOWED}
+
+        def close(rows: list[tuple], more: dict[str, set[int]]) -> None:
+            """Take `rows` and the keys `more`, and every row their keys lead to, until none leads further."""
+            while True:
+                fresh = {column: set(more.get(column, ())) for column in FOLLOWED}
+                more = {}
+                for file, start, stop, line, *row in rows:
+                    if (file, start) in taken:
+                        continue
+                    taken[(file, start)] = (stop, line)
+                    for column, key in zip(FOLLOWED, row, strict=True):
+                        if key is not None:
+                            fresh[column].add(key)
+                if nothing:
+                    fresh["made"].discard(nothing[0])  # "" is no run's id: by_run() groups no record by it
+                fresh = {column: keys - followed[column] for column, keys in fresh.items()}
+                if not any(fresh.values()):
+                    return
+                rows = []
+                for column, keys in fresh.items():
+                    followed[column] |= keys
+                    where = f"p.{column} IN ({{}})" + (" AND p.of_session" if column == "session" else "")
+                    ordered = sorted(keys)
+                    for at in range(0, len(ordered), KEYS_AT_ONCE):
+                        chunk = ordered[at : at + KEYS_AT_ONCE]
+                        query = f"SELECT {PLACE} FROM places p WHERE " + where.format(", ".join("?" * len(chunk)))
+                        rows += db.execute(query, chunk).fetchall()
+
+        def given() -> _IssueLogs:
+            """The records taken and the loose ones, each log's in log order: by file as listed, then by place."""
+            by_log: dict[str, list[dict]] = {log: [] for log in LOGS_INDEXED}
+            wanted: dict[str, list[tuple]] = {}
+            for (file, start), (stop, line) in taken.items():
+                name = name_of.get(file)
+                if name not in log_of:
+                    raise Stale(f"a place names {name}, no file of the logs read")
+                wanted.setdefault(name, []).append((start, stop, line))
+            for log in LOGS_INDEXED:
+                for path in files[log]:
+                    at_place = _lines_at(path, sorted(wanted.get(path.name, [])))
+                    for start, entry in at_place:
+                        # A place the issue table gave must hold a record that names the issue.
+                        if (path.name, start) in seeded and number not in _keyed(log, entry).issues:
+                            raise Stale(f"a place in {path.name} the index ties to #{number} does not name it")
+                    at_place += [(start, entry) for start, _, entry in ends.get(path.name, (0, []))[1]]
+                    by_log[log] += [entry for _, entry in sorted(at_place, key=lambda one: one[0])]
+            return _IssueLogs(by_log[RUN_LOG] + held, *(by_log[log] for log in LOGS_INDEXED[1:]), known)
+
+        asked = f"SELECT {PLACE} FROM named n LEFT JOIN places p USING (file, start) WHERE n.issue = ?"
+        seed = db.execute(asked, (number,)).fetchall()
+        if any(row[0] is None for row in seed):
+            raise Stale("an issue names a place the index does not hold")
+        seeded = {(name_of.get(row[0]), row[1]) for row in seed}
+        close(seed, number_of)
+        first = given()
+        parts = _issue_parts(number, first, landing)
+        if parts is None:
+            return first, said
+        span = {"start": parts["start"], "end": parts["end"]}
+        inside = (
+            f"SELECT {PLACE} FROM places p JOIN files f USING (file) WHERE f.log = '{RUN_LOG}'"
+            " AND p.at >= :start AND p.began <= :end",
+            f"SELECT {PLACE} FROM places p JOIN files f USING (file) WHERE f.log IN ('{SESSION_LOG}', '{GATE_LOG}')"
+            " AND p.at >= :start AND p.at <= :end",
+        )
+        close([row for query in inside for row in db.execute(query, span)], {})
+        return given(), said
+
+    try:
+        return _with_index(work, logs, empty=empty)
+    finally:
+        logs.before_sessions = None
+
+
+def _lines_at(path: Path, wanted: list[tuple[int, int, bytes]]) -> list[tuple[int, dict]]:
+    """The records of one log file at the places `wanted`, each `(start, stop, digest)`, as `(start, record)`.
+
+    Each place is held to what the index said of it: its bytes are one whole line, whose digest is the one kept,
+    and the line is one record. Else the index is Stale.
+    """
+    found = []
+    if not wanted:
+        return found
+    with path.open("rb") as opened:
+        for start, stop, line in wanted:
+            # Read with the byte before the line, when there is one, and the LF after it.
+            before = 1 if start else 0
+            opened.seek(start - before)
+            framed = opened.read(before + stop - start + 1)
+            whole = len(framed) == before + stop - start + 1 and framed.endswith(b"\n")
+            whole = whole and (not before or framed.startswith(b"\n"))
+            bare = framed[before:-1]
+            records, rejected = gatelog.parsed(bare) if whole and _line_digest(bare) == line else ([], 1)
+            if len(records) != 1 or rejected:
+                raise Stale(f"a place in {path.name} does not hold the record indexed there")
+            found.append((start, records[0]))
+    return found
+
+
 def issue_usage(argv: list[str]) -> int:
-    """The `--issue NN` report: what issue NN's work used, by stage, role, vendor and model."""
-    typed = NUMBER.fullmatch(argv[0]) if len(argv) == 1 else None
+    """The `--issue NN [--scan]` report: what issue NN's work used, by stage, role, vendor and model."""
+    scan = argv[1:] == ["--scan"]
+    typed = NUMBER.fullmatch(argv[0]) if len(argv) == 1 + scan else None
     if typed is None:
         print(__doc__, file=sys.stderr)
         return 2
@@ -2378,13 +2799,35 @@ def issue_usage(argv: list[str]) -> int:
     folder = str(ROOT / "tools" / "check")
     if folder not in sys.path:
         sys.path.append(folder)
+
+    landing = _landing(number)
+    logs = _Logs(gates_swept=True)
+    given = None if scan else _issue_through_index(number, landing, logs)
+    if given is None:
+        # Each log as `ended()`, `gatelog.entries()` and `review.entries()` read it, listed by `logs`: after an index
+        # that failed, the spools are not moved in again.
+        logged = ended(logs.listed(RUN_LOG))
+        sessions = gatelog.read(logs.listed(SESSION_LOG), READER[SESSION_LOG])
+        reviewed = records(logs.listed(REVIEW_LOG))
+        gate_log = gatelog.read(logs.listed(GATE_LOG), READER[GATE_LOG])
+        given = _IssueLogs(logged, sessions, reviewed, gate_log, {run.get("dispatch_id") for run in logged})
+    parts = _issue_parts(number, given, landing)
+    if parts is None:
+        print(f"issue #{number}: no record is this issue's by the rules of --issue in this tool's docstring")
+        return 0
+    return _issue_report(number, parts)
+
+
+def _issue_parts(number: int, given: _IssueLogs, landing: tuple[str, float | None]) -> dict | None:
+    """What the report of issue `number` is made of, from the records `given`: the issue's records, each tied to it by
+    the rules in this module's docstring, their rows, and the window. None when no record is the issue's."""
     import commits
     import review
 
-    logged = ended()
+    logged = given.runs
     copies = Counter(run["dispatch_id"] for run in logged if run.get("dispatch_id"))
     # A worker's record with no run's id, among the orphans, is joined to no run.
-    hooks, orphans, rest = gatelog.by_run(gatelog.entries(gatelog.SESSIONS))
+    hooks, orphans, rest = gatelog.by_run(given.sessions)
     agents: dict[tuple, list[dict]] = {}
     own: list[dict] = []
     # Each session's model as its records give it over time, and the worktree each session began in.
@@ -2404,7 +2847,7 @@ def issue_usage(argv: list[str]) -> int:
 
     # A review is the issue its records name; an older review's records name none, and it is the issue its runs
     # are tied to by their worktrees.
-    reviewed = review.entries()
+    reviewed = given.reviews
     reviews: dict[str, set[int]] = {}
     older: dict[str, set[int]] = {}
     for record in reviewed:
@@ -2448,7 +2891,7 @@ def issue_usage(argv: list[str]) -> int:
             mine.append((key, record))
         elif len(alone) != 1:
             loose.append((key, record))
-    gate_log = gatelog.entries()
+    gate_log = given.gates
     verifies = [record for record in gate_log if record.get("kind") == "verify"]
     gates = [record for record in verifies if record.get("issue") == number]
     checks = [record for record in gate_log if record.get("kind") == "check" and record.get("issue") == number]
@@ -2492,7 +2935,7 @@ def issue_usage(argv: list[str]) -> int:
     # tries a reading again only after a failed attempt, so each attempt but a reading's last failed, and each but
     # its first is a retry. An older reading names no attempt: it lacks one when no run of its review, round and
     # reader is in the log.
-    known_ids = {run.get("dispatch_id") for run in logged}
+    known_ids = set(given.known)  # added to below: each call starts from the set it was given
     tried = {
         (str(tags.get("review")), str(tags.get("round")), run.get("vendor"))
         for run in distinct
@@ -2592,15 +3035,28 @@ def issue_usage(argv: list[str]) -> int:
         row["records"].append(record)
 
     # The window: from the issue's first record to the later of its last and its landing.
-    landed, landed_at = _landing(number)
+    landed, landed_at = landing
     times = [moment for run in runs for moment in (_span(run) or ())]
     times += [_moment(record.get("at")) for _, record in mine]
     times += [_moment(record.get("at")) for record in (*gates, *checks, *readings)]
     times = [moment for moment in times if moment is not None]
     if not times:
-        print(f"issue #{number}: no record is this issue's by the rules of --issue in this tool's docstring")
-        return 0
+        return None
     start, end = min(times), max([*times, *([landed_at] if landed_at is not None else [])])
+    return {
+        "start": start, "end": end, "times": times, "landed": landed, "runs": runs, "loose_runs": loose_runs,
+        "loose": loose, "hooks": hooks, "known_ids": known_ids, "orphans": orphans, "verifies": verifies,
+        "rows": rows, "lost_by": lost_by, "work": work, "gates": gates, "built": built, "agents": agents,
+    }
+
+
+def _issue_report(number: int, parts: dict) -> int:
+    """Print the report of issue `number` from what `_issue_parts()` gave."""
+    start, end, times, landed, runs = parts["start"], parts["end"], parts["times"], parts["landed"], parts["runs"]
+    loose_runs, loose, hooks, known_ids = parts["loose_runs"], parts["loose"], parts["hooks"], parts["known_ids"]
+    orphans, verifies, rows, lost_by = parts["orphans"], parts["verifies"], parts["rows"], parts["lost_by"]
+    work = parts["work"]
+    gates, built, agents = parts["gates"], parts["built"], parts["agents"]
 
     def inside(at: object) -> bool:
         moment = _moment(at)
@@ -2719,6 +3175,188 @@ def issue_usage(argv: list[str]) -> int:
     print(f"tokens: {said}" + (f", partial: {'; '.join(partial)}" if partial else ""))
     return 0
 
+# --- slow, repeated and possibly flaky checks, and earlier fixes: `--checks`
+
+# The results of a run or a step that ran to its end. `unfinished` is neither, and says nothing of either.
+ENDED = ("pass", "fail")
+
+
+def _tail(seconds: list[float], share: float) -> float:
+    """The `share` point of the seconds, by nearest rank: at least that share of them is no longer."""
+    ordered = sorted(seconds)
+    return ordered[max(0, -(-len(ordered) * int(share * 100) // 100) - 1)]
+
+
+def _changed_between(first: str, then: str, path: str) -> bool | None:
+    """Whether git says the file at `path` differs between two trees; None when it cannot say, as when a tree is
+    no longer in the repository."""
+    # Literal: a hit's path is a file's name, and a name such as `docs/[ab].md` is no pattern of other files.
+    asked = ["git", "--literal-pathspecs", "diff", "--quiet", first, then, "--", path]
+    done = launch.run(asked, cwd=ROOT, capture_output=True, check=False)
+    return {0: False, 1: True}.get(done.returncode)
+
+
+def checks(argv: list[str]) -> int:
+    """The `--checks` report, from the gate log: slow checks, repeated failures, possibly flaky checks, and for each
+    failure that recurs, an earlier fix and its evidence. Counts, ids, seconds, step names, rule ids and the paths
+    that hits name; it judges nothing."""
+    import statistics
+
+    if argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    records = gatelog.entries()
+    joined = gatelog.links(records)
+    verifies = gatelog._once(record for record in records if record.get("kind") == "verify")
+
+    def text(value: object) -> str:
+        return value if isinstance(value, str) else ""
+
+    print("slow checks: seconds of each step that ran to its end, the focused checks apart from the full")
+    print(f"{'step':24} {'runs':>6} {'median':>8} {'p90':>8} {'longest':>8}")
+    timed: dict[str, list[float]] = {}
+    for record in verifies:
+        label = "focused " if record.get("focused") else ""
+        for step in record.get("steps") or []:
+            took = step.get("seconds") if isinstance(step, dict) else None
+            if isinstance(step, dict) and step.get("result") in ENDED and type(took) in (int, float):
+                timed.setdefault(label + text(step.get("name")), []).append(float(took))
+    checked = [entry.get("seconds") for entry in joined.checks if entry.get("result") in ENDED]
+    timed["check run"] = [float(took) for took in checked if type(took) in (int, float)]
+    for name, seconds in sorted(timed.items(), key=lambda one: -statistics.median(one[1]) if one[1] else 0.0):
+        if seconds:
+            middle, tail = statistics.median(seconds), _tail(seconds, 0.9)
+            print(f"{name[:24]:24} {len(seconds):6} {middle:8.2f} {tail:8.2f} {max(seconds):8.2f}")
+
+    # Each check run that says whether a rule hit: it ran to its end, its hits are its own, and it has a tree. Its
+    # hits are its own when it has an id no other check has, and counts as many hits as name it.
+    told: list[tuple[dict, str, list[dict]]] = []
+    alone = Counter(text(entry.get("run")) for entry in joined.checks)
+
+    def its_own(place: int, entry: dict) -> bool:
+        made = text(entry.get("run"))
+        return bool(made) and alone[made] == 1 and type(entry.get("hits")) is int and place not in joined.short
+
+    for place, entry in enumerate(joined.checks):
+        verify = joined.verify_of[place]
+        tree = text(verify.get("tree")) if verify else ""
+        if entry.get("result") in ENDED and its_own(place, entry) and tree:
+            told.append((entry, tree, joined.hits_of[place]))
+
+    print("\nrepeated failures: a step or a rule that failed on two or more trees")
+    failed: dict[str, list[tuple[str, object]]] = {}
+    for record in verifies:
+        for step in record.get("steps") or []:
+            if isinstance(step, dict) and step.get("result") == "fail" and text(record.get("tree")):
+                failed.setdefault("step " + text(step.get("name")), []).append((record["tree"], record.get("issue")))
+    for entry, tree, hits in told:
+        for hit in hits:
+            failed.setdefault("rule " + text(hit.get("rule")), []).append((tree, entry.get("issue")))
+    for name, seen in sorted(failed.items()):
+        trees, issues = {tree for tree, _ in seen}, {issue for _, issue in seen if type(issue) is int}
+        if len(trees) > 1:
+            print(f"  {name}: {len(seen)} failure(s), {len(trees)} tree(s), {len(issues)} issue(s)")
+    # A check that did not run to its end counts no hits, and says nothing either way: it is not counted here.
+    ended_checks = [(place, entry) for place, entry in enumerate(joined.checks) if entry.get("result") in ENDED]
+    partial = sum(not its_own(place, entry) for place, entry in ended_checks)
+    if partial or joined.unlinked:
+        print(
+            f"  {partial} check run(s) whose hits are not each in the log once, and {len(joined.unlinked)} hit(s)"
+            " joined to no check run: counted in no tree"
+        )
+
+    print("\npossibly flaky checks: mixed results on one tree, no cause claimed")
+    mixed: dict[tuple[str, str], list[tuple[bool, object]]] = {}
+    for record in verifies:
+        tree = text(record.get("tree"))
+        for step in record.get("steps") or []:
+            if tree and isinstance(step, dict) and step.get("result") in ENDED:
+                label = ("focused " if record.get("focused") else "") + "step " + text(step.get("name"))
+                mixed.setdefault((tree, label), []).append((step["result"] == "pass", record.get("issue")))
+    for entry, tree, hits in told:
+        ran = [rule for rule in entry.get("rules") or [] if isinstance(rule, str)]
+        for rule in dict.fromkeys([*ran, *(text(hit.get("rule")) for hit in hits)]):
+            hit = any(text(one.get("rule")) == rule for one in hits)
+            mixed.setdefault((tree, "rule " + rule), []).append((not hit, entry.get("issue")))
+    flaky = 0
+    for (tree, name), seen in sorted(mixed.items()):
+        passed = sum(ok for ok, _ in seen)
+        if 0 < passed < len(seen):
+            flaky += 1
+            issues = sorted({issue for _, issue in seen if type(issue) is int})
+            on = ", ".join(f"#{issue}" for issue in issues) or "no issue"
+            print(f"  {name} on tree {tree[:12]}: {passed} passed, {len(seen) - passed} failed ({on})")
+    if not flaky:
+        print("  none")
+
+    print("\nearlier fixes: for a rule that hit one path on two or more issues, the latest earlier hit on another")
+    print("issue's branch whose later check ran the rule with no hit there, and the file changed between the two")
+    by_place: dict[tuple[str, str], list[int]] = {}
+    for at, (entry, _, hits) in enumerate(told):
+        for hit in hits:
+            if text(hit.get("path")) and type(entry.get("issue")) is int:
+                by_place.setdefault((text(hit.get("rule")), text(hit.get("path"))), []).append(at)
+
+    # When each check in `told` ran, as one order: by its time, a check whose time does not read taking the time of
+    # the last one before it in the log that has one; then by its place in the log. A swept spool's record lands
+    # after later ones, so the time comes first.
+    order: list[tuple[float, int]] = []
+    for place, (entry, _, _) in enumerate(told):
+        moment = _moment(entry.get("at"))
+        order.append((moment if moment is not None else order[-1][0] if order else float("-inf"), place))
+
+    def ran_after(one: int, other: int) -> bool:
+        """Whether the check at `other` in `told` ran after the one at `one`."""
+        return order[other] > order[one]
+
+    shown = 0
+    for (rule, path), places in sorted(by_place.items()):
+        issues = {told[at][0]["issue"] for at in places}
+        if len(issues) < 2:
+            continue
+        shown += 1
+        latest = max(places, key=order.__getitem__)
+        print(f"  rule {rule} at {path}: hit on {len(issues)} issues, latest on #{told[latest][0]['issue']}")
+        said = "    no earlier hit on another issue's branch was followed by a run with no hit there"
+        no_cause = False
+        for at in sorted(places, key=order.__getitem__, reverse=True):
+            entry, tree, _ = told[at]
+            if entry["issue"] == told[latest][0]["issue"]:
+                continue
+            later = [
+                (other, then)
+                for place, (other, then, hits) in enumerate(told)
+                if ran_after(at, place)
+                and text(other.get("branch")) == text(entry.get("branch")) and text(other.get("branch"))
+                and isinstance(other.get("rules"), list) and rule in other["rules"]
+                and not any(text(one.get("rule")) == rule and text(one.get("path")) == path for one in hits)
+            ]
+            if not later:
+                continue
+            changed = ((other, then) for other, then in later if then != tree and _changed_between(tree, then, path))
+            fixed = next(changed, None)
+            if fixed is None:
+                # The latest such hit is the one said, unless an older one shows a fix.
+                if not no_cause:
+                    said = (
+                        f"    no cause shown: a later run on #{entry['issue']} had no hit there, and the file did not"
+                        " change between the trees, or git no longer has them"
+                    )
+                no_cause = True
+                continue
+            other, then = fixed
+            said = (
+                f"    earlier fix on #{entry['issue']}: check {text(entry.get('run'))} on tree {tree[:12]} hit; check "
+                f"{text(other.get('run'))} on tree {then[:12]} ran the rule with no hit there; the file changed "
+                "between them"
+            )
+            break
+        print(said)
+    if not shown:
+        print("  none")
+    return 0
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--path"]:
         print(log_path())
@@ -2732,4 +3370,7 @@ if __name__ == "__main__":
         sys.exit(passages(sys.argv[2:]))
     if sys.argv[1:2] == ["--issue"]:
         sys.exit(issue_usage(sys.argv[2:]))
+    if sys.argv[1:2] == ["--checks"]:
+        sys.stdout.reconfigure(errors="backslashreplace")  # a path can hold a character the console cannot print
+        sys.exit(checks(sys.argv[2:]))
     sys.exit(tally())

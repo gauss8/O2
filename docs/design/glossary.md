@@ -60,7 +60,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   read from one.
 - **cache write** — tokens a model run wrote to a vendor's prompt cache, where its CLI gives them apart.
 - **usage report** — `python tools/dispatch.py --issue NN`: one issue's model runs, tokens and other work, by stage,
-  role, vendor and model, from the logs. Counts alone.
+  role, vendor and model, from the logs. Counts alone. It reads through the issue index in the reads index; `--scan` reads every log.
 - **brief** — the file under `harness/agents/` that defines a worker: its class, its tier, its tool calls
   and its report template. The tool calls are an allow list: a deny list still loads every definition into
   each spawn.
@@ -161,10 +161,13 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   `tools/gatelog.py` tallies it.
 - **log reader** — `gatelog.read()`, the one reader of the harness's JSON lines logs. Every tool that reads one
   of them goes through it; the tool still chooses its files and filters the records.
-- **reads index** — `o2-reads.sqlite`, the SQLite file beside the logs that says where each model run's records are in
-  the run log and the session log, so that `--reads ID` opens those alone. A cache that can be deleted, never the
-  history. Built by the first `--reads ID`, or by `python tools/dispatch.py --index`. See
-  `docs/research/2026-12-19-reads-index.md`.
+- **reads index** — `o2-reads.sqlite`, the SQLite file beside the logs. It says where each model run's records are in
+  the run log and the session log, so that `--reads ID` opens those alone, and it holds the issue index. A cache that
+  can be deleted, never the history. Built by the first `--reads ID` or `--issue NN`, or by
+  `python tools/dispatch.py --index`. See `docs/research/2026-12-19-reads-index.md` and
+  `docs/research/2026-12-20-issue-index.md`.
+- **issue index** — the tables of the reads index that hold every record of the run log, the session log, the review
+  log and the gate log, each by its place in its file. `--issue NN` reads through it; `--issue NN --scan` reads every log.
 - **passages index** — `o2-passages.sqlite`, the SQLite file beside the logs that holds, for each checkout that built one, a full-text table of its passages. A cache that may be deleted at any time. Written only by `python tools/dispatch.py --passages`, and read by the lookup's `cite` verb, which answers from the files when the index has no snapshot of them.
 - **snapshot** — the passages of one checkout's files, kept in the passages index under a manifest.
 - **manifest** — the digest of everything a snapshot's passages are made from: each source's path, kind and bytes; the files under `tools/` that the check registry is loaded from; the paths a link keeps unopened; and the versions of Python and SQLite.
