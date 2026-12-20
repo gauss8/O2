@@ -65,6 +65,8 @@ those of `docs/design/glossary.md`: package version, build version, release buil
   mismatched tags and a copy with no repository of its own, the one test in `crates/engine/tests/scratch_checkout.rs`.
   That test builds the editor in the scratch checkout four times and is the slowest test verify runs: by the builder's
   measurement about 265 s the first time in a worktree and 75 to 96 s after that, with 1.9 GB kept under `target/tmp`.
+  `tools/buildcost.py` measures this test's run, in its `test-run-first` and `test-run` cases, with the nested
+  cargo builds counted in it; the figures above are the builder's, and no figure from the tool is recorded here yet.
   Whether it keeps building the editor is open, in issue #278.
 
 ## 3. When each part moves (Proposed: the lead's reading of semantic versioning for O2. Tyler has ruled that the version is semantic and that the first usable sandbox is `0.1.0`, and nothing further, Ruled 2026-12-18.)
