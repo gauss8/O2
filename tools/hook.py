@@ -1,5 +1,5 @@
 """hook: what each tool's hooks call. It turns that tool's event into one shape and records it, and in Claude
-Code it is the guard on what a worker a lead starts may change.
+Code it is the guard on what a worker a lead starts may change, and on how any agent waits.
 
 Usage, by a tool's hook wiring and never by hand, with the event's JSON on stdin:
     python tools/hook.py TOOL EVENT     TOOL is claude, chatgpt or gemini; EVENT is that tool's own name for it
@@ -86,7 +86,18 @@ skill's `build.md` says which type a lead starts each worker as. No event names 
 so a type is held whoever starts it. So that every worker a lead starts is held, a `lead`'s own `Agent` call is
 held to these three types: one for any other type, a fork and `general-purpose` among them, is refused, and so is
 one that names no type, which the Agent tool starts as `general-purpose`. The lead's other calls, the main
-agent's and those of every other type get no answer, as before.
+agent's and those of every other type are held by the next rule alone.
+
+A wait (Tyler, 2026-12-20, issue #301). Every agent, the main agent among them and whatever its type, is refused a
+foreground `Bash` or `PowerShell` call that waits by sleeping: a sleep inside a loop, of any length, or sleeps
+outside one that sum to over 10 seconds, so that it waits by its work's end instead. This rule is judged first;
+when it refuses nothing, the agent-type rules run. A call with `run_in_background` and a `Monitor` call are not
+held, since their end reaches the agent as a notice. A sleep is bash's `sleep`, PowerShell's `Start-Sleep`, its
+`sleep`, `timeout` and `[...]::Sleep`, and a `python -c` whose code calls `sleep(`; a loop is bash's `while`,
+`until`, `for` and `select` to their `done`, PowerShell's block of a `while`, `do`, `for`, `foreach` and
+`ForEach-Object`, and a `while` or `until` condition's substitutions. Not held: a sleep the line does not show,
+in a script, a `bash -c`, a `powershell -Command` or a here-document fed to `python -`; a length the line does not
+show, as `sleep $N`, which counts as none; and a line the splitter cannot read, which goes on with no record.
 
     lead         starts an agent only as a `reader`, a `doc-keeper` or a `builder`; in all else not held
     reader      writes and edits no file (`Write`, `Edit`, `NotebookEdit`), starts no agent (`Agent`), and
@@ -112,12 +123,13 @@ holds a program by its name, its flags and, for `sed` and `awk`, a look at its s
 written: what a program does beyond those, and what the shell fills in for a `$name` among its arguments, is not
 held. A tool the wiring does not name, an MCP tool among them, is not held either.
 
-A refusal is Claude Code's `deny` on stdout: the kind's rule, from `RULES`, then what was refused. It leaves a
-`tool` record of the call's start with `gate: refused`, the rule's id as `rule` and the reason as `why`; Claude
-Code sends no end for a call that did not run. The guard refuses only a call it has placed. A held worker's call
-that holds too little to place, no path or no command, and one on which the guard itself fails, goes on and
-leaves the same record with `gate: not placed`. An event the guard does not know, an agent or a tool it cannot
-name, and an event that cannot be decoded get no answer and no record. `python tools/gatelog.py --sessions`
+A refusal is Claude Code's `deny` on stdout: the rule, from `RULES` or the wait's `SLEPT`, then what was
+refused. It leaves a `tool` record of the call's start with `gate: refused`, the rule's id as `rule` and the
+reason as `why`; Claude Code sends no end for a call that did not run. The guard refuses only a call it has
+placed. A held worker's call that holds too little to place, no path or no command, and one on which the guard
+itself fails, goes on and leaves the same record with `gate: not placed`. An event the guard does not know, an
+agent or a tool it cannot name, a wait it cannot judge, and an event that cannot be decoded get no answer and no
+record. `python tools/gatelog.py --sessions`
 tallies what was refused, by rule, and what was not placed.
 
 In Codex and Antigravity nothing holds the rule yet. A lead there starts no builder, no doc-keeper and no reader
@@ -131,7 +143,10 @@ blocks the call.
 
 from __future__ import annotations
 
+import ast
+import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -188,6 +203,28 @@ RULES = {
         "under `Left to the lead`.",
     ),
 }
+# The rule that holds every agent, whatever its type: its id in the logs, and the sentence a refusal opens with.
+SLEPT = (
+    "foreground-sleep",
+    "An agent waits by its work's end, never by sleeping in the foreground, in a loop or for over 10 s (Tyler, "
+    "2026-12-20). End your turn: Claude Code's notice of a worker's or a background command's end wakes you. Run "
+    "a long command with `run_in_background`; wait on a condition by an `until` loop run in the background, or "
+    "by Monitor for a stream of events. \"Waiting\" in the work-issue skill's build.md says how.",
+)
+# The most a line's sleeps outside a loop may wait, in seconds, and the shells' calls the rule holds.
+SLEEP_MOST = 10
+WAITS = {"Bash": "sh", "PowerShell": "ps"}
+# The programs that sleep, each with how its length is read, and the loops of each shell: bash's keywords that
+# open one, the two whose condition runs again each time, and PowerShell's commands whose block is one.
+SLEEPS = {"sh": frozenset({"sleep"}), "ps": frozenset({"start-sleep", "sleep", "timeout"})}
+PYTHONS = frozenset({"python", "python3", "py"})
+SH_LOOPS = frozenset({"while", "until", "for", "select"})
+CONDITIONS = {"sh": frozenset({"while", "until"}), "ps": frozenset({"while", "until", "for"})}
+PS_LOOPS = frozenset({"while", "do", "for", "foreach", "foreach-object", "%"})
+UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+# PowerShell's assignments, as `$x = ...` and `$n += ...`.
+ASSIGNS = re.compile(r"[-+*/%]?=")
+PS_ASSIGNED = re.compile(r"\$[\w:]+[-+*/%]?=(.+)")
 # The gate files by name, which are the lead's wherever they are: tools/idleq.py's `GUARDED`, whose `gate_file()`
 # adds every file under a `.cargo` folder. A test holds this copy to it: the hook does not load that module.
 LEADS = frozenset(
@@ -328,11 +365,12 @@ def _split(text: str, shell: str, body: bool = False) -> tuple[list[tuple[list[s
     line's end), and whether it stands inside a bracket, where what it does to the shell does not last.
 
     `shell` is `sh` for bash, or `ps` for PowerShell, whose escape is the backtick and whose braces hold
-    commands. A function's definition, `name() { ... }`, is the command `function name`, and its body's commands
-    follow as any others. A here-document's body is data, and is passed over when its end word is quoted; the
-    shell runs the `$( )` and the backticks of any other body, and of an arithmetic `$(( ))`, so those are read
-    as commands. `body` says `text` is such a body: nothing in it is a command but what a substitution holds.
-    Raises `_Unread` when a quote or a bracket is left open.
+    commands: there a brace that ends no words is a command of no words, ended by it. A function's definition,
+    `name() { ... }`, is the command `function name`, and its body's commands follow as any others. A
+    here-document's body is data, and is passed over when its end word is quoted; the shell runs the `$( )` and
+    the backticks of any other body, and of an arithmetic `$(( ))`, so those are read as commands. `body` says
+    `text` is such a body: nothing in it is a command but what a substitution holds. Raises `_Unread` when a
+    quote or a bracket is left open.
     """
     commands: list[tuple[list[str], str, bool]] = []
     targets: list[str] = []
@@ -512,7 +550,10 @@ def _split(text: str, shell: str, body: bool = False) -> tuple[list[tuple[list[s
             else:
                 close_command(")")  # a `case` pattern's bracket, or one too many
         elif char in "{}" and shell == "ps":
+            held = len(commands)
             close_command(char)
+            if len(commands) == held:
+                commands.append(([], char, bool(outer)))  # a brace that ends no words still opens or closes a block
         elif char == "#" and not is_word:
             line_end = text.find("\n", at)
             at = line_end if line_end >= 0 else end
@@ -774,7 +815,8 @@ def _moved(commands: list[tuple[list[str], str, bool]], base: str) -> Path | Non
     worked out wrongly would name another file than the one the shell runs.
     """
     where = Path(base) if base else None
-    for index, (words, ended, deep) in enumerate(commands):
+    # A brace's command of no words is no command that runs, and moves no `cd` off the first place.
+    for index, (words, ended, deep) in enumerate(one for one in commands if one[0]):
         # A `cd` behind a keyword, an assignment or a wrapper moves the shell too, and is not the plain first one.
         bare = [word for word in words if word not in KEYWORDS and not ASSIGNED.match(word) and word not in WRAPPERS]
         if not bare or _program(bare[0]) not in MOVES:
@@ -807,6 +849,234 @@ def _writes(command: str, shell: str, only: tuple[str, ...] = (), base: str = ""
         if why := _one(words, shell, only, where):
             return why
     return ""
+
+
+def _slept(name: object, given: object) -> str:
+    """Why a foreground shell call waits by sleeping, in a loop or for over `SLEEP_MOST` seconds, or "" when it
+    does not or the guard cannot tell. A call run in the background is not held. Never raises."""
+    try:
+        shell = WAITS.get(name) if isinstance(name, str) else None
+        if shell is None or not isinstance(given, dict) or given.get("run_in_background") is True:
+            return ""
+        command = given.get("command")
+        return _waits(_split(command, shell)[0], shell) if isinstance(command, str) else ""
+    except Exception:  # noqa: BLE001 - a line the guard cannot judge is no wait it can show: the call goes on
+        return ""
+
+
+def _waits(commands: list[tuple[list[str], str, bool]], shell: str) -> str:
+    """Why a line's simple commands wait by sleeping, or "" when they do not.
+
+    A sleep inside a loop is one, whatever its length: in bash, between a `while`, `until`, `for` or `select`
+    and its `done`, where a `case` pattern is no keyword; in PowerShell, in a block a loop's command opens, or
+    opens on the next line, or a later block of the same command opens, as `ForEach-Object`'s `-Process`. The
+    commands a `while` or `until` runs again each time, its condition's substitutions, which the splitter lists
+    just before it, count as inside. The sleeps outside any loop are summed, and over `SLEEP_MOST` seconds they
+    are one: a length the line does not show counts as none.
+    """
+    again: set[int] = set()
+    for index, (words, _, _) in enumerate(commands):
+        if _opened(words, shell) & CONDITIONS[shell]:
+            back = index - 1
+            while back >= 0 and commands[back][2]:
+                again.add(back)
+                back -= 1
+    patterns = _patterns(commands) if shell == "sh" else set()
+    depth, blocks, total, closed = 0, [], 0.0, False
+    last: tuple[list[str], str] | None = None  # the last command that holds words, and what ended it
+    for index, (words, ended, _) in enumerate(commands):
+        if index in patterns:
+            continue  # a `case` pattern, as `done)`: no command and no keyword
+        if shell == "sh":
+            depth += len(_opened(words, shell) & SH_LOOPS)
+        sleeps, seconds = _sleep(words, shell, commands[index - 1] if index else None)
+        if sleeps and (depth > 0 or any(blocks) or index in again):
+            return "it sleeps in a loop"
+        if sleeps and seconds is not None:
+            total += seconds
+        if shell == "sh":
+            depth = max(0, depth - _leading(words).count("done"))
+        elif ended == "{":
+            # Allman style: a loop's command ends its line, and its block opens on the next. A block opened by a
+            # parameter, as `-Process {`, or right after another closed, is a later block of the same command,
+            # and loops as that one did, but for the `-Begin` and `-End` blocks, which run once.
+            after = index > 0 and commands[index - 1][1] == "}"
+            alone = last[0] if last is not None and last[1] == "\n" and not after else []
+            header = _bare(words or alone, shell, False)
+            if header and header[0].startswith("-"):
+                blocks.append(closed and header[0].lower() not in ("-begin", "-end"))
+            elif not header and after:
+                blocks.append(closed)
+            else:
+                blocks.append(bool(header) and _program(header[0]) in PS_LOOPS)
+        elif ended == "}" and blocks:
+            closed = blocks.pop()  # a stray brace closes nothing
+        if words:
+            last = (words, ended)
+    if total > SLEEP_MOST:
+        return "it sleeps without end" if math.isinf(total) else f"it sleeps {total:g} s, over {SLEEP_MOST}"
+    return ""
+
+
+def _patterns(commands: list[tuple[list[str], str, bool]]) -> set[int]:
+    """The places of a bash line's `case` patterns, as `done)` and `done|failed)`: a command inside a `case`, at
+    its own bracket, that a `)` ends, or a `|` before another pattern."""
+    inside: list[bool | None] = []
+    cases: list[bool] = []
+    for words, _, deep in commands:
+        inside.append(cases[-1] if cases else None)
+        leading = _leading(words)
+        cases += [deep] * leading.count("case")
+        del cases[max(0, len(cases) - leading.count("esac")) :]
+    found: set[int] = set()
+    for index in range(len(commands) - 1, -1, -1):
+        _, ended, deep = commands[index]
+        if inside[index] is not None and deep == inside[index]:
+            if ended == ")" or (ended == "|" and index + 1 in found):
+                found.add(index)
+    return found
+
+
+def _leading(words: list[str]) -> list[str]:
+    """A bash command's leading keywords: `do`, `while` and `for` in `do while sleep 5`."""
+    at = 0
+    while at < len(words) and (words[at] in KEYWORDS or words[at] in HEADERS):
+        at += 1
+    return words[:at]
+
+
+def _opened(words: list[str], shell: str) -> set[str]:
+    """The loop words a command opens with: bash's leading keywords, or PowerShell's first word."""
+    if shell == "sh":
+        return set(_leading(words))
+    words = _bare(words, shell, False)
+    return {_program(words[0])} if words else set()
+
+
+def _bare(words: list[str], shell: str, keywords: bool = True) -> list[str]:
+    """A command's words from its program on: past the shell's keywords, when `keywords` says so, and past an
+    assignment, bash's `N=1` or PowerShell's `$x =`."""
+    while words:
+        if (keywords and words[0] in KEYWORDS) or ASSIGNED.match(words[0]):
+            words = words[1:]
+        elif shell == "ps" and words[0].startswith("$") and len(words) > 1 and ASSIGNS.fullmatch(words[1]):
+            words = words[2:]
+        elif shell == "ps" and (joined := PS_ASSIGNED.fullmatch(words[0])):
+            words = [joined[1], *words[1:]]  # `$null=Start-Sleep 2`
+        else:
+            break
+    return words
+
+
+def _sleep(
+    words: list[str], shell: str, before: tuple[list[str], str, bool] | None = None
+) -> tuple[bool, float | None]:
+    """Whether a simple command sleeps, and its seconds, None when the line does not show them. `before` is the
+    command the splitter lists before it, where PowerShell's `[...]::Sleep(N)` has its `N`."""
+    words = _bare(words, shell)
+    while words and _program(words[0]) in WRAPPERS:
+        args = words[1:]
+        flags = "".join(arg[1:] for arg in itertools.takewhile(lambda arg: arg.startswith("-"), args))
+        if _program(words[0]) == "command" and set(flags) & {"v", "V"}:
+            return False, None  # `command -v sleep` names the program and runs nothing
+        while args and (ASSIGNED.match(args[0]) or args[0].startswith("-")):
+            args = args[2:] if args[0] in ENV_VALUED else args[1:]
+        words = args
+    if not words:
+        return False, None
+    program, args = _program(words[0]), words[1:]
+    if program in PYTHONS:
+        return _python_sleep(args)
+    if shell == "ps" and program.endswith("]::sleep"):
+        # `[System.Threading.Thread]::Sleep(30000)`: its milliseconds are the bracket's one word, listed before it.
+        said = before[0] if before is not None and before[2] and before[1] == ")" else []
+        if len(said) == 1 and said[0] == "-1" and not args:
+            return True, math.inf  # `Timeout.Infinite`
+        return True, (_number(said[0], 0.001) if len(said) == 1 and not args else None)
+    if program not in SLEEPS[shell]:
+        return False, None
+    return True, _length(args, shell)
+
+
+def _python_sleep(args: list[str]) -> tuple[bool, float | None]:
+    """Whether a `python -c` calls `sleep(`, read as Python, and the seconds of its calls that give a number."""
+    at, code = 0, None
+    while at < len(args):
+        if re.fullmatch(r"-[A-Za-z]*c", args[at]):  # `-c`, or `-uc` with the flags before it
+            code = args[at + 1] if at + 1 < len(args) else None
+            break
+        if not args[at].startswith("-") or args[at] in ("-", "-m"):
+            break  # a script, a module or stdin: what follows is its own
+        at += 2 if args[at] in ("-X", "-W", "-Q") else 1
+    if code is None or "sleep" not in code:
+        return False, None
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        # Python runs none of it as written; but the shell may fill it in first, as `time.sleep($i)`.
+        return bool(re.search(r"\bsleep\s*\(", code)), None
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) == "sleep"
+    ]
+    given = [
+        _float(call.args[0].value)
+        for call in calls
+        if call.args and isinstance(call.args[0], ast.Constant) and type(call.args[0].value) in (int, float)
+    ]
+    seen = [seconds for seconds in given if seconds >= 0]
+    return bool(calls), (sum(seen) if seen else None)
+
+
+def _float(number: float) -> float:
+    """A Python number as a float: one too large for a float is no end."""
+    try:
+        return float(number)
+    except OverflowError:
+        return math.inf
+
+
+def _number(word: str, scale: float = 1.0) -> float | None:
+    """A word as a length of no less than nothing, scaled, or None when it is none."""
+    try:
+        said = float(word) * scale
+    except ValueError:
+        return None
+    return said if said >= 0 else None
+
+
+def _length(args: list[str], shell: str) -> float | None:
+    """A sleep's seconds as its arguments give them, or None when they give none the guard can read: bash's
+    `sleep 1m 30s`, PowerShell's `Start-Sleep -Seconds 20`, `-Seconds:20`, `-Milliseconds 500`, `timeout /t 30`.
+    An argument of bash's that gives no number, as `$N`, adds nothing."""
+    if shell == "sh":
+        given = []
+        for arg in args:
+            if arg in ("inf", "infinity"):
+                return math.inf
+            if found := re.fullmatch(r"(\d+(?:\.\d*)?|\.\d+)([smhd]?)", arg):
+                given.append(float(found[1]) * UNITS[found[2]])
+        return sum(given) if given else None
+    scale, value, parts = 1.0, None, []
+    for arg in (arg.lower() for arg in args):
+        parts += arg.split(":", 1) if arg.startswith("-") else [arg]  # `-Seconds:20` is `-Seconds 20`
+    other = False  # whether the word before is another parameter, as `-ErrorAction`, whose value it may be
+    for arg in parts:
+        if arg in ("-seconds", "-s", "/t", "-t"):
+            scale, other = 1.0, False
+        elif arg in ("-milliseconds", "-m"):
+            scale, other = 0.001, False
+        elif arg.startswith(("-", "/")):
+            other = True
+        elif other:
+            other = False
+        else:
+            said = _number(arg, scale)
+            if said is None or value is not None:
+                return None
+            value = said
+    return value
 
 
 def _tail(text: str, most: int = 60) -> str:
@@ -874,7 +1144,11 @@ def _started(given: object) -> str:
 def _guard(data: dict) -> dict:
     """The guard's answer to one Claude Code `PreToolUse` event, as what its record adds: {} when the call goes
     on and nothing is to be said; `gate: REFUSED` with the rule's id and why; or `gate: UNPLACED` with why, when
-    a held agent's call could not be placed and goes on. Never raises."""
+    a held agent's call could not be placed and goes on. Never raises.
+
+    A foreground wait by sleeping is refused first, whichever agent makes it; the agent-type rules then run."""
+    if why := _slept(data.get("tool_name"), data.get("tool_input")):
+        return {"gate": REFUSED, "rule": SLEPT[0], "why": why[:CUT]}
     kind, name = data.get("agent_type"), data.get("tool_name")
     if not isinstance(kind, str) or kind not in RULES or not isinstance(name, str):
         return {}
@@ -1103,7 +1377,7 @@ def _answer(tool: str, event: str, made: list[dict]) -> str:
     refused = [one for one in made if one.get("gate") == REFUSED] if tool == "claude" and event == "PreToolUse" else []
     if not refused:
         return ""
-    sentence = next(said for rule, said in RULES.values() if rule == refused[0]["rule"])
+    sentence = next(said for rule, said in (*RULES.values(), SLEPT) if rule == refused[0]["rule"])
     reason = f"{sentence} Refused: {refused[0]['why']}."
     said = {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}
     return json.dumps({"hookSpecificOutput": said})

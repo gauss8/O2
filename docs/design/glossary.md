@@ -107,7 +107,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   Verify's tooltest step runs it.
 - **tooltest record** — `o2-tooltest-passed`, in the git directory every worktree shares: a line for each whole
   tooltest step that passed. A full run skips the step when nothing but `docs/` differs from a tree in it.
-- **guard** — a gate that refuses a tool call before it runs. In Claude Code, `tools/hook.py` holds it on the calls of a worker a lead starts, by its agent type, and on a lead's own `Agent` calls, which it refuses unless the type is `builder`, `doc-keeper` or `reader`. No other gate is called one.
+- **guard** — a gate that refuses a tool call before it runs. In Claude Code, `tools/hook.py` holds it on the calls of a worker a lead starts, by its agent type, and on a lead's own `Agent` calls, which it refuses unless the type is `builder`, `doc-keeper` or `reader`; and on every agent's foreground `Bash` or `PowerShell` call that waits by sleeping, in a loop or over 10 seconds. No other gate is called one.
 - **launch module** — `tools/check/launch.py`, the one way a tool starts a program: its `run()`, `start()` and
   `stop()`.
 - **lint row** — one line of a lint table in `Cargo.toml`, `clippy.toml`, `deny.toml` or `ruff.toml`, with
@@ -145,7 +145,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   from it, and a Rust step is skipped when no Rust-owned path differs from it.
 - **pre-push** — the git hook that runs before a push. It refuses a dirty tree, then runs the checks kept
   for a push, then `verify`: for an agent, the one full run. Not: push hook.
-- **hook adapter** — `tools/hook.py`, the one script that every CLI's own hooks call. It turns each event into the session log's records, and in Claude Code answers the guard's question on a worker's call and on a lead's `Agent` call.
+- **hook adapter** — `tools/hook.py`, the one script that every CLI's own hooks call. It turns each event into the session log's records, and in Claude Code answers the guard's question on a worker's call, on a lead's `Agent` call and on every agent's foreground shell call.
 - **gate log** — the record of every run of a gate and every hit, kept in the git directory.
   `tools/gatelog.py` tallies it.
 - **log reader** — `gatelog.read()`, the one reader of the harness's JSON lines logs. Every tool that reads one
