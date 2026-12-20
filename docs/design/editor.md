@@ -233,8 +233,17 @@ issue asks for, and every in-person check, are the dev's, listed in issue #228.
 Not checked (#324; the GPU owner, the platform owner and the renderer; Tyler's in person). Both modes, the editor and
 `--standalone`, run with `--validate` through a resize and a shutdown, with the validation count recorded: not yet run.
 The failure paths (a present fence that does not signal, a `vkDeviceWaitIdle` failure, a swapchain creation that fails,
-a resize from no size) are not run on a device and a window. The before-and-after rebuild timings of #321's method
-(`tools/buildcost.py`) are pending: the lead takes them on a quiet machine.
+a resize from no size) are not run on a device and a window.
+
+Rebuild timings (#324, `tools/buildcost.py`, three runs each, medians, on the dev's PC, 2026-12-20, back to back on a
+quiet machine, no clock step in the System log). Before the split (a886e48), a line added to `crates/editor/src/gpu.rs`
+rebuilt `o2-editor` alone in 4.4 s (4.2-4.7), most of it the editor binary's build and link (3.6 s). After (c15b0aa),
+the same line in `crates/renderer/src/lib.rs` takes 4.6 s (4.5-5.0) for the workspace, compiling `o2-renderer` (0.2 s)
+and then `o2-editor` (3.5 s), and 0.5 s (0.5-0.5) for `cargo build -p o2-renderer` alone, which compiles and links
+nothing else. A line in `crates/gpu/src/lib.rs` takes 5.4 s (5.0-5.7) for the workspace and compiles four crates:
+`o2-gpu`, `o2-platform`, `o2-renderer` and `o2-editor`. A line in the shell, `crates/editor/src/main.rs`, takes 4.7 s
+before and 4.6 s after. So the split leaves an editor rebuild about where it was, since the editor binary still relinks,
+and lets a renderer change be checked on its own in half a second.
 
 ## 5. Tower Fall: the editor and a headless runner (Built in part; the rest Proposed)
 
