@@ -132,8 +132,8 @@ What a session or a worker follows:
 
 - `.agents/skills/work-issue/SKILL.md` — the lead's steps for one issue. `build.md` beside it — the rules
   those steps point to: how a named issue starts, a lead's hand-over, the sort before a build and its
-  readers, a builder, a test for a defect, a correction, a worker's fault, waiting, the build report and an
-  open question. `handover.md` — the hand-over's slots.
+  readers, a builder, a test for a defect, a correction, weighing the findings, a worker's fault, waiting,
+  the build report and an open question. `handover.md` — the hand-over's slots.
 - `.agents/skills/file-issue/SKILL.md` — whether a thing earns an issue, and what each slot says.
 - `.agents/skills/keep-docs/SKILL.md` — what each kind of doc holds, a decisions entry's shape, and the
   hand-over to the `doc-keeper`.

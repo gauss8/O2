@@ -65,8 +65,8 @@ Done when it passes.
 ## 6. Review
 
 Run `python tools/review.py`, reading previews and its `state:` line, and again after each thing it asks for.
-What it leaves open goes to Tyler, as does `--without`. Steps 7 and 8 overlap a second reading: "While
-the second reading runs" in `build.md`.
+Follow "Weigh the findings" and "While the second reading runs" in `build.md`.
+Take open questions and `--without` to Tyler.
 
 Done when the stamp stands, or no review is owed.
 
