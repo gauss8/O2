@@ -294,6 +294,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   package version. It reports the package version alone.
 - **development build** — any build that is not a release build. It reports the package version with `-dev+` and the
   checked-out commit's short hash, or `unknown` where the build cannot learn the commit.
+- **build cost** — the time a Rust build takes, as `tools/buildcost.py` measures it in each of its cases: cold,
+  primed, with no change, after an edit, after a commit, and the test build and test run.
 
 ## The engine
 

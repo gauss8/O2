@@ -1,15 +1,15 @@
 # tools/ — when to run each
 
-A tool's docstring is its manual; read that before running it a new way.
+A tool's docstring is its manual; read it before a new use.
 
 ## Every change
 
-- `doctor.py` — before starting work: what needs doing first.
+- `doctor.py` — before work: what needs doing first.
 - `verify.py` — run `--focused` before review and reporting. Pre-push runs the full check.
 - `pins.py` — verify's first step.
 - `check/` — the harness rules, run by verify.
 - `tests/` — the tools' own tests; verify runs them through `tooltest.py`.
-- `review.py` — after the focused checks pass, before asking for the commit: both other vendors review the change.
+- `review.py` — after the focused checks pass, before the commit: both other vendors review the change.
 - `hooks/` — `commit-msg` checks the subject;
   `pre-push` refuses a dirty tree, runs `check --push`, which wants the review stamp, then verify.
   `reference-transaction` starts `land.py`. Never pass `--no-verify`: that is Tyler's.
@@ -19,15 +19,16 @@ A tool's docstring is its manual; read that before running it a new way.
 
 ## Leads, never verdicts
 
-- `gatelog.py` — the tally of which rules have fired. A rule that never fires is a question for
+- `gatelog.py` — the tally of rules fired. A rule that never fires is a question for
   Tyler, not a rule to delete.
 - `hook.py` — what each CLI's hooks call, never run by hand.
-- `dispatch.py` — runs a vendor's CLI headless and read-only, and logs the run; by hand it tallies.
+- `dispatch.py` — runs a vendor's CLI headless, read-only, and logs the run; by hand it tallies.
 - `look.py` — a worker's lookup: lists files, finds a word, only reads.
 - `names.py` — where a Python name is defined and what may call it.
 - `readtrial.py` — tries what each worker can read. Model runs: only when Tyler asks.
 - `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
 - `idleq.py` — on Tyler's word alone: read-only workers on the issues he names, inside its limits.
+- `buildcost.py` — Rust build cost, by hand.
 
 ## Issues
 
