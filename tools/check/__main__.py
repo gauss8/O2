@@ -33,6 +33,7 @@ import briefs  # noqa: E402, F401
 import comments  # noqa: E402, F401
 import commits  # noqa: E402
 import core  # noqa: E402
+import cratedeps  # noqa: E402, F401
 import cratelist  # noqa: E402, F401
 import gatelog  # noqa: E402
 import glossary  # noqa: E402, F401

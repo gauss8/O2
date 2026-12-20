@@ -1,0 +1,16 @@
+# Which way the workspace's crates may depend on each other, and the crates only some of them may reach.
+# tools/check/cratedeps.py reads this file, and its docstring says what the graph takes in. A row is added or
+# changed only on Tyler's word, and its `why` is its reason.
+
+# One row for every workspace crate: the workspace crates it may depend on, by any kind (normal, dev or build),
+# for any target, optional or not. A crate this list has no row for, and a direction its row does not name, are
+# each a hit.
+[workspace]
+o2-engine = { may = [], why = "the engine is what a game links, so it takes no crate of ours above it: an engine test on the editor would build Tauri into the engine's tests (#322)" }
+o2-editor = { may = ["o2-engine"], why = "the editor shows and edits the engine's authored state, which it takes by path (#209)" }
+
+# Each crate from outside the workspace that only the workspace crates named may reach, directly or through any
+# chain of dependencies.
+[reach]
+tauri = { only = ["o2-editor"], why = "the editor's window and webview, and with tauri-build some 200 packages below it at 6055a3a: none of that is built with the engine (#322)" }
+tauri-build = { only = ["o2-editor"], why = "the editor's build script, which compiles Tauri's config: it runs for the editor alone (#322)" }
