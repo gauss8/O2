@@ -10,7 +10,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use crate::scene::Extent;
+use o2_renderer::{Extent, Sample};
 
 /// The most frames one line covers. A window that fills before its second is up is printed early.
 const WINDOW_FRAMES: usize = 16_384;
@@ -67,6 +67,13 @@ impl Clock {
     )]
     pub(crate) fn now(&self) -> Duration {
         self.origin.elapsed()
+    }
+}
+
+/// The GPU owner reads a frame's acquire time from this clock, and the renderer its CPU time.
+impl o2_gpu::Clock for Clock {
+    fn now(&self) -> Duration {
+        Clock::now(self)
     }
 }
 
@@ -179,21 +186,6 @@ impl Series {
     fn full(&self) -> bool {
         self.window.len() >= WINDOW_FRAMES
     }
-}
-
-/// What one drawn frame gave the statistics.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Sample {
-    /// Acquire to present returning.
-    pub(crate) cpu: Duration,
-    /// A GPU time read since the last sample: an earlier frame's.
-    pub(crate) gpu: Option<Duration>,
-    /// How many times the swapchain was made anew since the last sample.
-    pub(crate) recreates: u32,
-    /// The surface's size.
-    pub(crate) extent: Extent,
-    /// The present mode in use.
-    pub(crate) present: &'static str,
 }
 
 /// The viewport's frame statistics.
@@ -341,10 +333,11 @@ impl fmt::Display for Shown {
 mod tests {
     use std::time::Duration;
 
+    use o2_renderer::Extent;
+
     use super::{
         BUCKET, Histogram, Sample, Series, Shown, Spread, Stats, WINDOW_FRAMES, spread, stalls,
     };
-    use crate::scene::Extent;
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)

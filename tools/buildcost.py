@@ -34,7 +34,9 @@ The cases, in the order they run. Every cargo command carries --locked, and ever
                                       public signature changes with; built for the workspace, then for the engine
     engine-api, engine-api-engine     a documented `pub fn buildcost_probe_N() -> u32` added to
                                       crates/engine/src/lib.rs: the engine's public surface changes
-    render                            the `const` line added to crates/editor/src/gpu.rs, the editor's Vulkan code
+    render, render-renderer           the `const` line added to crates/renderer/src/lib.rs, the renderer (#324);
+                                      built for the workspace, then for the renderer alone (`-p o2-renderer`)
+    gpu                               the `const` line added to crates/gpu/src/lib.rs, the GPU owner's Vulkan code
     shell                             the `const` line added to crates/editor/src/main.rs, the Tauri shell
     commit                            an empty commit in the clone: no file changes, and the build scripts, which
                                       watch HEAD and the ref it names, run again
@@ -101,7 +103,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parent / "check"))
 import launch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINE, EDITOR = "o2-engine", "o2-editor"
+ENGINE, EDITOR, RENDERER = "o2-engine", "o2-editor", "o2-renderer"
 MIN_RUNS = 3
 # One command may run this long before the run stops: a cold workspace build takes minutes, not an hour.
 COMMAND_TIMEOUT = 3600
@@ -124,7 +126,10 @@ CONFIG_REFUSED = ("target", "rustc-workspace-wrapper")
 
 IMPL_FILE = "crates/engine/src/playback.rs"
 API_FILE = "crates/engine/src/lib.rs"
-RENDER_FILE = "crates/editor/src/gpu.rs"
+# Before #324 the editor's Vulkan code and its drawing were one file, crates/editor/src/gpu.rs, which this tool at
+# a886e48 edits for its `render` case.
+RENDER_FILE = "crates/renderer/src/lib.rs"
+GPU_FILE = "crates/gpu/src/lib.rs"
 SHELL_FILE = "crates/editor/src/main.rs"
 
 
@@ -141,7 +146,7 @@ def api_line(n: int) -> str:
 @dataclass(frozen=True)
 class Case:
     name: str
-    scope: str  # "engine" or "workspace": `-p o2-engine` or `--workspace`
+    scope: str  # "engine", "renderer" or "workspace": `-p o2-engine`, `-p o2-renderer` or `--workspace`
     kind: str  # what it measures, and so the state it starts from: see Bench.measure
     edit: tuple[str, Callable[[int], str]] | None = None
     what: str = ""
@@ -164,6 +169,8 @@ CASES: tuple[Case, ...] = (
     _edit("engine-api", "workspace", API_FILE, api_line),
     _edit("engine-api-engine", "engine", API_FILE, api_line),
     _edit("render", "workspace", RENDER_FILE, const_line),
+    _edit("render-renderer", "renderer", RENDER_FILE, const_line),
+    _edit("gpu", "workspace", GPU_FILE, const_line),
     _edit("shell", "workspace", SHELL_FILE, const_line),
     Case("commit", "workspace", "commit", what="an empty commit, no file changed"),
     _edit("test-build", "workspace", IMPL_FILE, const_line, "test-build"),
@@ -175,8 +182,11 @@ CASES: tuple[Case, ...] = (
 BY_NAME = {case.name: case for case in CASES}
 
 
+SCOPES = {"engine": ["-p", ENGINE], "renderer": ["-p", RENDERER], "workspace": ["--workspace"]}
+
+
 def scope_args(scope: str) -> list[str]:
-    return ["-p", ENGINE] if scope == "engine" else ["--workspace"]
+    return SCOPES[scope]
 
 
 def build_command(scope: str) -> list[str]:
@@ -747,6 +757,8 @@ class Bench:
         elif case.kind in ("edit", "test-build"):
             assert case.edit is not None, "an edit case names its file and line"
             path, line = case.edit
+            if not (self.clone / path).is_file():
+                raise Failed(f"{case.name} edits {path}, which the measured commit does not hold")
             self.ready(case.scope)
             command = build_command(case.scope)
             if case.kind == "test-build":

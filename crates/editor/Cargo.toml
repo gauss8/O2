@@ -11,11 +11,15 @@ publish.workspace = true
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-ash = "0.38.0"
 # The authored state, which the outliner, the viewport and the inspector read and change. By path with no
 # version, so the release number stays written once, in the root manifest; `allow-wildcard-paths` in deny.toml
 # lets the row through cargo deny.
 o2-engine = { path = "../engine" }
+# The GPU owner, which the viewport holds for both hosts; the renderer that draws through it; and the platform
+# owner, which makes the viewport's window and makes the Win32 calls winit does not. Each by path with no version.
+o2-gpu = { path = "../gpu" }
+o2-platform = { path = "../platform" }
+o2-renderer = { path = "../renderer" }
 # The notices the render thread emits to the React panels: Tauri's emit takes a Serialize payload. The
 # version Tauri 2.13.0 already takes, so the tree holds one copy.
 serde = { version = "1.0.230", features = ["derive"] }
@@ -23,12 +27,6 @@ tauri = "2.13.0"
 # Only the raw-window-handle 0.6 interface: winit's default features add the Linux backends, among them
 # sctk-adwaita, whose ttf-parser cargo deny refuses as unmaintained (RUSTSEC-2026-0192).
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
-# The version winit 0.30.13 takes, so the tree holds one copy.
-windows-sys = { version = "0.52.0", features = [
-    "Win32_Foundation",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-] }
 
 [build-dependencies]
 tauri-build = "2.8.0"
@@ -41,41 +39,5 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # them. The version the engine takes, so the tree holds one copy.
 serde_json = "1.0.157"
 
-# The workspace's rows, restated, since cargo takes no `[lints.rust]` table beside `[lints] workspace = true`.
-# Each row's reason is beside it in the root Cargo.toml. One row differs: `unsafe_code` is "deny", not "forbid",
-# so the two modules that talk to Vulkan and Win32 lift it with `#![expect]`. tools/check/lintrows.py holds that
-# every other row matches the workspace's.
-[lints.rust]
-unsafe_code = "deny"
-unsafe_op_in_unsafe_fn = "deny"
-missing_docs = "warn"
-unreachable_pub = "warn"
-
-[lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
-panic = "warn"
-let_underscore_must_use = "warn"
-map_err_ignore = "warn"
-allow_attributes_without_reason = "warn"
-allow_attributes = "warn"
-undocumented_unsafe_blocks = "warn"
-multiple_unsafe_ops_per_block = "warn"
-mem_forget = "warn"
-float_cmp_const = "warn"
-print_stdout = "warn"
-print_stderr = "warn"
-dbg_macro = "warn"
-todo = "warn"
-unimplemented = "warn"
-missing_errors_doc = "warn"
-missing_panics_doc = "warn"
-unnecessary_safety_comment = "warn"
-unnecessary_safety_doc = "warn"
-
-[lints.rustdoc]
-broken_intra_doc_links = "deny"
-invalid_rust_codeblocks = "deny"
-invalid_codeblock_attributes = "deny"
-bare_urls = "deny"
-unescaped_backticks = "deny"
+[lints]
+workspace = true

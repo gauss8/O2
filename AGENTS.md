@@ -52,8 +52,8 @@ Rust:
 - **Ownership is the design.** Every resource has one owner, named in the design; everything else holds a
   handle or an index into the owner's storage. Reaching for `Arc<Mutex<…>>` or `Rc<RefCell<…>>` means the
   owner has not been named yet.
-- **`unsafe` stays at the boundary.** Only a crate that talks to Vulkan may hold it, behind a safe API. Only
-  `crates/editor` holds it.
+- **`unsafe` stays at the boundary.** Only `o2-gpu`, for Vulkan, and `o2-platform`, for Win32, hold it,
+  behind a safe API.
 - **A failure is a value.** It is returned to the caller that can decide; a panic is for a bug.
 - **The frame loop does not allocate.** Hot data sits in contiguous buffers, sized once and reused.
 

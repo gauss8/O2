@@ -333,8 +333,8 @@ fn packed_refs(scratch: &Scratch, base: &str) -> Outcome<()> {
 }
 
 /// The package version in the root manifest is the one hand edit: cargo refuses a locked build until
-/// it has refreshed the lock, which changes in the two crates' versions alone, and then cargo, the engine
-/// and the editor all give the bumped version. Returns the commit that holds the bump.
+/// it has refreshed the lock, which changes in the workspace's crates' versions alone, and then cargo, the
+/// engine and the editor all give the bumped version. Returns the commit that holds the bump.
 fn the_package_version_alone_moves_both(scratch: &Scratch, base: &str) -> Outcome<String> {
     let manifest_path = scratch.root.join("Cargo.toml");
     let manifest = fs::read_to_string(&manifest_path)?;
@@ -376,7 +376,10 @@ fn the_package_version_alone_moves_both(scratch: &Scratch, base: &str) -> Outcom
         changed,
         [
             ["name = \"o2-editor\"", old.as_str(), new.as_str()],
-            ["name = \"o2-engine\"", old.as_str(), new.as_str()]
+            ["name = \"o2-engine\"", old.as_str(), new.as_str()],
+            ["name = \"o2-gpu\"", old.as_str(), new.as_str()],
+            ["name = \"o2-platform\"", old.as_str(), new.as_str()],
+            ["name = \"o2-renderer\"", old.as_str(), new.as_str()]
         ]
     );
 
@@ -396,7 +399,16 @@ fn the_package_version_alone_moves_both(scratch: &Scratch, base: &str) -> Outcom
         .filter_map(|package| Some((package["name"].as_str()?, package["version"].as_str()?)))
         .collect();
     versions.sort_unstable();
-    assert_eq!(versions, [("o2-editor", BUMPED), ("o2-engine", BUMPED)]);
+    assert_eq!(
+        versions,
+        [
+            ("o2-editor", BUMPED),
+            ("o2-engine", BUMPED),
+            ("o2-gpu", BUMPED),
+            ("o2-platform", BUMPED),
+            ("o2-renderer", BUMPED)
+        ]
+    );
 
     scratch.git(&scratch.root, &["add", "Cargo.toml", "Cargo.lock"])?;
     let bump = scratch.commit("bump")?;

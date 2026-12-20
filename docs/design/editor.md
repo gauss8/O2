@@ -18,12 +18,12 @@ whole on an 800 by 600 surface; with `--empty` it is at the origin at 100 pixels
 0.4 m and 10 kg and a new ball 0.25 m in radius and 200 kg, as Tower fall's are, named `brick` and `ball`, at rest where
 the camera looks. The scene keeps no copy of an object, and it keeps #170's optional scripted circular motion, which
 moves every object together. Rust owns the scene,
-its selection and the viewport's input, and the viewport is drawn by Vulkan into its own window: no frame passes
+its selection and the viewport's input, and the viewport is drawn by Vulkan into its own window, through the GPU owner (`o2-gpu`) and the renderer (`o2-renderer`), with the Win32 calls in the platform owner (`o2-platform`), as section 2 says: no frame passes
 through the webview. The same binary runs with `--standalone`: the same viewport code in a top-level winit window, with
 no Tauri, for the timing comparison. Its version is the editor crate's package version: `tauri.conf.json` holds no
 `version` key (`docs/design/release.md`, section 1).
 
-## 2. Who owns what (Built; the answer for the `gpu` crate, from #170)
+## 2. Who owns what (Built; the GPU owner and the platform owner from #324, the rest from #170)
 
 - Tauri (Tao) owns the top-level window and the webview. The window opens at 1280 by 800 and has a minimum of 800 by
   500 (logical), so every control stays reachable; the toolbar wraps rather than clipping a control.
@@ -49,8 +49,9 @@ no Tauri, for the timing comparison. Its version is the editor crate's package v
   accepted or edited again. The fields are disabled while nothing is selected.
 - The toolbar holds Play, Pause, Step and Reset, present and disabled, each titled "<name>: playback is not built yet",
   and #170's Animate toggle. Disabled controls are dimmed and take no focus.
-- winit owns the viewport: a child window (`WS_CHILD`) of Tauri's window, with no caption or border, made on the
-  render thread. `SetWindowPos` places it over the React element, above the webview.
+- The platform owner (`o2-platform`, `crates/platform`, #324) owns the viewport's winit window: a child window
+  (`WS_CHILD`) of Tauri's window, with no caption or border, made on the render thread by `ViewportWindow::child`, which
+  refuses a parent that is gone. Its `SetWindowPos` places it over the React element, above the webview.
 - The render thread owns the child window, every Vulkan object, the scene and its selection, and the viewport's input.
   The selection is one object's id or none, owned by the scene on that thread; the outline the panels show is the scene's,
   and React only mirrors it.
@@ -72,26 +73,57 @@ no Tauri, for the timing comparison. Its version is the editor crate's package v
 - Permissions: `crates/editor/capabilities/default.json` grants the window `main` only `core:event:default`, which
   Tauri 2.13 needs before the webview may listen to an event. The app's own commands need no permission while the app
   defines no ACL manifest.
-- The renderer holds its winit window inside `Base`, the object that also owns the Vulkan loader, the instance, the
-  debug messenger and the surface, so the surface and its window share one owner. On drop the renderer waits until the
-  device is idle and every pending present fence has signalled, then destroys, in this order: each swapchain (its
-  semaphores and image views before it), the frames' sync objects and command pools, the device, the surface, the debug
-  messenger, the instance, the Vulkan loader, and the window last.
+- The GPU owner (`o2-gpu`, `crates/gpu`, #324) is the one owner of the Vulkan loader, the instance, the debug messenger,
+  the device and queue, and at most one window with its surface, swapchains and frames. `Gpu<W = Headless>` is made by
+  `Gpu::new(GpuOptions { validate, present }, Option<W>)`. With no window it opens a device with no surface, no
+  `VK_KHR_swapchain` and no present check, and its frame calls return `GpuError::NoWindow`. With a window it makes the
+  surface before it chooses the device, which must present to that surface. Made in parts, a failure destroys the surface
+  before the instance and drops the window after its surface.
+- The `Gpu` keeps the device for as long as it lives. `close_window()` drops the window and its surface and keeps the
+  device, for #46's compute. The shared draw path of #198 is to draw through the same owner (a plan).
+- The boundaries (Built). The editor gives `o2-platform` the main window as a `Parent`: its Win32 handle, read on the main
+  thread, Copy and Send. `o2-platform` gives `o2-gpu` a `ViewportWindow` as its `PresentWindow` (the HWND, the HINSTANCE
+  and the inner size). The `Gpu` holds it, so the `Gpu` is not Send and stays on the render thread, or on the main thread
+  under `--standalone`. The editor gives `o2-gpu` its `GpuOptions` and a `Clock`. `o2-gpu` gives the editor `Started` (the
+  device, whether present was asked and is in use, the format, how a retired swapchain is freed, and the validation state),
+  and `Begun` and `Acquired` (the image's extent and the acquire time).
+- The renderer (`o2-renderer`, `crates/renderer`, `forbid`, #324) owns `Extent`, `PixelRect`, `Srgb`, `Quad`, `Sample` and
+  `Renderer::draw`. `draw` takes `&mut Gpu`, the `Acquired` and a closure that lays out `Quad`s for the acquired image's
+  extent, and gives `Drew { sample, shown }`. `o2-gpu` records the barriers, the background clear, the caller's rectangles
+  (each clipped to the render area in `o2-gpu`) and the timestamps, then submits and presents. `present` takes only the
+  image the last `begin` acquired, and `begin` refuses while one is pending. The renderer prints nothing.
+- Drop order (Built). The GPU owner waits until the device is idle, settles an acquire that was never submitted (an empty
+  submit that waits on its semaphore), and waits on every pending present fence. Then it destroys each swapchain (its
+  semaphores and image views first), the frames' sync objects and command pool, the surface, the device, the debug
+  messenger, the instance and the loader, and drops the window last. The surface goes before the device.
+- Swapchains (Built). The current swapchain is always one that Vulkan has not retired, or null, and it is the next
+  creation's `oldSwapchain`. While the surface has no size it stays current and unused. A creation call that fails after
+  `vkCreateSwapchainKHR` puts that swapchain away, retired where a present of it is pending and destroyed otherwise, and
+  leaves null.
+- The window contract (Built). `PresentWindow::win32` gives handles only for a live window, which the platform owner
+  checks with `IsWindow`, and only while the window's thread and process are still the ones that made it
+  (`GetWindowThreadProcessId`, read when it was made), so a recycled handle of another thread's or process's window is
+  refused; one of the render thread's own later windows could still recycle it, and the render thread makes one. The GPU owner reads them once, to make the surface, since Vulkan asks for a valid HWND at
+  creation only. A window destroyed later leaves its surface lost (`VK_ERROR_SURFACE_LOST_KHR`), a value and not a panic.
+  The editor's close hold in `main.rs` keeps the window alive for the run.
 - Present fences (Built): where the device offers `VK_EXT_swapchain_maintenance1`, each present carries a fence. It is
   taken as pending after a present that succeeded or returned `ERROR_OUT_OF_DATE_KHR`,
   `ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT` or `ERROR_SURFACE_LOST_KHR`, since the Vulkan specification's
   `vkQueuePresentKHR` says a request rejected with one of those still has its queue operations enqueued, and
   `VkSwapchainPresentFenceInfoKHR` says its fence signals once those queue operations have completed.
-- Failure path (Built): if a present fence does not signal within its wait (5 s), the renderer destroys none of what
-  that fence may guard nor anything those objects depend on: the swapchains with their semaphores and views, the
-  unsignalled fences, the device, the surface, the debug messenger, the instance, the loader and the window are left to
-  process exit, and a line on stderr names them.
+- Failure path (Built). Where `vkDeviceWaitIdle` fails at shutdown, or an unsubmitted acquire cannot be settled, nothing
+  is destroyed: the swapchains, the frames' command buffers, pools, semaphores and fences, the surface, the device, the
+  debug messenger, the instance, the loader and the window are left to process exit. Where only a present fence does not
+  signal within its wait (5 s), the frames are destroyed and the rest of that list is left, the unsignalled present fences
+  included. A `vkQueueSubmit2` that fails other than for want of memory leaves the frames, and the acquire pending, to
+  process exit too. Either way one line on stderr names what is left. `close_window()` does the same, up to the window,
+  and once it has left things, the drop waits on nothing.
 - Not checked: whether Windows destroys the child window when the render thread that made it ends, before process exit,
   while the surface is still alive.
 - Lifetime across threads: the main window's close is held off until the render thread has dropped the child window and
   ended; the main thread joins it at exit. The main thread never waits on the render thread while the child exists,
   since making and destroying a child window sends messages the parent's thread must pump.
-- What winit does not do for a child window, and the viewport does through Win32 (`crates/editor/src/win32.rs`): give it
+- What winit does not do for a child window, and the viewport does through Win32 (`crates/platform/src/window.rs`, in `o2-platform`): give it
   the keyboard (`SetFocus`, on a click in the viewport or a hand-over back), tell it it lost the keyboard (winit sends a
   child no `Focused` event, so the render thread asks `GetFocus` each frame), let go of the mouse capture, and place it
   (`SetWindowPos`).
@@ -117,8 +149,10 @@ no Tauri, for the timing comparison. Its version is the editor crate's package v
   button's release, and once the viewport no longer holds Win32's capture (checked each frame and at each raw mouse
   motion), so another window taking the mouse stops the panning. The cursor hides during a pan and comes back where the
   button went down.
-- `unsafe` (Ruled, 2026-12-16): `crates/editor` alone holds it, in `src/gpu.rs` and `src/win32.rs`, each lifting the
-  crate's `unsafe_code = "deny"` with `#![expect]`, behind a safe API, with one `// SAFETY:` comment for each block.
+- `unsafe` (Ruled, 2026-12-19, #324; replaces the 2026-12-16 ruling that `crates/editor` alone holds it): the editor and
+  the renderer are `forbid`. `o2-gpu` (`window.rs`, `instance.rs`, `device.rs`, `frame.rs`, `gpu.rs`) and `o2-platform`
+  (`window.rs`) set `unsafe_code = "deny"` and lift it module by module with `#![expect]`, never at a crate root, behind
+  safe APIs. `lint-rows` holds that (section 8).
 
 ## 3. Running it, and the repeatable check (Built; Not checked until Tyler runs it)
 
@@ -135,7 +169,8 @@ cargo run -p o2-editor --locked -- --version
 The first two install the UI's packages from its lock and build it into `crates/editor/ui/dist`, which the
 `custom-protocol` feature embeds. The third opens the editor; the fourth opens the standalone window, given the size
 the editor printed as `viewport WxH`. `--validate` turns on the Khronos validation layer and prints the count of its
-errors at exit. `--present` takes `fifo` (the default), `mailbox` or `immediate`. `--version`, alone, prints `o2-editor <build version>`
+errors at exit. The two warnings that the layer is not installed and that `VK_EXT_debug_utils` is not offered come from
+`o2-gpu` on stderr, as soon as the instance finds the lack, whether or not the GPU then opens. `--present` takes `fifo` (the default), `mailbox` or `immediate`. `--version`, alone, prints `o2-editor <build version>`
 and opens no window; with another argument it is refused with exit 2 (`docs/design/release.md`, section 2). `--empty`, with either window, starts the scene with no object instead of Tower fall. For UI work there is also
 `npm --prefix crates/editor/ui run dev`, then `cargo run -p o2-editor` with no feature, which loads the UI from Vite's
 dev server on port 5173.
@@ -194,6 +229,12 @@ Tyler's in-person results go here: the repeatable check's outcome for each step,
 (AMD Radeon RX 9070 XT), editor against standalone, at the same viewport size, with stalls during panel updates. None
 are recorded yet: the workspace (#207) was built and passed `verify`, and no agent opened a window. The screenshot the
 issue asks for, and every in-person check, are the dev's, listed in issue #228.
+
+Not checked (#324; the GPU owner, the platform owner and the renderer; Tyler's in person). Both modes, the editor and
+`--standalone`, run with `--validate` through a resize and a shutdown, with the validation count recorded: not yet run.
+The failure paths (a present fence that does not signal, a `vkDeviceWaitIdle` failure, a swapchain creation that fails,
+a resize from no size) are not run on a device and a window. The before-and-after rebuild timings of #321's method
+(`tools/buildcost.py`) are pending: the lead takes them on a quiet machine.
 
 ## 5. Tower Fall: the editor and a headless runner (Built in part; the rest Proposed)
 
@@ -285,7 +326,7 @@ reproduce the same experiment.
   the inspector) and its frame statistics; the camera and input.
 - What waits on #1: the live state's layout (what a body, a particle or a grain is), the contacts, and the stepping's
   forces and contact. The stepping built under #201 moves each body in a straight line at its velocity, for now.
-- What the spike means for #46 (the GPU floor), to be weighed when #46 is designed: the renderer owns the window it
+- What the spike means for #46 (the GPU floor), to be weighed when #46 is designed: the GPU owner (`o2-gpu`, built under #324, section 2) owns the window it
   draws to; one thread owns the window, the device and the scene's state; a resize recreates the swapchain behind a
   wait for the device, a stall the timings will show; and whether the card offers `VK_EXT_swapchain_maintenance1`
   decides how a retired swapchain is freed (the run prints which).
@@ -301,6 +342,13 @@ viewport's tests of one outline per request, and the viewport's input rules
 (the keyboard flag, the held keys, the right-button capture, the Tab hand-over and its grace, the focus poll), the
 statistics and the argument parsing. No test opens a window, and no verify step builds the UI. The Win32 paths are not
 reachable by a test.
+
+The crates the editor takes carry tests of their own: `o2-gpu`'s unit tests of the clip (`clip.rs`), of swapchain settling
+(`settle`, `retires`) and of the shutdown list (`listed`); `ViewportWindow`'s `!Send` and `!Sync`, as `compile_fail,E0277`
+doc tests; and `o2-renderer`'s tests, which build without Tauri, winit or the editor. Verify's `test` step runs them
+all with the workspace's, and its doc-test step the two doc tests. The headless device test in
+`crates/gpu/src/gpu.rs` is `#[ignore]`d: it opens a device with no window, and it was run by hand on 2026-12-20 on the
+target card, where a run with validation on and no window counted 0 validation errors.
 
 `crates/editor/src/scene/props.rs` holds property tests of what `Scene::drawn` yields (issue #246), written with
 proptest 1.12.0, a dev-dependency of `crates/editor` alone (its row is in the approved list). They build their scenes from an authored state of four bricks, placed through numbered changes. They run in verify's
@@ -331,12 +379,18 @@ the engine crate for the authored state (#209); the build version is worked out 
 
 ## 8. Rulings in force (Ruled)
 
-- The lint rows of `crates/editor` are held by the `lint-rows` check, `tools/check/lintrows.py`, whose list
-  `OVERRIDES` holds `crates/editor` alone (Tyler, 2026-12-16). Its rule is printed by `python tools/check --list`.
+- The `unsafe` rows are held by the `lint-rows` check, `tools/check/lintrows.py`, whose list holds `o2-gpu` and
+  `o2-platform` alone, and which refuses an unauthorized lift and one at a crate root (Tyler, 2026-12-19, #324; it
+  replaces the 2026-12-16 list that held `crates/editor` alone). Its rule is printed by `python tools/check --list`.
+- The workspace's dependency rows (Tyler, 2026-12-20, #324): `tools/check/edges.toml` gives `o2-gpu` no workspace crate,
+  `o2-platform` and `o2-renderer` `o2-gpu` alone, and the editor the engine, the GPU owner, the platform owner and the
+  renderer; its `[direct]` table limits ash and gpu-allocator to `o2-gpu` and windows-sys to `o2-platform`; its `[reach]`
+  row keeps winit to `o2-platform` and `o2-editor`. Held by `crate-edges`.
 - Node 24.14.1 and npm 11.14.1 are pinned in `tools/pins.toml` and checked by verify's `pins` step; the UI's packages
   are exact and locked, and `crates/editor/ui/.npmrc` refuses a package published less than seven days ago (Tyler,
   2026-12-16). No verify step builds the UI.
-- The crates the editor takes are approved in `tools/check/crates.toml`: `tauri`, `tauri-build` and `windows-sys`,
-  each with its reason (Tyler, 2026-12-16).
-- `o2-engine` is a crate of this workspace, which the editor takes by path (`crates/editor/Cargo.toml`) for the
-  authored state (#209). It needs no row in the approved list.
+- The outside crates the workspace names are approved in `tools/check/crates.toml`, each with its reason: `tauri` and
+  `tauri-build` for the editor, and `windows-sys`, whose reason names the platform owner (Tyler, 2026-12-16; the reason
+  as of #324).
+- The workspace crates the editor takes by path (`crates/editor/Cargo.toml`) are `o2-engine`, for the authored state
+  (#209), and `o2-gpu`, `o2-platform` and `o2-renderer` (#324). None needs a row in the approved list.

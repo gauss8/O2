@@ -7,12 +7,10 @@
 //! the events the render thread emits. With `--standalone` the same viewport runs in a top-level window on
 //! the main thread, with no Tauri, for comparison. Design: `docs/design/editor.md`.
 
-mod gpu;
 mod input;
 mod scene;
 mod stats;
 mod viewport;
-mod win32;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -20,13 +18,12 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
 use o2_engine::ObjectId;
+use o2_gpu::{GpuOptions, PresentMode};
+use o2_platform::Parent;
+use o2_renderer::{Extent, PixelRect};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
-use winit::raw_window_handle::Win32WindowHandle;
 
-use crate::gpu::{Options, PresentMode};
-use crate::scene::{
-    Change, Edit, EditNumber, Extent, Field, Kind, Outline, PixelRect, Start, Toward,
-};
+use crate::scene::{Change, Edit, EditNumber, Field, Kind, Outline, Start, Toward};
 use crate::viewport::{Host, Message, NoPanels, Panels, Request, Undelivered};
 
 const USAGE: &str = "\
@@ -58,7 +55,7 @@ enum Command {
 struct Args {
     /// `Some` for a standalone run, with its window's size; `None` for the editor.
     standalone: Option<Extent>,
-    options: Options,
+    options: GpuOptions,
     /// What the scene starts with: Tower fall, or no object for `--empty`.
     start: Start,
 }
@@ -81,7 +78,7 @@ fn parse_run(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut standalone = false;
     let mut size = None;
     let mut start = Start::TowerFall;
-    let mut options = Options {
+    let mut options = GpuOptions {
         present: PresentMode::Fifo,
         validate: false,
     };
@@ -99,8 +96,8 @@ fn parse_run(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--present" => {
                 let value = words.next().ok_or("--present needs a value")?;
-                options.present = PresentMode::parse(&value)
-                    .ok_or_else(|| format!("--present {value}: not a mode"))?;
+                options.present =
+                    present_mode(&value).ok_or_else(|| format!("--present {value}: not a mode"))?;
             }
             other => return Err(format!("{other}: not an argument")),
         }
@@ -120,6 +117,17 @@ fn parse_run(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--size is for --standalone: in the editor, the layout sizes the viewport".to_owned(),
         ),
     }
+}
+
+/// The present mode a command-line word names.
+fn present_mode(word: &str) -> Option<PresentMode> {
+    [
+        PresentMode::Fifo,
+        PresentMode::Mailbox,
+        PresentMode::Immediate,
+    ]
+    .into_iter()
+    .find(|mode| mode.name() == word)
 }
 
 fn parse_size(value: &str) -> Option<Extent> {
@@ -347,9 +355,9 @@ impl Panels for TauriPanels {
 /// Runs the viewport for the editor, then ends the app with its outcome. The child window is dropped
 /// before `exit` is asked for, while the main thread still pumps the messages its destruction sends.
 fn render_thread(
-    parent: Win32WindowHandle,
+    parent: Parent,
     inbox: mpsc::Receiver<Message>,
-    options: Options,
+    options: GpuOptions,
     start: Start,
     app: &AppHandle,
 ) {
@@ -376,7 +384,7 @@ fn context() -> tauri::Context {
 /// Runs the editor: Tauri on this thread, the viewport on a render thread started once the main window
 /// exists. This thread never waits on the render thread while that thread's child window exists: making and
 /// destroying it sends messages this thread must pump.
-fn editor(options: Options, scene: Start) -> ExitCode {
+fn editor(options: GpuOptions, scene: Start) -> ExitCode {
     let (started, start) = mpsc::channel::<JoinHandle<()>>();
     let built = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -396,7 +404,7 @@ fn editor(options: Options, scene: Start) -> ExitCode {
             let window = app
                 .get_webview_window(MAIN)
                 .ok_or("tauri.conf.json makes no window labelled main")?;
-            let parent = win32::handle_of(&window)?;
+            let parent = Parent::of(&window)?;
             let (inbox, messages) = mpsc::channel();
             app.manage(Inbox(inbox));
             let handle = app.handle().clone();
@@ -455,9 +463,11 @@ fn editor(options: Options, scene: Start) -> ExitCode {
 mod tests {
     use std::path::Path;
 
-    use super::{Args, Command, STANDALONE_SIZE, USAGE, context, parse, toward};
-    use crate::gpu::{Options, PresentMode};
-    use crate::scene::{Extent, Start, Toward};
+    use o2_gpu::{GpuOptions, PresentMode};
+    use o2_renderer::Extent;
+
+    use super::{Args, Command, STANDALONE_SIZE, USAGE, context, parse, present_mode, toward};
+    use crate::scene::{Start, Toward};
 
     fn command(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(str::to_owned))
@@ -480,7 +490,7 @@ mod tests {
     fn no_arguments_run_the_editor_with_fifo_and_tower_fall() {
         let expected = Args {
             standalone: None,
-            options: Options {
+            options: GpuOptions {
                 present: PresentMode::Fifo,
                 validate: false,
             },
@@ -517,11 +527,24 @@ mod tests {
         );
         assert_eq!(
             parsed.options,
-            Options {
+            GpuOptions {
                 present: PresentMode::Immediate,
                 validate: true
             }
         );
+    }
+
+    #[test]
+    fn present_modes_parse_from_their_command_line_words() {
+        for (word, mode) in [
+            ("fifo", PresentMode::Fifo),
+            ("mailbox", PresentMode::Mailbox),
+            ("immediate", PresentMode::Immediate),
+        ] {
+            assert_eq!(present_mode(word), Some(mode));
+            assert_eq!(mode.name(), word);
+        }
+        assert_eq!(present_mode("vsync"), None);
     }
 
     #[test]

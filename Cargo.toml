@@ -11,8 +11,8 @@ publish = false
 # Every crate takes these with `[lints] workspace = true`. verify runs clippy with `-D warnings`, so a
 # "warn" here fails the check. Each row says what it is for; a row with no reason does not belong.
 [workspace.lints.rust]
-# Memory safety is the compiler's job in every crate but the ones that talk to Vulkan. A crate that needs
-# `unsafe` overrides this row in its own manifest, and AGENTS.md lists which crates may.
+# Memory safety is the compiler's job in every crate but the GPU owner (Vulkan) and the platform owner (Win32).
+# Each of those two overrides this row in its own manifest; tools/check/lintrows.py lists them and holds the rest.
 unsafe_code = "forbid"
 # Inside an unsafe fn, each unsafe operation still gets its own block and its own SAFETY comment.
 unsafe_op_in_unsafe_fn = "deny"
