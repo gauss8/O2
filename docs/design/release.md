@@ -72,13 +72,22 @@ those of `docs/design/glossary.md`: package version, build version, release buil
   `crates/run/tests/scratch_checkout.rs`.
 - That test copies the checkout's build inputs into a scratch checkout and builds there one package at a time, never
   the editor. It builds `o2-engine` alone first, which compiles neither executable nor `o2-build-info`. Then it builds
-  `o2-run` across: no commit; a first and an empty second commit; a `GIT_DIR` that names another repository; packed
-  refs; a bump of the root version; a build with nothing changed; mismatched, lightweight and annotated tags; and a copy
-  with no repository of its own. It reads cargo's JSON `compiler-artifact` messages, so it shows the engine's library
-  fresh after each commit, the `GIT_DIR` case, the packed refs, each tag and the copy with no repository, and compiled
-  again after the bump; `o2-build-info` compiled again after the first and the second commit; and the build with
-  nothing changed compiling nothing.
-  `tools/buildcost.py` measures this test's run, in its `test-run-first` and `test-run` cases, with the nested
+  `o2-run` across: no commit; a first and an empty second commit; a `GIT_DIR` that names another repository; a clock
+  step back within the margin; packed refs; a bump of the root version; a build with nothing changed; mismatched,
+  lightweight and annotated tags; and a copy with no repository of its own. It reads cargo's JSON `compiler-artifact`
+  messages, so it shows the engine's library fresh after each commit, the `GIT_DIR` case, the clock step, the packed
+  refs, each tag and the copy with no repository, and compiled again after the bump; `o2-build-info` compiled again
+  after the first and the second commit; and the build with nothing changed compiling nothing.
+- The test sets every copied file's modified time to its start less a margin, `MARGIN`, 10 minutes (Ruled,
+  2026-12-20; the value is the lead's). Cargo finds a crate stale when a source's modified time is after its last build
+  began, so a clock stepped back after the copy would make every later build compile the workspace's crates again; a
+  step back of less than the margin leaves the copy older than every later build. The test's own target folder starts
+  empty each run, so that no artifact an earlier run left, built less than the margin before, looks fresh for sources
+  changed since; the compiler cache still serves the dependencies. The clock-step case moves every copied file 43.552 s
+  ahead, `STEP_SEEN`, the step seen in a timing run, and shows the engine's library still fresh and the build version
+  unchanged. The files a case edits, the root `Cargo.toml` of the bump and the rewritten `crates/build-info/build.rs`,
+  are written at the current time, so the rebuilds those cases expect still happen.
+- `tools/buildcost.py` measures this test's run, in its `test-run-first` and `test-run` cases, with the nested
   cargo builds counted in it.
 
 ## 3. When each part moves (Proposed: the lead's reading of semantic versioning for O2. Tyler has ruled that the version is semantic and that the first usable sandbox is `0.1.0`, and nothing further, Ruled 2026-12-18.)
@@ -122,6 +131,9 @@ Each step, in order. A commit, a push and a tag are made only on Tyler's word.
   editor writes it just before it opens its window, so reading it from the built binary opens one, and no agent opens
   one. A unit test holds the line's text to the shared build version (section 2; Ruled, 2026-12-20).
 - A build with git absent from the path: the code reports `-dev+unknown`; no test removes git.
+- A clock stepped back by more than the scratch test's margin during its run: the copy then looks newer than later
+  builds, cargo compiles the workspace's crates again, and the test fails. The margin hides a smaller step only (Ruled,
+  2026-12-20).
 - A repository in git's reftable layout: the build script watches loose ref files and `packed-refs`, and a commit there
   would not run it again.
 - Tauri's Windows resource with no version in `tauri.conf.json`: by the builder's reading of the pinned sources

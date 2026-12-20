@@ -3,13 +3,14 @@
 //! files, made a git repository of its own, built there by cargo one package at a time into a target folder
 //! of its own, and asked through the runner's `--version`. Each build's `compiler-artifact` messages say
 //! which crates cargo compiled and which it found fresh; none is the editor's. One checkout and one target
-//! folder serve every case, in order, in one test, so the dependencies are compiled once. Design:
+//! folder serve every case, in order, in one test, so a run compiles the dependencies once. Design:
 //! `docs/design/release.md`.
 
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -20,18 +21,51 @@ const NOT_COPIED: [&str; 4] = ["node_modules", "dist", "gen", "target"];
 /// The workspace's packages, in name order: the order the lock lists them in, and the test sorts
 /// `cargo metadata`'s into.
 const MEMBERS: [&str; 4] = ["o2-build-info", "o2-editor", "o2-engine", "o2-run"];
+/// How far before the test's start the copied files' modified times are set. Cargo finds a crate stale when
+/// a source's modified time is after its last build began, so a clock stepped back after the copy makes every
+/// later build compile the workspace's crates again; a step back of less than this leaves the copy older than
+/// every later build. The step seen in a timing run was `STEP_SEEN` (the System log's Kernel-General event 1,
+/// the Windows Time service); with the scratch target emptied each run, a larger margin costs nothing, so
+/// this is about 14 times that step. A step larger than this still fails the test.
+const MARGIN: Duration = Duration::from_secs(600);
+/// The clock step back seen in a timing run: 43.552 s.
+const STEP_SEEN: Duration = Duration::from_millis(43_552);
 
-/// Copies the folder `from` to `to`, without the folders `NOT_COPIED` names. Each file is written anew, so
-/// every copy is newer than what an earlier run left in the scratch target folder.
-fn copy_folder(from: &Path, to: &Path) -> Outcome<()> {
+/// The wall clock, the time cargo stamps a build with and a file's modified time is read against.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test sets file times against the clock cargo judges them by; no simulation reads it"
+)]
+fn now() -> SystemTime {
+    SystemTime::now()
+}
+
+/// Writes `bytes` to `to`, a file of the copy, sets its modified time to `at`, and adds it to `copied`.
+fn write_copy(to: &Path, bytes: &[u8], at: SystemTime, copied: &mut Vec<PathBuf>) -> Outcome<()> {
+    fs::write(to, bytes)?;
+    set_modified(to, at)?;
+    copied.push(to.to_path_buf());
+    Ok(())
+}
+
+/// Sets the modified time of the file `path` to `at`.
+fn set_modified(path: &Path, at: SystemTime) -> Outcome<()> {
+    Ok(fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_modified(at)?)
+}
+
+/// Copies the folder `from` to `to`, without the folders `NOT_COPIED` names, as `write_copy` writes a file.
+fn copy_folder(from: &Path, to: &Path, at: SystemTime, copied: &mut Vec<PathBuf>) -> Outcome<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
         if !entry.file_type()?.is_dir() {
-            fs::write(to.join(&name), fs::read(entry.path())?)?;
+            write_copy(&to.join(&name), &fs::read(entry.path())?, at, copied)?;
         } else if !NOT_COPIED.iter().any(|skipped| name == *skipped) {
-            copy_folder(&entry.path(), &to.join(&name))?;
+            copy_folder(&entry.path(), &to.join(&name), at, copied)?;
         }
     }
     Ok(())
@@ -138,22 +172,31 @@ struct Scratch {
     root: PathBuf,
     /// Where the scratch checkout's git folder is moved to, to leave the copy with no repository of its own.
     aside: PathBuf,
-    /// The folder the scratch checkout is built into. It lies outside the checkout, and a run leaves it
-    /// for the next, so only the first run compiles the dependencies.
+    /// The folder the scratch checkout is built into. It lies outside the checkout and starts empty each run:
+    /// the copy's modified times are set back by `MARGIN`, so an artifact an earlier run left here, built less
+    /// than `MARGIN` before, would look fresh for sources changed since.
     target: PathBuf,
     /// An empty file, which git reads in place of the user's and the system's configuration.
     no_config: PathBuf,
     /// The variables git takes a repository from, as `git rev-parse --local-env-vars` names them.
     repository_vars: Vec<String>,
+    /// The modified time every copied file was given: `MARGIN` before the test started.
+    copied_at: SystemTime,
+    /// Every file of the copy.
+    copied: Vec<PathBuf>,
 }
 
 impl Scratch {
     /// Makes the outer repository with its commit and, in it, the copy of this checkout's build inputs.
     fn new() -> Outcome<Self> {
+        let copied_at = now()
+            .checked_sub(MARGIN)
+            .ok_or("the clock reads less than the margin")?;
         let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scratch_checkout");
         let outer = base.join("outer");
         let aside = base.join("git_aside");
-        for left in [&outer, &aside] {
+        let target = base.join("target");
+        for left in [&outer, &aside, &target] {
             if left.exists() {
                 fs::remove_dir_all(left)?;
             }
@@ -170,16 +213,18 @@ impl Scratch {
         if !named.status.success() {
             return Err("git rev-parse --local-env-vars failed".into());
         }
-        let scratch = Self {
+        let mut scratch = Self {
             root: outer.join("o2"),
             outer,
             aside,
-            target: base.join("target"),
+            target,
             no_config,
             repository_vars: String::from_utf8(named.stdout)?
                 .lines()
                 .map(str::to_owned)
                 .collect(),
+            copied_at,
+            copied: Vec::new(),
         };
         assert!(
             scratch.repository_vars.iter().any(|name| name == "GIT_DIR"),
@@ -201,12 +246,16 @@ impl Scratch {
             .nth(2)
             .ok_or("the runner's folder is not two folders under the root")?;
         fs::create_dir_all(&scratch.root)?;
+        let mut copied = Vec::new();
         for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
-            fs::write(scratch.root.join(file), fs::read(source.join(file))?)?;
+            let bytes = fs::read(source.join(file))?;
+            write_copy(&scratch.root.join(file), &bytes, copied_at, &mut copied)?;
         }
         for folder in [".cargo", "crates"] {
-            copy_folder(&source.join(folder), &scratch.root.join(folder))?;
+            let to = scratch.root.join(folder);
+            copy_folder(&source.join(folder), &to, copied_at, &mut copied)?;
         }
+        scratch.copied = copied;
         Ok(scratch)
     }
 
@@ -414,6 +463,20 @@ fn another_repository_in_the_environment(scratch: &Scratch, base: &str) -> Outco
     Ok(())
 }
 
+/// A clock stepped back after the copy by less than `MARGIN`, seen from the files' side: every copied file
+/// `STEP_SEEN` newer, and still before now. The copy still lies before every build, so the engine is not
+/// compiled again and the runner reports what it did.
+fn a_clock_step_back_within_the_margin(scratch: &Scratch) -> Outcome<()> {
+    let before = scratch.reported()?;
+    let moved = scratch.copied_at + STEP_SEEN;
+    assert!(moved <= now(), "{moved:?} is after now");
+    for file in &scratch.copied {
+        set_modified(file, moved)?;
+    }
+    assert_eq!(scratch.engine_fresh()?, before);
+    Ok(())
+}
+
 /// With the refs packed, so that the branch has no file of its own, a commit still moves the answer.
 fn packed_refs(scratch: &Scratch, base: &str) -> Outcome<()> {
     let packed = scratch.head()?;
@@ -583,6 +646,7 @@ fn a_scratch_checkout_reports_its_package_version_and_its_commit() -> Outcome<()
     the_engine_builds_alone(&scratch)?;
     first_and_second_commit(&scratch, base)?;
     another_repository_in_the_environment(&scratch, base)?;
+    a_clock_step_back_within_the_margin(&scratch)?;
     packed_refs(&scratch, base)?;
     let bump = the_package_version_alone_moves_every_member(&scratch, base)?;
     nothing_changed_nothing_rebuilt(&scratch)?;
