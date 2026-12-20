@@ -36,16 +36,24 @@ or erred, a setUpClass among them, 5 when none was found, and 2 for a folder it 
 A file run alone by hand, `python -m unittest discover -s tools/tests -p test_review.py`, runs side by side too: its
 hook's suite runs its tests so. Run as a script the file is __main__, which no other process can import by that
 name, so it runs in-process, as one of its tests run with `python -m unittest <id>` does.
+
+A test's scratch repository is made by seeded(): within a run, the first process that asks for a seed makes it with
+git, and each process after it copies that seed into a folder of its own (#319). The run's seeds are kept in a
+folder of the run's, named to its processes by SEEDS, and go when the run ends.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -70,6 +78,77 @@ KINDS = ("pass", "skip", "expected", "unexpected", "failure", "error")
 # What a process may note of no test it was asked for that changes what a run gives.
 LOOSE = ("skip", "unexpected", "failure", "error")
 STARTED, ENDED = "start", "end"
+# The variable that names a run's folder of seeds to its processes; seeded() reads it.
+SEEDS = "O2_TOOLTEST_SEEDS"
+# How long a process waits for a seed another is building, before it builds its own; the longest build takes
+# seconds.
+SEED_WAIT = 60
+
+
+def seeded(root: Path, build: Callable[[], object]) -> None:
+    """Fill the empty folder `root` with what `build()` makes there: a test's scratch repository, its files, its
+    index and its refs.
+
+    Out of a run, `build()` runs, as ever. In a run, the first process to ask for a build runs it, then copies
+    `root` into the run's folder of seeds, under the build's module and qualified name; each process after it copies
+    that seed into its own `root`, and starts no git. A process that asks while another builds it waits for that
+    seed, and builds its own when none comes. A copy is the test's alone: what a test then changes in its files, its
+    index or its refs reaches no other test, nor the seed. So a build writes nothing outside `root`, and makes the
+    same thing whatever the test that asks: a subclass that needs another builds under a name of its own, by
+    overriding it. A seed lasts no longer than its run, so an edit to a build is never met by an older seed.
+    """
+    folder = os.environ.get(SEEDS)
+    if not folder:
+        build()
+        return
+    name = seed_name(build)
+    seed, claim = Path(folder) / name, Path(folder) / f"{name}.building"
+    if not seed.is_dir():
+        try:
+            claim.mkdir()
+        except FileExistsError:
+            # Another process is building it: wait for its seed, or build here if it gives none.
+            if not waited(seed, claim):
+                build()
+                return
+        else:
+            try:
+                if not seed.is_dir():
+                    build()
+                    put(root, seed)
+                    return
+            finally:
+                with contextlib.suppress(OSError):
+                    claim.rmdir()
+    shutil.copytree(seed, root, dirs_exist_ok=True)
+
+
+def seed_name(build: Callable[[], object]) -> str:
+    """The name of `build`'s seed: its module and qualified name, each character no folder name may hold, as the
+    `<locals>` of a function defined in another, made an underscore."""
+    return re.sub(r"[^\w.-]", "_", f"{build.__module__}.{build.__qualname__}")
+
+
+def waited(seed: Path, claim: Path) -> bool:
+    """Whether `seed` was put in place while another process held `claim`; False once it lets go with none, or
+    after SEED_WAIT seconds, as when its process was ended half-way."""
+    deadline = time.monotonic() + SEED_WAIT
+    while time.monotonic() < deadline:
+        if seed.is_dir():
+            return True
+        if not claim.exists():
+            return seed.is_dir()
+        time.sleep(0.05)
+    return False
+
+
+def put(root: Path, seed: Path) -> None:
+    """Copy what a build made in `root` to `seed`, whole or not at all: a rename puts it in place at once, so no
+    process copies one half made. A copy that fails leaves no seed, and the processes after build their own."""
+    staged = Path(tempfile.mkdtemp(prefix=f".{seed.name}.", dir=seed.parent))
+    with contextlib.suppress(OSError):
+        shutil.copytree(root, staged, dirs_exist_ok=True)
+        staged.rename(seed)
 
 
 class Alone(unittest.TestSuite):
@@ -164,7 +243,9 @@ def give(suite: unittest.TestSuite, result: unittest.TestResult) -> None:
     """Run the suite's tests side by side, and give `result` each in its order: one a process ran, as that process
     noted it, and any other as it runs here."""
     planned = units(suite)
-    with tempfile.TemporaryDirectory(prefix="o2-tooltest-") as folder:
+    # A seed's git objects are read-only: the folder is cleared as well as it can be, and the rest left to the system.
+    with tempfile.TemporaryDirectory(prefix="o2-tooltest-", ignore_cleanup_errors=True) as folder:
+        (Path(folder) / "seeds").mkdir()
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
             done = list(pool.map(lambda pair: run_unit(*pair, Path(folder)), enumerate(planned)))
     by_test = {test: (ran, unit) for unit, ran in zip(planned, done, strict=True) for test in unit.ids}
@@ -192,8 +273,9 @@ def run_unit(number: int, unit: Unit, folder: Path) -> Ran:
     asked, notes = folder / f"{number}.json", folder / f"{number}.jsonl"
     asked.write_text(json.dumps(unit.ids), encoding="utf-8")
     command = [sys.executable, str(Path(__file__).resolve()), CHILD, unit.top, str(asked), str(notes)]
-    # Each child writes UTF-8 to its pipe and is read so, whatever the console's code page.
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    # Each child writes UTF-8 to its pipe and is read so, whatever the console's code page; and is given the run's
+    # seeds, which seeded() makes and copies.
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", SEEDS: str(folder / "seeds")}
     child = launch.start(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     why = ""
     try:

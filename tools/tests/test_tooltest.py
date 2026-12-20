@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -339,6 +340,128 @@ def load_tests(loader, tests, pattern):
         code, said = self.run_it()
         self.assertEqual(code, tooltest.NO_TESTS_RAN, said)
         self.assertIn("NO TESTS RAN", said)
+
+    def test_tests_side_by_side_share_one_seed_and_none_sees_another_s_files_index_or_refs(self) -> None:
+        # Two tests run alone, side by side, each in a repository seeded() gives it. Each waits for the other to have
+        # its copy before it changes its own, and for the other's changes before it looks (#319).
+        apart = self.file("apart", SEEDED + "\n\nimport tooltest\nload_tests = tooltest.alone(__name__)\n")
+        # Two at once, however few cores this machine has: one at a time, each would wait out the other.
+        with mock.patch.object(os, "cpu_count", return_value=2):
+            code, said = self.run_it()
+        self.assertEqual(code, 0, said)
+        self.assertIn("Ran 2 tests in ", said)
+        self.assertEqual(len(self.processes(apart)), 2)
+        self.assertEqual(len(self.processes("built")), 1, "one process built the seed; the other copied it")
+
+
+# A test file whose two tests change a seeded repository each, side by side: its file, its index and its refs.
+SEEDED = '''
+import subprocess
+import tempfile
+import tooltest
+
+
+def git(root, *args):
+    clear = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    # No configuration or attributes of the machine's, nor the per-user ignore and attributes files git reads with
+    # none.
+    env = {**clear, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1",
+           "XDG_CONFIG_HOME": str(HERE)}
+    who = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+    done = subprocess.run(["git", *who, *args], cwd=root, env=env, capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+def met(name):
+    """Note `name` for this process, then wait until the other test's process has noted it too."""
+    noted(name)
+    end = time.monotonic() + 60
+    while len(list(HERE.glob(f"{name}.*.pid"))) < 2:
+        if time.monotonic() > end:
+            raise AssertionError(f"the other test never noted {name}")
+        time.sleep(0.05)
+
+
+class Seeded(unittest.TestCase):
+    def build(self):
+        noted("built")
+        git(self.root, "init", "-q", "-b", "main")
+        (self.root / "a.txt").write_text("a\\n", encoding="utf-8")
+        git(self.root, "add", "a.txt")
+        git(self.root, "commit", "-q", "-m", "the base")
+
+    def seed(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))) / "repo"
+        self.root.mkdir()
+        tooltest.seeded(self.root, self.build)
+        return self.root
+
+    def changes(self, mine):
+        root = self.seed()
+        base = git(root, "rev-parse", "HEAD")
+        met("copied")
+        # A file, the index and a ref, each its own: a.txt staged as `mine`, b.txt new, and a branch named `mine`.
+        (root / "a.txt").write_text(f"{mine}\\n", encoding="utf-8")
+        git(root, "add", "a.txt")
+        (root / "b.txt").write_text(f"{mine}\\n", encoding="utf-8")
+        git(root, "update-ref", f"refs/heads/{mine}", "HEAD")
+        met("changed")
+        self.assertEqual((root / "b.txt").read_text(encoding="utf-8"), f"{mine}\\n")
+        self.assertEqual(git(root, "show", ":a.txt"), mine)
+        self.assertEqual(git(root, "status", "--porcelain", "--untracked-files=all"), "M  a.txt\\n?? b.txt")
+        self.assertEqual(git(root, "for-each-ref", "--format=%(refname)"), f"refs/heads/main\\nrefs/heads/{mine}")
+        self.assertEqual(git(root, "rev-parse", "HEAD"), base)
+        # The seed is as it was built: a copy made now holds neither test's changes.
+        fresh = self.seed()
+        self.assertEqual(git(fresh, "status", "--porcelain", "--untracked-files=all"), "")
+        self.assertEqual(git(fresh, "for-each-ref", "--format=%(refname)"), "refs/heads/main")
+        self.assertEqual(git(fresh, "rev-parse", "HEAD"), base)
+
+    def test_one(self):
+        noted(__name__)
+        self.changes("one")
+
+    def test_two(self):
+        noted(__name__)
+        self.changes("two")
+'''
+
+
+class Seeds(unittest.TestCase):
+    """seeded() out of a run, and with a seed another process never gives."""
+
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        self.built: list[Path] = []
+
+    def build_in(self, root: Path) -> None:
+        root.mkdir()
+        tooltest.seeded(root, lambda: self.built.append(root) or (root / "made").touch())
+
+    def test_out_of_a_run_each_test_builds_its_own(self) -> None:
+        with mock.patch.dict("os.environ", {tooltest.SEEDS: ""}):
+            self.build_in(self.folder / "one")
+            self.build_in(self.folder / "two")
+        self.assertEqual(self.built, [self.folder / "one", self.folder / "two"])
+
+    def test_a_seed_another_process_never_gives_is_built_here(self) -> None:
+        seeds = self.folder / "seeds"
+        seeds.mkdir()
+        with mock.patch.dict("os.environ", {tooltest.SEEDS: str(seeds)}), mock.patch.object(tooltest, "SEED_WAIT", 0.2):
+            self.build_in(self.folder / "first")
+            self.build_in(self.folder / "copied")
+            self.assertEqual(self.built, [self.folder / "first"])
+            self.assertTrue((self.folder / "copied" / "made").is_file())
+            # Another build's claim is held, and no seed comes: it is built here, and no seed is put for it.
+
+            def other() -> None:
+                self.built.append(self.folder / "held")
+
+            (seeds / f"{tooltest.seed_name(other)}.building").mkdir()
+            (self.folder / "held").mkdir()
+            tooltest.seeded(self.folder / "held", other)
+        self.assertEqual(self.built, [self.folder / "first", self.folder / "held"])
+        self.assertFalse((seeds / tooltest.seed_name(other)).exists())
 
 
 if __name__ == "__main__":
