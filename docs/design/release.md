@@ -85,7 +85,9 @@ Each step, in order. A commit, a push and a tag are made only on Tyler's word.
 
 1. On the release's branch, set `version` in the root `Cargo.toml` to `X.Y.Z`. Run `cargo update --workspace` once, so
    `Cargo.lock` follows: only the two crates' `version` lines change there. Edit nothing else.
-2. Land it as any change: `python tools/verify.py`, the review, the push; the push agent merges the pull request.
+2. Land it as any change: `python tools/verify.py --focused` before the review, then the review and the push. The
+   pre-push hook runs the full check: an agent's CLI is refused a full run anywhere else, and Tyler's own terminal
+   may run it by hand. The push agent merges the pull request.
 3. Tag the merge commit on main and push the tag: `git fetch origin`, `git tag -a vX.Y.Z origin/main -m "O2 X.Y.Z"`,
    `git push origin vX.Y.Z`. The pre-push hook lets a tag push through: it carries no new tree.
 4. Check it, in a clean checkout of the tag: `cargo run -p o2-engine --bin o2-run --locked -- --version` prints
