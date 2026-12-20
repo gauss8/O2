@@ -52,6 +52,7 @@ tools/                     # Python, standard library only; AGENTS.md says when 
   names.py                 # where a Python or Rust name is defined and what may call it; writes the names folder
   readtrial.py             # the read trial: what each CLI's worker can read; model runs, on Tyler's word
   tooltest.py              # the tools' own tests, run side by side: verify's tooltest step
+  buildcost.py             # what a Rust build costs, measured on request in a scratch clone; writes local/buildcost/
   tests/                   # the tools' own tests, on the standard library's unittest; verify runs them through tooltest.py
 
 .github/ISSUE_TEMPLATE/to-do.md  # the fixed slots of an issue; the backlog itself is GitHub's issues
@@ -112,6 +113,8 @@ What a tool does, in its module docstring, its manual:
 - `tools/look.py`, `tools/names.py` — a worker's lookup, its `cite` verb and the passages index that `cite` reads, its `crate` verb that reads the source of a crate `Cargo.lock` pins, the name lookup and the names folder.
 - `tools/readtrial.py` — the read trial: its tasks, its rows and when a row is as expected.
 - `tools/council.py` — the council's steps. `tools/notify.py` — the pop-ups for Tyler.
+- `tools/buildcost.py` — the build cost of a Rust build: its cases, each timed over at least three runs in a
+  scratch clone with its own target folder and compiler cache, and the folder it writes. No verify step runs it.
 
 What the Rust toolchain holds, each row with its reason:
 
@@ -132,7 +135,9 @@ What a session or a worker follows:
 - `.agents/skills/file-issue/SKILL.md` — whether a thing earns an issue, and what each slot says.
 - `.agents/skills/keep-docs/SKILL.md` — what each kind of doc holds, a decisions entry's shape, and the
   hand-over to the `doc-keeper`.
-- `.agents/skills/house-review/SKILL.md` — the line-level rules for engine code that no gate holds.
+- `.agents/skills/house-review/SKILL.md` — the line-level rules for engine code that no gate holds: comments
+  and doc comments. `build-cost.md` beside it, part of the same rulebook — what a change under `crates/` costs
+  the Rust build: the rules, how to measure each cost, and a worked review.
 - `.agents/skills/council/SKILL.md` — when and how a council is convened.
 - `harness/agents/<name>.md` — one brief each, with what its worker is given, does, never does and reports:
   `bug-reviewer`, `house-reviewer`, `design-reviewer`, `request-reader`, `builder`, `doc-keeper`,

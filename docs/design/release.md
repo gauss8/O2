@@ -78,6 +78,8 @@ those of `docs/design/glossary.md`: package version, build version, release buil
   fresh after each commit, the `GIT_DIR` case, the packed refs, each tag and the copy with no repository, and compiled
   again after the bump; `o2-build-info` compiled again after the first and the second commit; and the build with
   nothing changed compiling nothing.
+  `tools/buildcost.py` measures this test's run, in its `test-run-first` and `test-run` cases, with the nested
+  cargo builds counted in it.
 
 ## 3. When each part moves (Proposed: the lead's reading of semantic versioning for O2. Tyler has ruled that the version is semantic and that the first usable sandbox is `0.1.0`, and nothing further, Ruled 2026-12-18.)
 
