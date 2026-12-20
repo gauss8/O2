@@ -34,8 +34,6 @@
 //! ```
 
 mod authored;
-#[cfg(test)]
-mod build_version;
 mod live;
 mod playback;
 mod units;
@@ -55,41 +53,14 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// The build version: what this build reports of itself. For a release build, one from a checkout whose
-/// checked-out commit carries the tag `v` followed by [`version`], it is [`version`] alone. For every other
-/// build it is [`version`], then `-dev+`, then the checked-out commit's short hash, or `unknown` where the
-/// build could not learn the commit. The build script works it out; its design is in
-/// `docs/design/release.md`.
-#[must_use]
-pub fn build_version() -> &'static str {
-    include!(concat!(env!("OUT_DIR"), "/build_version.rs"))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{build_version, version};
+    use super::version;
 
     #[test]
     fn version_has_three_numeric_parts() {
         let parts: Vec<&str> = version().split('.').collect();
         assert_eq!(parts.len(), 3);
         assert!(parts.iter().all(|part| part.parse::<u32>().is_ok()));
-    }
-
-    #[test]
-    fn build_version_is_the_version_alone_or_with_a_commit() {
-        let Some(rest) = build_version().strip_prefix(version()) else {
-            panic!("{} does not start with {}", build_version(), version());
-        };
-        if !rest.is_empty() {
-            let Some(commit) = rest.strip_prefix("-dev+") else {
-                panic!(
-                    "{} is neither a release nor a development form",
-                    build_version()
-                );
-            };
-            let hash = commit.len() >= 7 && commit.chars().all(|digit| digit.is_ascii_hexdigit());
-            assert!(hash || commit == "unknown", "{}", build_version());
-        }
     }
 }

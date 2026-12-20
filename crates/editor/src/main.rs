@@ -32,10 +32,6 @@ use crate::viewport::{Host, Message, NoPanels, Panels, Request, Undelivered};
 const USAGE: &str = "\
 usage: o2-editor [--standalone] [--size WxH] [--present fifo|mailbox|immediate] [--validate] [--empty]
        o2-editor --version";
-/// The editor's build version, which `build.rs` works out by the engine's file: the package version alone
-/// for a release build, and for any other the package version, `-dev+` and the checked-out commit's short
-/// hash, or `unknown` where the build could not learn the commit. Design: `docs/design/release.md`.
-const BUILD_VERSION: &str = include!(concat!(env!("OUT_DIR"), "/build_version.rs"));
 /// The label `tauri.conf.json` gives the main window, and its webview.
 const MAIN: &str = "main";
 /// The standalone window's size where `--size` is not given, in physical pixels.
@@ -140,7 +136,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    stats::say(format_args!("version: {BUILD_VERSION}"));
+    stats::say(format_args!("{}", start_line()));
     match args.standalone {
         Some(size) => {
             let host = Host::Standalone { size };
@@ -156,11 +152,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// The line the editor writes to stdout as it starts, before it opens a window: the build version, the one
+/// `--version` writes.
+fn start_line() -> String {
+    format!("version: {}", o2_build_info::build_version())
+}
+
 /// Writes the line `--version` asks for to stdout. A write stdout refuses is a failure the exit code
 /// reports, with a line on stderr, and not a panic.
 fn write_version() -> ExitCode {
     let mut out = io::stdout().lock();
-    match writeln!(out, "o2-editor {BUILD_VERSION}").and_then(|()| out.flush()) {
+    match writeln!(out, "o2-editor {}", o2_build_info::build_version()).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // The exit code reports the failure even when stderr cannot take the line.
@@ -455,7 +457,7 @@ fn editor(options: Options, scene: Start) -> ExitCode {
 mod tests {
     use std::path::Path;
 
-    use super::{Args, Command, STANDALONE_SIZE, USAGE, context, parse, toward};
+    use super::{Args, Command, STANDALONE_SIZE, USAGE, context, parse, start_line, toward};
     use crate::gpu::{Options, PresentMode};
     use crate::scene::{Extent, Start, Toward};
 
@@ -567,6 +569,14 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn the_start_line_reports_the_shared_build_version() {
+        assert_eq!(
+            start_line(),
+            format!("version: {}", o2_build_info::build_version())
+        );
     }
 
     #[test]

@@ -289,7 +289,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   `version` under `[workspace.package]` of the root `Cargo.toml`, and given by `o2_engine::version()`. See
   `docs/design/release.md`, section 2.
 - **build version** — what a build reports of itself: the package version alone for a release build, and
-  `X.Y.Z-dev+<commit>` for a development build. Given by `o2_engine::build_version()`, and printed by `--version`.
+  `X.Y.Z-dev+<commit>` for a development build. Given by `o2_build_info::build_version()`, and printed by `--version`.
 - **release build** — a build from a checkout whose checked-out commit carries the tag `vX.Y.Z` of that checkout's
   package version. It reports the package version alone.
 - **development build** — any build that is not a release build. It reports the package version with `-dev+` and the

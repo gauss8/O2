@@ -7,7 +7,9 @@
 # each a hit.
 [workspace]
 o2-engine = { may = [], why = "the engine is what a game links, so it takes no crate of ours above it: an engine test on the editor would build Tauri into the engine's tests (#322)" }
-o2-editor = { may = ["o2-engine"], why = "the editor shows and edits the engine's authored state, which it takes by path (#209)" }
+o2-editor = { may = ["o2-engine", "o2-build-info"], why = "the editor shows and edits the engine's authored state, which it takes by path (#209), and reports the build version (#278)" }
+o2-build-info = { may = [], why = "the build version, worked out from git: it takes no crate of ours, so a commit or a tag rebuilds no other crate's code but the executables' (#278)" }
+o2-run = { may = ["o2-engine", "o2-build-info"], why = "the headless runner steps the engine's state and reports the build version (#278)" }
 
 # Each crate from outside the workspace that only the workspace crates named may reach, directly or through any
 # chain of dependencies.
