@@ -167,7 +167,7 @@ What was ruled, studied and planned:
   backlog and the docs, #45 three CLIs from one source, #46 the GPU floor, #47 the workflow, #48
   measurement. #45 blocks #46 and #48. A build's own trials are in its build report, a comment on its issue.
 - `docs/design/editor.md` — the editor, and the GPU owner, the platform owner and the renderer (its section 2).
-  `docs/design/physics-goal.md` — what the engine is for.
+  `docs/design/physics-goal.md` — what the engine is for. `docs/design/physics-engine.md` — what its physics is built on.
 
 ## Not checked
 

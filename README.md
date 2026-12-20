@@ -5,7 +5,7 @@ It is also an experiment in how such an engine gets built: by coding models from
 ChatGPT/Codex and Gemini — working under one harness of rules, checks and agent briefs.
 
 **Status: early.** The harness's first layer is built. The engine is one crate with nothing in it yet, and
-the basis of its physics is not chosen ([#1](https://github.com/gauss8/O2/issues/1)).
+the basis of its physics is chosen and not yet built (`docs/design/physics-engine.md`).
 
 ## What is here
 
