@@ -468,7 +468,9 @@ mod tests {
     use o2_gpu::{GpuOptions, PresentMode};
     use o2_renderer::Extent;
 
-    use super::{Args, Command, STANDALONE_SIZE, USAGE, context, parse, present_mode, start_line, toward};
+    use super::{
+        Args, Command, STANDALONE_SIZE, USAGE, context, parse, present_mode, start_line, toward,
+    };
     use crate::scene::{Start, Toward};
 
     fn command(line: &str) -> Result<Command, String> {
