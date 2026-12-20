@@ -81,7 +81,7 @@ Done when no question waits and "Handing over" in `keep-docs` is done.
 
 ## 8. Report the build
 
-After the full check, by "The full check" in `build.md`, write the build report under `local/`, to the public
+Bring `main` in by "The full check" in `build.md`, then write the build report under `local/`, to the public
 bar; run `gh issue comment NN --body-file FILE` and `python tools/notify.py built NN`. Its slots:
 
 - **What was built**: `python tools/verify.py --evidence` at exit 0; each box and what shows it, or why not.

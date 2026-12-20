@@ -174,27 +174,22 @@ the two runs. The kept Python test and the kept proptest case already follow thi
 
 ## The full check
 
-Issue #299; bringing `main` in, Tyler, 2026-12-19. Step 8 of `SKILL.md` points here.
+Issue #309, which replaced #299's full run by the lead; bringing `main` in, Tyler, 2026-12-19. Step 8 of `SKILL.md`
+points here.
 
-- A lead runs the full check, `python tools/verify.py`, once, last. Before it, focused checks only: no full run and
-  no test file by hand, since `--focused` runs the test files of the tools the change touches.
+- The full check, `python tools/verify.py`, is the pre-push hook's, run on every push: an agent's full run
+  anywhere else is refused (`tools/verify.py`, `full-at-push`). A lead runs the focused checks alone, and no test
+  file by hand, since `--focused` runs the test files of the tools the change touches. Its build report says full
+  verification is pending until pre-push.
 - Once step 7 is done, the `doc-keeper`'s report read back, the lead runs `git fetch origin`. Where origin/main has
   moved past where the branch left it, the lead brings `main` in itself with `git merge --ff-only origin/main`,
-  which makes no commit, and then runs the full check. A merge moves the base, so the evidence record's lines are
-  set aside: the lead gives them again, `python tools/verify.py --evidence FILE`, before step 8's report.
-- Where git refuses the merge, as when both sides changed one path, the lead runs no full check: the build report
-  says full verification is pending until pre-push, and `main` is brought in at step 9 as before, by the main agent
-  after the commit. Before the push it runs the focused checks on the merged tree, and the review where
-  `python tools/review.py` says one is owed again; the pre-push run is the full one.
-- Otherwise the full pass is the run that counts: the commit's tree is the same, so the pre-push hook's
-  `--if-changed` runs only the harness step on it, and the build report reads that verify passed on this tree.
-- The review stamp carries to the moved base once the new tree has passed (`tools/check/reviewed.py`). Where
-  `python tools/review.py` says a review is owed again, it is run; where it changes a file, the focused checks and
-  the full check run again, and where it changes none, the full pass stands for the tree.
-- A failing full run: fix it, run the focused checks, step 6 if the review asks, then the full check again, still
-  last.
-- Nothing outside `local/` changes after the full pass and before the commit: a change makes pre-push run the full
-  check again.
+  which makes no commit. It then runs the focused checks on the merged tree, and the review where
+  `python tools/review.py` says one is owed again; the stamp carries to the moved base once the new tree has
+  passed them (`tools/check/reviewed.py`). A merge moves the base, so the evidence record's lines are set aside:
+  the lead gives them again, `python tools/verify.py --evidence FILE`, before step 8's report.
+- Where git refuses the merge, as when both sides changed one path, `main` is brought in at step 9 as before, by
+  the main agent after the commit. Before the push it runs the focused checks on the merged tree, and the review
+  where one is owed again.
 
 ## A correction
 
