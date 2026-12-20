@@ -1,4 +1,5 @@
-"""The tests of tools/council.py: the quick council, and --show and --tally over either form.
+"""The tests of tools/council.py: the quick council, the full council's held rounds, and --show and --tally over
+either form.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests -p test_council.py
 
@@ -9,10 +10,12 @@ that log back through dispatch's own reader. No model run is spent.
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import dataclasses
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -54,16 +57,21 @@ class Stand:
     """dispatch.run's stand-in. `status` maps a vendor to how its run ends, ok when unnamed; `barrier`, when
     given, is met by every call before it answers, so the test fails unless the calls run at the same time. A
     held run's record rides on the Run, as dispatch's does, for dispatch.release() to write; each call notes
-    whether the log held any record as it answered."""
+    the steps of which the log held a record as it answered, an empty set when it held none, and what the lead
+    had been told on stderr by then. `gate`, when given, holds the calls of seat `gated` until it is set."""
 
-    def __init__(self, logs: Path, status=None, barrier=None) -> None:
+    def __init__(self, logs: Path, status=None, barrier=None, gate=None, gated="") -> None:
         self.logs, self.status, self.barrier = logs, status or {}, barrier
+        self.gate, self.gated = gate, gated
         self.calls: list[dict] = []
         self.lock = threading.Lock()
+        self.err = io.StringIO()
 
-    def run(self, vendor, name, prompt, *, kind, effort="", tags=None, timeout=0, held=False, **_):
+    def run(self, vendor, name, prompt, *, kind, effort="", tags=None, timeout=0, held=False, blind=False, **_):
         if self.barrier is not None:
             self.barrier.wait()
+        if self.gate is not None and tags["seat"] == self.gated:
+            self.gate.wait(10)
         status = self.status.get(vendor, "ok")
         step = tags["step"]
         output = {"vote": "RANKING: A > B > C\nREASON: r", "discuss": "STANCE: hold\nPOSITION: p"}.get(
@@ -71,8 +79,15 @@ class Stand:
         )
         with self.lock:
             number = len(self.calls)
-            logged = any(log.read_text(encoding="utf-8").strip() for log in self.logs.glob("o2-runs*.jsonl"))
-            self.calls.append({"vendor": vendor, "prompt": prompt, "tags": dict(tags), "held": held, "logged": logged})
+            logged = {
+                json.loads(line)["tags"]["step"]
+                for log in self.logs.glob("o2-runs*.jsonl")
+                for line in log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            }
+            said = self.err.getvalue()
+            call = {"vendor": vendor, "prompt": prompt, "tags": dict(tags), "held": held, "blind": blind}
+            self.calls.append(call | {"logged": logged, "said": said})
             done = dispatch.Run(
                 vendor,
                 name,
@@ -97,9 +112,10 @@ class Stand:
                 "tags": dict(tags),
             }
             if held:
-                return dataclasses.replace(done, record=entry)
-            with (self.logs / LOG).open("a", encoding="utf-8") as log:
-                log.write(json.dumps(entry) + "\n")
+                done = dataclasses.replace(done, record=entry)
+            else:
+                with (self.logs / LOG).open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(entry) + "\n")
         return done
 
 
@@ -113,7 +129,7 @@ class Council(unittest.TestCase):
     def convene(self, stand: Stand, *, fast: bool = True) -> tuple[int, str]:
         out = io.StringIO()
         with mock.patch.object(dispatch, "run", stand.run), contextlib.redirect_stdout(out):
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(stand.err):
                 code = council.convene("Which solver?", "", PICKS, 5, fast=fast)
         return code, out.getvalue()
 
@@ -241,7 +257,7 @@ class Quick(Council):
 
 
 class Full(Council):
-    """An ordinary council still sits its three rounds, and retries a failed run once."""
+    """An ordinary council still sits its three rounds, and retries a failed run once; each round is held."""
 
     def test_three_rounds_and_one_retry(self) -> None:
         stand = Stand(self.logs)
@@ -263,6 +279,146 @@ class Full(Council):
         held = council.councils()
         self.assertEqual(len(held), 2)
         self.assertEqual(sorted(council.quick(runs) for runs in held.values()), [False, True])
+
+    def test_both_runs_of_a_retried_seat_are_logged(self) -> None:
+        stand = Stand(self.logs, status={"gemini": "failed"})
+        self.convene(stand, fast=False)
+        logged = dispatch.entries()
+        # Both of gemini's openings failed, so it sat out the reply and the vote: 4 + 2 + 2 runs.
+        self.assertEqual(len(logged), len(stand.calls))
+        self.assertEqual(len(logged), 8)
+        self.assertEqual([(e["vendor"], e["status"]) for e in logged].count(("gemini", "failed")), 2)
+
+    def test_no_seat_finds_a_record_of_its_council_in_the_log(self) -> None:
+        stand = Stand(self.logs, barrier=threading.Barrier(3, timeout=10))
+        code, out = self.convene(stand, fast=False)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(stand.calls), 9)
+        self.assertTrue(all(call["held"] and call["blind"] for call in stand.calls))
+        for call in stand.calls:
+            # No round finds a record of its council: the vote cannot read which vendor holds a seat.
+            self.assertEqual(call["logged"], set(), call["tags"])
+        self.assertEqual(len(dispatch.entries()), 9)
+
+    def test_the_lead_is_told_no_vendor_and_no_id_while_the_council_sits(self) -> None:
+        stand = Stand(self.logs)
+        self.convene(stand, fast=False)
+        council_id = stand.calls[0]["tags"]["council"]
+        for call in stand.calls:
+            self.assertIn("seats A, B, C", call["said"])
+            for name in (council_id, *council.VENDORS):
+                self.assertNotIn(name, call["said"], call["tags"])
+        # Once it has sat, the lead has the id and each seat's vendor.
+        said = stand.err.getvalue()
+        self.assertIn(f"council {council_id}: ", said)
+        for seat, vendor in council.drawn(council_id).items():
+            self.assertIn(f"{seat} {vendor} ", said)
+
+    def test_a_council_that_did_not_sit_still_logs_its_runs(self) -> None:
+        stand = Stand(self.logs, status={"chatgpt": "failed", "gemini": "timeout"})
+        code, out = self.convene(stand, fast=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("did not sit", out)
+        # chatgpt was asked twice; the timed-out gemini once.
+        self.assertEqual(len(dispatch.entries()), len(stand.calls))
+        self.assertEqual(len(stand.calls), 4)
+
+    def test_a_blind_held_runs_stub_names_no_vendor_council_or_seat(self) -> None:
+        # Through dispatch's own run(), its CLI stood in for at _attempt, as tests/test_dispatch.py does.
+        inside = os.environ.pop(dispatch.INSIDE, None)
+        self.addCleanup(lambda: inside is not None and os.environ.update({dispatch.INSIDE: inside}))
+        answered = ("ok", "POSITION: p", "", {"total_tokens": 5}, "")
+        with mock.patch.object(dispatch, "_version", return_value="stand-in 1.0"):
+            with mock.patch.object(dispatch, "_attempt", return_value=answered):
+                name = next(iter(dispatch.models()["chatgpt"]))
+                tags = {"council": "20261220-100000-ab12", "topic": "Which solver?", "step": "vote", "seat": "B"}
+                done = dispatch.run("chatgpt", name, "the prompt", kind=council.KIND, tags=tags, held=True, blind=True)
+        (stub,) = dispatch.ended()
+        self.assertEqual(set(stub), set(dispatch.STUB_KEYS))
+        self.assertEqual((stub["vendor"], stub["model"], stub["status"], stub["tags"]), ("", "", "", {}))
+        stubs = "".join(path.read_text(encoding="utf-8") for path in self.logs.glob("o2-held-*.jsonl"))
+        for named in ("chatgpt", name, "20261220-100000-ab12", '"seat"'):
+            self.assertNotIn(named, stubs)
+        dispatch.release([done])
+        (record,) = dispatch.entries()
+        self.assertEqual((record["vendor"], record["tags"]), ("chatgpt", tags))
+
+    def test_a_full_council_sat_now_reads_back_as_before(self) -> None:
+        self.convene(Stand(self.logs), fast=False)
+        code, out = self.main("--show")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("# Quick council", out)
+        self.assertIn("## Opening positions", out)
+        self.assertIn("(3 ballots counted)", out)
+        self.assertRegex(out, r"The council sat in .*, 9 runs\.")
+        code, out = self.main("--tally")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ballots", out)
+        self.assertNotIn("quick councils", out)
+
+    def test_a_full_round_cut_short_logs_the_runs_in_hand(self) -> None:
+        # Cut in the reply round, once every seat of it has begun: the openings and two replies are kept.
+        stand = Stand(self.logs, barrier=threading.Barrier(3, timeout=10))
+        answer = stand.run
+
+        def cut(vendor, *args, **kwargs):
+            if vendor == "gemini" and kwargs["tags"]["step"] == "discuss":
+                stand.barrier.wait()
+                raise KeyboardInterrupt
+            return answer(vendor, *args, **kwargs)
+
+        stand.run = cut
+        with self.assertRaises(KeyboardInterrupt):
+            self.convene(stand, fast=False)
+        steps = sorted(entry["tags"]["step"] for entry in dispatch.entries())
+        self.assertEqual(steps, ["discuss"] * 2 + ["propose"] * 3)
+
+    def cut(self, when: str, putting: bool) -> None:
+        """Sit a full council whose first round is cut, seat C still answering, once seats A and B have ended:
+        while the seats are put to, the third one started, when `putting`; else in the wait for the last seat,
+        as a second Ctrl+C cuts it. The log is checked by `when` at the cut, then once seat C has ended."""
+        gate = threading.Event()
+        stand = Stand(self.logs, gate=gate, gated="C")
+        pools, put = [], []
+
+        class Cut(council.ThreadPoolExecutor):
+            def submit(self, fn, *args, **kwargs):
+                future = super().submit(fn, *args, **kwargs)
+                pools[:] = [self]
+                put.append(future)
+                if len(put) < 3:
+                    return future
+                deadline = time.monotonic() + 10
+                while sum(one.done() for one in put) < 2 and time.monotonic() < deadline:
+                    waiting = [one for one in put if not one.done()]
+                    concurrent.futures.wait(waiting, timeout=1, return_when=concurrent.futures.FIRST_COMPLETED)
+                if putting:
+                    raise KeyboardInterrupt
+                future.result = mock.Mock(side_effect=KeyboardInterrupt)
+                return future
+
+            def __exit__(self, *exc):
+                self.shutdown(wait=False)
+                return False
+
+        # The outer stand-in outlives convene's own, so seat C's call never reaches dispatch.
+        with mock.patch.object(dispatch, "run", stand.run):
+            try:
+                with mock.patch.object(council, "ThreadPoolExecutor", Cut), self.assertRaises(KeyboardInterrupt):
+                    self.convene(stand, fast=False)
+                self.assertEqual(sorted(entry["tags"]["seat"] for entry in dispatch.entries()), list(when))
+            finally:
+                gate.set()
+                # Joining the pool's threads waits for each seat's done-callback too, which may release the round.
+                pools[0].shutdown(wait=True)
+        self.assertEqual(sorted(entry["tags"]["seat"] for entry in dispatch.entries()), ["A", "B", "C"])
+
+    def test_a_round_whose_wait_is_cut_is_released_once_its_last_seat_has_ended(self) -> None:
+        self.cut("", putting=False)
+
+    def test_a_round_cut_while_its_seats_are_put_to_loses_no_record(self) -> None:
+        # Seat C was started but never counted: A and B are released once they have ended, and C writes its own.
+        self.cut("AB", putting=True)
 
 
 class Show(Council):
