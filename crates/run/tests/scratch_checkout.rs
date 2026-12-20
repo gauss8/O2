@@ -20,7 +20,15 @@ const BUMPED: &str = "7.8.9";
 const NOT_COPIED: [&str; 4] = ["node_modules", "dist", "gen", "target"];
 /// The workspace's packages, in name order: the order the lock lists them in, and the test sorts
 /// `cargo metadata`'s into.
-const MEMBERS: [&str; 4] = ["o2-build-info", "o2-editor", "o2-engine", "o2-run"];
+const MEMBERS: [&str; 7] = [
+    "o2-build-info",
+    "o2-editor",
+    "o2-engine",
+    "o2-gpu",
+    "o2-platform",
+    "o2-renderer",
+    "o2-run",
+];
 /// How far before the test's start the copied files' modified times are set. Cargo finds a crate stale when
 /// a source's modified time is after its last build began, so a clock stepped back after the copy makes every
 /// later build compile the workspace's crates again; a step back of less than this leaves the copy older than

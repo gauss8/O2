@@ -14,6 +14,7 @@ use o2_engine::{
     AuthoredState, Body, BodyMetres, BodyToWorld, Invalid, Kilograms, Metres, ObjectId, Quat,
     Shape, Vec3, WorldMetres, WorldMetresPerSecond,
 };
+use o2_renderer::{Extent, PixelRect, Quad, Srgb};
 use serde::{Deserialize, Serialize};
 
 /// The camera's zoom where the scene starts empty, in physical pixels per world unit.
@@ -63,30 +64,12 @@ pub(crate) struct World {
     pub(crate) y: f32,
 }
 
-/// A surface's size in physical pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Extent {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
-/// A rectangle in physical pixels, from the top-left corner of the surface it is given for, +y down.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PixelRect {
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
-impl PixelRect {
-    /// Whether `pixel` is one of the rectangle's pixels.
-    fn contains(&self, pixel: Pixel) -> bool {
-        let (x, y) = (i64::from(pixel.x), i64::from(pixel.y));
-        let (left, top) = (i64::from(self.x), i64::from(self.y));
-        (left..left + i64::from(self.width)).contains(&x)
-            && (top..top + i64::from(self.height)).contains(&y)
-    }
+/// Whether `pixel` is one of `rect`'s pixels.
+fn contains(rect: PixelRect, pixel: Pixel) -> bool {
+    let (x, y) = (i64::from(pixel.x), i64::from(pixel.y));
+    let (left, top) = (i64::from(rect.x), i64::from(rect.y));
+    (left..left + i64::from(rect.width)).contains(&x)
+        && (top..top + i64::from(rect.height)).contains(&y)
 }
 
 /// One physical pixel of a surface: its column and row from the top-left corner, +y down.
@@ -96,43 +79,25 @@ pub(crate) struct Pixel {
     pub(crate) y: i32,
 }
 
-/// A colour as sRGB-encoded red, green and blue, each in 0..=1.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Srgb(pub(crate) [f32; 3]);
-
-impl Srgb {
-    /// The same colour with the sRGB transfer function undone, as a `_SRGB` attachment expects its clear
-    /// value.
-    pub(crate) fn to_linear(self) -> [f32; 3] {
-        self.0.map(|c| {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        })
-    }
-
-    /// The colour of `hue`, in degrees within 0..=360, at a fixed saturation and value.
-    fn of_hue(hue: f32) -> Self {
-        const SATURATION: f32 = 0.75;
-        const VALUE: f32 = 0.95;
-        // `hue` is in 0..=360, 360 itself included, so the sector is clamped below 6.
-        let sector = (hue / 60.0).min(5.999_999);
-        let chroma = VALUE * SATURATION;
-        let rising = chroma * (1.0 - ((sector % 2.0) - 1.0).abs());
-        let floor = VALUE - chroma;
-        // `sector` is in 0..6, so the cast picks one of the six sectors of the hue circle.
-        let [r, g, b] = match sector as u32 {
-            0 => [chroma, rising, 0.0],
-            1 => [rising, chroma, 0.0],
-            2 => [0.0, chroma, rising],
-            3 => [0.0, rising, chroma],
-            4 => [rising, 0.0, chroma],
-            _ => [chroma, 0.0, rising],
-        };
-        Self([r + floor, g + floor, b + floor])
-    }
+/// The colour of `hue`, in degrees within 0..=360, at a fixed saturation and value.
+fn of_hue(hue: f32) -> Srgb {
+    const SATURATION: f32 = 0.75;
+    const VALUE: f32 = 0.95;
+    // `hue` is in 0..=360, 360 itself included, so the sector is clamped below 6.
+    let sector = (hue / 60.0).min(5.999_999);
+    let chroma = VALUE * SATURATION;
+    let rising = chroma * (1.0 - ((sector % 2.0) - 1.0).abs());
+    let floor = VALUE - chroma;
+    // `sector` is in 0..6, so the cast picks one of the six sectors of the hue circle.
+    let [r, g, b] = match sector as u32 {
+        0 => [chroma, rising, 0.0],
+        1 => [rising, chroma, 0.0],
+        2 => [0.0, chroma, rising],
+        3 => [0.0, rising, chroma],
+        4 => [rising, 0.0, chroma],
+        _ => [chroma, 0.0, rising],
+    };
+    Srgb([r + floor, g + floor, b + floor])
 }
 
 /// An object the scene does not hold, named in a selection.
@@ -384,27 +349,6 @@ pub(crate) struct Outline {
     selected: Option<ObjectId>,
     animate: bool,
     applied: EditNumber,
-}
-
-/// One rectangle a frame clears, in draw order: each object that shows, then the selection's outline. Only
-/// `Scene::drawn` makes one, from a rectangle `Edges::clip` gave, so its rectangle lies within the surface it
-/// was made for and has at least one pixel each way.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Drawn {
-    rect: PixelRect,
-    color: Srgb,
-}
-
-impl Drawn {
-    /// The rectangle: within the surface `Scene::drawn` was given, and at least one pixel each way.
-    pub(crate) fn rect(&self) -> PixelRect {
-        self.rect
-    }
-
-    /// Its colour.
-    pub(crate) fn color(&self) -> Srgb {
-        self.color
-    }
 }
 
 /// A point in world units, in f64 for projecting: +x right, +y up.
@@ -774,7 +718,7 @@ impl Scene {
             .iter()
             .rev()
             .find(|(id, rect)| {
-                rect.is_some_and(|rect| rect.contains(pixel)) && self.authored.body(*id).is_some()
+                rect.is_some_and(|rect| contains(rect, pixel)) && self.authored.body(*id).is_some()
             })
             .map(|(id, _)| *id)
     }
@@ -791,8 +735,9 @@ impl Scene {
     }
 
     /// The rectangles a frame on a surface of `extent` clears, in order: each object that shows, its colour
-    /// on its rectangle, then the selected object's outline. Each rectangle is clipped to the surface.
-    pub(crate) fn drawn(&self, extent: Extent) -> impl Iterator<Item = Drawn> + '_ {
+    /// on its rectangle, then the selected object's outline. Each rectangle is one `Edges::clip` gave, so it lies
+    /// within the surface and has at least one pixel each way.
+    pub(crate) fn drawn(&self, extent: Extent) -> impl Iterator<Item = Quad> + '_ {
         let view = self.view(extent);
         let objects = self
             .authored
@@ -800,9 +745,9 @@ impl Scene {
             .iter()
             .filter_map(move |(id, body)| {
                 let rect = edges(body, &view).clip(extent)?;
-                Some(Drawn {
+                Some(Quad {
                     rect,
-                    color: Srgb::of_hue(hue_of(*id)),
+                    color: of_hue(hue_of(*id)),
                 })
             });
         let outline = self
@@ -811,7 +756,7 @@ impl Scene {
             .into_iter()
             .flat_map(move |body| edges(body, &view).outline(OUTLINE_WIDTH))
             .filter_map(move |band| {
-                Some(Drawn {
+                Some(Quad {
                     rect: band.clip(extent)?,
                     color: HIGHLIGHT,
                 })
@@ -899,9 +844,9 @@ mod tests {
     };
 
     use super::{
-        Camera, Change, Drawn, Edit, EditError, EditNumber, Extent, Field, Front, HIGHLIGHT, Kind,
-        MAX_EXTENT, ORBIT_FRAMES, ORIGIN_VIEW, Pixel, PixelRect, Refused, Scene, Srgb, Start,
-        TOWER_FALL_VIEW, Toward, UnknownObject, World, edges, hue_of,
+        Camera, Change, Edit, EditError, EditNumber, Extent, Field, Front, HIGHLIGHT, Kind,
+        MAX_EXTENT, ORBIT_FRAMES, ORIGIN_VIEW, Pixel, PixelRect, Quad, Refused, Scene, Srgb, Start,
+        TOWER_FALL_VIEW, Toward, UnknownObject, World, contains, edges, hue_of, of_hue,
     };
 
     const VIEW: Extent = Extent {
@@ -1129,12 +1074,12 @@ mod tests {
     #[test]
     fn the_motion_moves_every_object_together_and_comes_back() {
         let mut scene = sample();
-        let start: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let start: Vec<Quad> = scene.drawn(VIEW).collect();
         scene.set_animate(true);
         scene.step();
-        let moved: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let moved: Vec<Quad> = scene.drawn(VIEW).collect();
         assert_ne!(moved, start);
-        let shift = |drawn: &[Drawn], index: usize| {
+        let shift = |drawn: &[Quad], index: usize| {
             (
                 drawn[index].rect.x - start[index].rect.x,
                 drawn[index].rect.y - start[index].rect.y,
@@ -1151,14 +1096,14 @@ mod tests {
         for _ in 1..ORBIT_FRAMES {
             scene.step();
         }
-        let back: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let back: Vec<Quad> = scene.drawn(VIEW).collect();
         assert_eq!(back, start);
     }
 
     #[test]
     fn a_toggle_flips_the_motion_and_two_end_where_they_began() {
         let mut scene = sample();
-        let authored: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let authored: Vec<Quad> = scene.drawn(VIEW).collect();
         assert!(!scene.outline().animate);
         scene.toggle_animate();
         assert!(scene.outline().animate);
@@ -1185,7 +1130,7 @@ mod tests {
     #[test]
     fn turning_the_motion_off_returns_the_objects_to_where_they_were_authored() {
         let mut scene = sample();
-        let authored: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let authored: Vec<Quad> = scene.drawn(VIEW).collect();
         let before = scene.authored.clone();
         scene.set_animate(true);
         for _ in 0..50 {
@@ -1827,7 +1772,7 @@ mod tests {
     fn painted(scene: &mut Scene, extent: Extent) -> Vec<Option<ObjectId>> {
         let colors: Vec<(ObjectId, Srgb)> = ids(scene)
             .into_iter()
-            .map(|id| (id, Srgb::of_hue(hue_of(id))))
+            .map(|id| (id, of_hue(hue_of(id))))
             .collect();
         let width = extent.width as usize;
         let mut pixels = vec![None; width * extent.height as usize];
@@ -1865,7 +1810,7 @@ mod tests {
     fn the_objects_of_the_test_scenes_have_distinct_colours_so_the_painter_can_tell_them_apart() {
         // Tower fall's ids and the next few, which cover every id a test scene holds.
         let mut colors: Vec<[u32; 3]> = (0..32)
-            .map(|id| Srgb::of_hue(hue_of(ObjectId(id))).0.map(f32::to_bits))
+            .map(|id| of_hue(hue_of(ObjectId(id))).0.map(f32::to_bits))
             .collect();
         colors.push(HIGHLIGHT.0.map(f32::to_bits));
         colors.sort_unstable();
@@ -1881,7 +1826,7 @@ mod tests {
         for id in [0, 1, 2, 24, 25, 1_000_003, u32::MAX - 1, u32::MAX] {
             let hue = hue_of(ObjectId(id));
             assert!((0.0..=360.0).contains(&hue), "{id}: {hue}");
-            let [r, g, b] = Srgb::of_hue(hue).0;
+            let [r, g, b] = of_hue(hue).0;
             for channel in [r, g, b] {
                 assert!((0.0..=1.0).contains(&channel), "{id}: {channel}");
             }
@@ -1897,7 +1842,7 @@ mod tests {
         assert_eq!((original.id, copy.id), (CRATE, ObjectId(4)));
         assert_eq!(original.name, copy.name);
         assert!(!close(original.hue, copy.hue));
-        let drawn: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let drawn: Vec<Quad> = scene.drawn(VIEW).collect();
         assert_eq!(drawn[1].rect, drawn[2].rect);
         assert_ne!(drawn[1].color, drawn[2].color);
     }
@@ -1988,7 +1933,7 @@ mod tests {
                 );
                 let both = (0..painted.len())
                     .map(|index| pixel(index, extent))
-                    .find(|&at| lower.contains(at) && upper.contains(at));
+                    .find(|&at| contains(lower, at) && contains(upper, at));
                 assert_eq!(scene.pick(both.unwrap()), Some(above), "{extent:?}");
             }
             let corner = Pixel { x: 0, y: 0 };
@@ -2087,10 +2032,10 @@ mod tests {
             height,
         };
         assert_eq!(plank, rect(240, 320, 200, 20));
-        let drawn: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let drawn: Vec<Quad> = scene.drawn(VIEW).collect();
         assert_eq!(drawn.len(), 8);
         assert_eq!(drawn[1].rect, plank);
-        assert_eq!(drawn[1].color, Srgb::of_hue(hue_of(PLANK)));
+        assert_eq!(drawn[1].color, of_hue(hue_of(PLANK)));
         assert!(drawn[4..].iter().all(|band| band.color == HIGHLIGHT));
         let bands: Vec<PixelRect> = drawn[4..].iter().map(|band| band.rect).collect();
         assert_eq!(
@@ -2106,7 +2051,7 @@ mod tests {
         // The pick: a pixel that shows the object gives that id.
         let painted = painted(&mut scene, VIEW);
         let at = pixel_showing(&painted, PLANK, VIEW);
-        assert!(plank.contains(at));
+        assert!(contains(plank, at));
         assert_eq!(scene.pick(at), Some(PLANK));
         assert!(!scene.click(at, true));
         assert_eq!(scene.selected, Some(PLANK));
@@ -2236,7 +2181,7 @@ mod tests {
         let mut scene = one_object(World { x: 0.0, y: 0.0 }, 1.0, 1.0);
         assert_eq!(scene.drawn(VIEW).count(), 1);
         scene.select(Some(FLOOR)).unwrap();
-        let drawn: Vec<Drawn> = scene.drawn(VIEW).collect();
+        let drawn: Vec<Quad> = scene.drawn(VIEW).collect();
         assert_eq!(drawn.len(), 5);
         assert!(drawn[1..].iter().all(|band| band.color == HIGHLIGHT));
         let bands: Vec<PixelRect> = drawn[1..].iter().map(|band| band.rect).collect();
@@ -2270,7 +2215,7 @@ mod tests {
     #[test]
     fn hue_picks_the_dominant_channel() {
         let dominant = |hue: f32| {
-            let [r, g, b] = Srgb::of_hue(hue.rem_euclid(360.0)).0;
+            let [r, g, b] = of_hue(hue.rem_euclid(360.0)).0;
             if r > g && r > b {
                 0
             } else if g > b {
@@ -2288,16 +2233,8 @@ mod tests {
 
     #[test]
     fn a_hue_of_the_whole_circle_is_red_not_past_the_last_sector() {
-        let [r, g, b] = Srgb::of_hue(360.0).0;
+        let [r, g, b] = of_hue(360.0).0;
         assert!(r > g && r > b);
         assert!(r <= 1.0 && g >= 0.0 && b >= 0.0);
-    }
-
-    #[test]
-    fn linear_undoes_the_srgb_curve() {
-        let [black, mid, white] = Srgb([0.0, 0.5, 1.0]).to_linear();
-        assert!(close(black, 0.0));
-        assert!(close(mid, 0.214_041));
-        assert!(close(white, 1.0));
     }
 }

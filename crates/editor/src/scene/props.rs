@@ -406,19 +406,19 @@ proptest! {
     ) {
         let scene = placed(extent, rects, selected);
         for drawn in scene.drawn(extent) {
-            let PixelRect { x, y, width, height } = drawn.rect();
+            let PixelRect { x, y, width, height } = drawn.rect;
             let (x, y, width, height) = (
                 i64::from(x),
                 i64::from(y),
                 i64::from(width),
                 i64::from(height),
             );
-            prop_assert!(width > 0 && height > 0, "{:?}", drawn.rect());
-            prop_assert!(x >= 0 && y >= 0, "{:?}", drawn.rect());
+            prop_assert!(width > 0 && height > 0, "{:?}", drawn.rect);
+            prop_assert!(x >= 0 && y >= 0, "{:?}", drawn.rect);
             prop_assert!(
                 x + width <= i64::from(extent.width) && y + height <= i64::from(extent.height),
                 "{:?}",
-                drawn.rect()
+                drawn.rect
             );
         }
     }
@@ -428,7 +428,7 @@ proptest! {
         let Case { extent, rect, class } = case;
         let drawn: Vec<Rect> = alone(rect, extent)
             .drawn(extent)
-            .map(|drawn| Rect::of(drawn.rect()))
+            .map(|drawn| Rect::of(drawn.rect))
             .collect();
         let expected: Vec<Rect> = rect.on(extent).into_iter().collect();
         prop_assert_eq!(&drawn, &expected);
@@ -476,7 +476,7 @@ fn a_surface_of_no_width_draws_nothing_where_an_object_starts_at_its_corner() {
 fn an_object_one_pixel_wider_than_the_surface_is_clipped_to_its_width() {
     let extent = surface_of(26, 2632);
     let scene = alone(pixels(0..27, -7..160), extent);
-    let drawn: Vec<PixelRect> = scene.drawn(extent).map(|drawn| drawn.rect()).collect();
+    let drawn: Vec<PixelRect> = scene.drawn(extent).map(|drawn| drawn.rect).collect();
     let clipped = PixelRect {
         x: 0,
         y: 0,

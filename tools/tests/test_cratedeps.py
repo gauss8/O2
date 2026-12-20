@@ -1,5 +1,6 @@
-"""The tests of tools/check/cratedeps.py: a workspace crate depends on another only along the list, and only the crates
-the list names reach Tauri and tauri-build, by any kind, feature or target.
+"""The tests of tools/check/cratedeps.py: a workspace crate depends on another only along the list, only the crates
+the list names declare a low-level crate such as ash, and only the crates the list names reach Tauri and tauri-build,
+by any kind, feature or target.
 
 Run by verify, or from the repo root: python -m unittest discover -s tools/tests
 
@@ -32,6 +33,7 @@ LISTED = {
         "o2-engine": {"may": [], "why": "the bottom crate"},
         "o2-editor": {"may": ["o2-engine"], "why": "shows the engine's state"},
     },
+    "direct": {"ash": {"only": ["o2-editor"], "why": "the editor's Vulkan calls"}},
     "reach": {
         "tauri": {"only": ["o2-editor"], "why": "the editor's shell"},
         "tauri-build": {"only": ["o2-editor"], "why": "the editor's build script"},
@@ -46,7 +48,10 @@ OUTSIDE = {
     "helper": 'tauri-build = { path = "../tauri-build" }\n',
     "testkit": "",
     "scripted": '\n[build-dependencies]\ntauri-build = { path = "../tauri-build" }\n',
+    "ash": "",
+    "wrapper": 'ash = { path = "../ash" }\n',
 }
+ASH = 'path = "../../../outside/ash"'
 TAURI = 'path = "../../../outside/tauri"'
 # The editor as ours is: it takes the engine and tauri, and has a build script on tauri-build.
 EDITOR = (
@@ -303,13 +308,63 @@ class Reach(unittest.TestCase):
         )
 
 
+def declares(kinds: str, crate: str = "ash", only: str = "`o2-editor` alone", member: str = "o2-engine") -> str:
+    """The message of a direct hit on a member's manifest: the kinds it declares `crate` by, and who may."""
+    return (
+        f"crates/{member.removeprefix('o2-')}/Cargo.toml  `{member}` -({kinds})-> `{crate}`: `{crate}` may be "
+        f"declared by {only} ([direct] in {LIST_PATH})"
+    )
+
+
+class Direct(unittest.TestCase):
+    def test_a_member_not_named_that_declares_ash_is_a_hit(self) -> None:
+        self.assertEqual(messages(f"[dependencies]\nash = {{ {ASH} }}\n"), [declares("normal")])
+
+    def test_ash_declared_by_every_kind_renamed_and_for_one_target_is_one_hit_with_each(self) -> None:
+        # cargo takes one crate by one name in a member, so the rename is the same in each table.
+        engine = (
+            f'[dev-dependencies]\nvk = {{ package = "ash", {ASH} }}\n'
+            f'[build-dependencies]\nvk = {{ package = "ash", {ASH} }}\n'
+            f"[target.'cfg(windows)'.dependencies]\nvk = {{ package = \"ash\", {ASH}, optional = true }}\n"
+        )
+        found = messages(engine)
+        self.assertEqual(len(found), 1, found)
+        self.assertEqual(
+            found[0], declares("build, dev, normal on cfg(windows)").replace("-> `ash`:", "-> `ash` as `vk`:")
+        )
+
+    def test_the_member_named_declares_ash_and_another_reaches_it_through_a_crate_both_pass(self) -> None:
+        editor = EDITOR + f"[dev-dependencies]\nash = {{ {ASH} }}\n"
+        engine = '[dependencies]\nwrapper = { path = "../../../outside/wrapper" }\n'
+        self.assertEqual(messages(engine, editor), [])
+
+    def test_a_direct_row_with_no_member_named_holds_every_member(self) -> None:
+        listed = {**LISTED, "direct": {"ash": {"only": [], "why": "none may"}}}
+        editor = EDITOR + f"[dev-dependencies]\nash = {{ {ASH} }}\n"
+        found = messages(f"[dependencies]\nash = {{ {ASH} }}\n", editor, listed=listed)
+        self.assertEqual(
+            found,
+            [
+                declares("dev", only="no workspace crate", member="o2-editor"),
+                declares("normal", only="no workspace crate"),
+            ],
+        )
+
+
 class TheList(unittest.TestCase):
     def test_the_real_list_has_a_row_for_each_member_and_tauri_kept_to_the_editor(self) -> None:
         listed = tomllib.loads(cratedeps.LIST.read_text(encoding="utf-8"))
         found, wrong = cratedeps.rows(listed)
         self.assertEqual(wrong, [])
-        self.assertEqual(found["workspace"]["o2-editor"], ["o2-engine", "o2-build-info"])
-        self.assertEqual(found["reach"], {"tauri": ["o2-editor"], "tauri-build": ["o2-editor"]})
+        editor = ["o2-engine", "o2-build-info", "o2-gpu", "o2-platform", "o2-renderer"]
+        self.assertEqual(found["workspace"]["o2-editor"], editor)
+        for crate in ("o2-gpu", "o2-platform", "o2-renderer"):
+            self.assertNotIn("o2-editor", found["workspace"][crate])
+        owners = {"ash": ["o2-gpu"], "gpu-allocator": ["o2-gpu"], "windows-sys": ["o2-platform"]}
+        self.assertEqual(found["direct"], owners)
+        self.assertEqual(found["reach"]["tauri"], ["o2-editor"])
+        self.assertEqual(found["reach"]["tauri-build"], ["o2-editor"])
+        self.assertEqual(found["reach"]["winit"], ["o2-editor", "o2-platform"])
 
     def test_each_wrong_row_is_a_hit(self) -> None:
         listed = {
@@ -319,7 +374,8 @@ class TheList(unittest.TestCase):
                 "o2-gone": {"may": [], "why": "no such member"},
             },
             "reach": {"tauri": {"only": ["o2-editr"], "why": "a misspelt member"}, "wry": ["o2-editor"]},
-            "direct": {},
+            "direct": {"ash": {"only": ["o2-gpu"], "why": "no such member"}},
+            "bogus": {},
         }
         metadata = {
             "packages": [
@@ -333,11 +389,12 @@ class TheList(unittest.TestCase):
         self.assertEqual(
             found,
             [
-                "[direct] is no table this check reads: it reads [workspace] and [reach]",
+                "[bogus] is no table this check reads: it reads [workspace], [direct] and [reach]",
                 "the [workspace] row for `o2-engine` gives no reason in its `why`",
                 'the [workspace] row for `o2-editor` is not { may = ["crate", ...], why = "the reason" }',
                 'the [reach] row for `wry` is not { only = ["crate", ...], why = "the reason" }',
                 "the [workspace] row for `o2-gone` names no workspace member",
+                "the [direct] row for `ash` names `o2-gpu` in `only`, which is no workspace member",
                 "the [reach] row for `tauri` names `o2-editr` in `only`, which is no workspace member",
                 f"`o2-editor` is a workspace member with no [workspace] row in {LIST_PATH}",
             ],
