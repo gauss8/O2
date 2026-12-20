@@ -21,14 +21,16 @@ import launch
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Rule ids that verify's other steps hold. Each is stated by the rows of the file named here, a reason
-# beside each row, and the step's own output is what a hit prints. `--list` shows them beside this package's.
+# Rule ids that verify holds outside this package: its other steps, and its own refusal of an agent's full run.
+# Each is stated by the rows of the file named here, a reason beside each row, and the step's own output is what a
+# hit prints. `--list` shows them beside this package's.
 EXTERNAL = {
     "unsafe-code": "Cargo.toml [workspace.lints.rust], through cargo clippy",
     "lints": "Cargo.toml [workspace.lints] and clippy.toml, through cargo clippy -D warnings",
     "doc-lints": "Cargo.toml [workspace.lints.rustdoc], through cargo doc",
     "fmt": "rustfmt's defaults, through cargo fmt --check",
     "deps": "deny.toml, through cargo deny check",
+    "full-at-push": "tools/verify.py, its refuse() and the guard in main(): an agent's full run is pre-push's",
     "unused-deps": "tools/verify.py, its shear step's row, through cargo shear --deny-warnings",
     "tool-lint": "ruff.toml, through ruff check tools",
     "tool-pins": "tools/pins.toml and rust-toolchain.toml, through tools/pins.py",

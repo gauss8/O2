@@ -142,11 +142,12 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **Rust-owned** — said of a path that the Rust steps of `verify` depend on: a `.rs` file, a cargo or lint file, or
   a harness file that holds the steps' commands. A change with none of them skips those steps.
 - **focused checks** — `python tools/verify.py --focused` checks pins, Python lint and harness rules, and runs the
-  test files that the change reaches, before review. The whole test suite runs only in the full check.
+  test files that the change reaches, before review. The whole test suite runs only in the full check. For an
+  agent the full check is the pre-push hook's alone: a full run from an agent's CLI or a dispatched worker is refused.
 - **recorded tree** — the tree `verify` last passed in this worktree, as its record names it. A later run measures
   from it, and a Rust step is skipped when no Rust-owned path differs from it.
 - **pre-push** — the git hook that runs before a push. It refuses a dirty tree, then runs the checks kept
-  for a push, then `verify`. Not: push hook.
+  for a push, then `verify`: for an agent, the one full run. Not: push hook.
 - **hook adapter** — `tools/hook.py`, the one script that every CLI's own hooks call. It turns each event into the session log's records, and in Claude Code answers the guard's question on a worker's call and on a lead's `Agent` call.
 - **gate log** — the record of every run of a gate and every hit, kept in the git directory.
   `tools/gatelog.py` tallies it.
@@ -240,6 +241,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **reading** — one pass by one reviewer over a diff. A reviewer reads a change twice at most, across every
   review of its branch, a restart included (Tyler, 2026-12-18, issue #263). Not: review round.
 - **second reading** — the reading of a change that a reviewer makes after its first one: round 2 of its record in the review log, which the cap allows once. It is not a follow-up, which is a reviewer's run after its tries and part of the same reading.
+- **text change** — a change whose only edits are to comments and docstrings. One bug-reviewer reads it, once: the first vendor that did not write it, and the house-reviewer beside it where the change touches crates/. Its fixes are not read back. A Rust doc comment, a docstring that a tool parses and a comment in a `.toml` file are code, not text. Not: prose change.
+- **short change** — a code change under the review's size, `SIZE` in `tools/review.py`, 32 lines: each reviewer reads it once, and its fixes are not read back. A change that holds a lint or pin file is never short. Not: small change.
 - **try** — a script a reviewer asks for before its report (`Try N:`), run once in a sandboxed clone of the tree it reads: `passed`, `failed`, `broke`, `timed out` or `not run`. No model runs during a try.
 - **follow-up** — a reviewer's second run after its tries, given its first report and each try's outcome, and no other reviewer's investigation. Its report is the reading's; it is one attempt, neither a retry nor a failure.
 - **file list** — the file a `bug-reviewer` is given for one reading: every path of the tree that reading reads,

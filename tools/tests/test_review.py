@@ -744,7 +744,7 @@ class Finding(Review):
     def setUp(self) -> None:
         super().setUp()
         # The change here is three lines, and what is tested is the second reading: the size rule is switched off.
-        self.enterContext(mock.patch.object(review, "SMALL", 0))
+        self.enterContext(mock.patch.object(review, "SIZE", 0))
 
     def test_a_dismissed_finding_lets_the_stamp_through_and_the_stamp_counts_it(self) -> None:
         self.change(AFTER)
@@ -1365,7 +1365,7 @@ def sized(many: int, fixed: bool = False, more: dict[str, str] | None = None) ->
 
 
 # The size under which a change's fixes are not read back, whatever a test stands in for it.
-SMALL = review.SMALL
+SIZE = review.SIZE
 # A file of numbered lines, and a skill: as it starts, as its fix leaves it, and the line a finding names in it.
 BODY = "".join(f"line {number}\n" for number in range(1, 46))
 SKILL = "".join(f"step {number}\n" for number in range(1, 46))
@@ -1459,28 +1459,57 @@ class OneReading(Review):
         self.once(added(49), NAMED)
 
     def test_a_fix_no_finding_names_is_read_by_nobody_in_a_change_one_line_under_the_size(self) -> None:
-        # With the fix, a line in a file no finding names, the change is one line short of SMALL (#283).
+        # With the fix, a line in a file no finding names, the change is one line short of SIZE (#283).
         extra = {"tools/extra.py": "SIGNED = True\n"}
-        out = self.fixed(sized(SMALL - 2, True, extra), {OTHERS[0]: (NAMED,)}, start=sized(SMALL - 2))
-        why = f"the change adds and removes {SMALL - 1} line(s), fewer than {SMALL}"
+        out = self.fixed(sized(SIZE - 2, True, extra), {OTHERS[0]: (NAMED,)}, start=sized(SIZE - 2))
+        why = f"the change adds and removes {SIZE - 1} line(s), fewer than {SIZE}"
         self.assertIn(f"{OTHERS[0]} does not read again, and the stamp names its fixes as not read back: {why}", out)
         self.assertEqual([found["n"] for found in self.stamp()["unread_back"]], [1])
 
     def test_a_fix_no_finding_names_is_read_a_second_time_in_a_change_of_the_size(self) -> None:
         extra = {"tools/extra.py": "SIGNED = True\n"}
-        self.twice(sized(SMALL - 1, True, extra), "they change tools/extra.py, which no", start=sized(SMALL - 1))
+        self.twice(sized(SIZE - 1, True, extra), "they change tools/extra.py, which no", start=sized(SIZE - 1))
 
     def test_fixes_that_cut_a_change_read_at_the_size_to_under_it_are_read_a_second_time(self) -> None:
-        # The lines taken out lie past the reach of the line named: a change read as a small one would spare them.
+        # The lines taken out lie past the reach of the line named: a change read as a short one would spare them.
         far = 3 + review.FIX_REACH + 1
         why = f"they change tools/sample.py:{far}, more than {review.FIX_REACH} lines"
-        cut = sized(SMALL - 12, True)
-        out = self.fixed(cut, {OTHERS[0]: (NAMED,)}, second=(OTHERS[0],), start=sized(SMALL + 8))
+        cut = sized(SIZE - 12, True)
+        out = self.fixed(cut, {OTHERS[0]: (NAMED,)}, second=(OTHERS[0],), start=sized(SIZE + 8))
         self.assertIn(f"{OTHERS[0]} reads the fixes since it read: {why}", out)
         # The line that says which review it is promises no more than the step does.
         self.assertIn("a code review, read by ", out)
-        self.assertIn(f"a reviewer read it at {SMALL} lines or more", out)
-        self.assertNotIn("a small code review", out)
+        self.assertIn(f"a reviewer read it at {SIZE} lines or more", out)
+        self.assertNotIn("a short code review", out)
+        self.assertEqual(self.stamp()["unread_back"], [])
+
+    def test_a_fix_no_finding_names_is_read_a_second_time_in_a_short_change_that_holds_a_lint_or_pin_file(
+        self,
+    ) -> None:
+        # The dev's ruling on #289: a change that holds a lint or pin file is never short, so the fix that a change
+        # one line under the size leaves unread is read back here.
+        extra, pinned = {"tools/extra.py": "SIGNED = True\n"}, {"Cargo.toml": "[workspace]\n"}
+        start, fix = sized(3, more=pinned), sized(3, True, {**extra, **pinned})
+        out = self.fixed(fix, {OTHERS[0]: (NAMED,)}, second=(OTHERS[0],), start=start)
+        self.assertIn(f"{OTHERS[0]} reads the fixes since it read: they change tools/extra.py, which no", out)
+        self.assertIn("and it holds Cargo.toml, a lint or pin file, so it is never short", out)
+        self.assertNotIn("a short code review", out)
+        self.assertEqual(self.stamp()["unread_back"], [])
+
+    def test_fixes_that_take_a_lint_or_pin_file_out_of_a_short_change_are_read_a_second_time(self) -> None:
+        # The change as the reviewer read it held the file: its fixes are held to step 4 as that change's.
+        start = sized(3, more={"tools/extra.py": "SIGNED = True\n", ".cargo/config.toml": "[build]\n"})
+        fix = sized(3, True, {"tools/extra.py": "SIGNED = False\n"})
+        out = self.fixed(
+            fix,
+            {OTHERS[0]: (NAMED,)},
+            second=(OTHERS[0],),
+            start=start,
+            between=lambda: (self.root / ".cargo/config.toml").unlink(),
+        )
+        self.assertIn(f"{OTHERS[0]} reads the fixes since it read: they change ", out)
+        self.assertIn("a reviewer read it holding .cargo/config.toml, a lint or pin file, so it is never short", out)
+        self.assertNotIn("a short code review", out)
         self.assertEqual(self.stamp()["unread_back"], [])
 
     def test_a_fix_inside_the_lines_a_finding_names_is_read_by_nobody(self) -> None:
@@ -2005,7 +2034,7 @@ class TextAlone(unittest.TestCase):
 
 
 class Kinds(Review):
-    """Which review a change gets, by what it changes (#283): text alone, a small change of code, or code."""
+    """Which review a change gets, by what it changes (#283): text alone, a short change of code, or code."""
 
     def lands(self, files: dict[str, str]) -> None:
         """Put `files` on origin/main and on the branch, as the base the change starts from."""
@@ -2145,7 +2174,7 @@ class Kinds(Review):
                 base = review.key_of(self.git("rev-parse", "origin/main^{tree}"))
                 key = review.key_of(verify.working_tree())
                 self.assertIn(why, review.code_why(base, key))
-                self.assertFalse(review.prose(base, key))
+                self.assertFalse(review.text_alone(base, key))
                 for path in files:
                     (self.root / path).unlink()
                 for path, held in kept.items():
@@ -2155,18 +2184,18 @@ class Kinds(Review):
         (self.root / "tools/sample.py").chmod(0o755)
         self.assertIn("tools/sample.py changes its mode", self.why({}))
 
-    def test_a_small_change_of_code_is_read_once_and_says_so(self) -> None:
+    def test_a_short_change_of_code_is_read_once_and_says_so(self) -> None:
         self.change(AFTER)
         for vendor in OTHERS:
             self.runs.script(vendor, scripted(GOOD))
         code, out = self.step()
         self.assertEqual(code, 0, out)
         readers = ", ".join(f"{vendor}'s {review.BUG}" for vendor in OTHERS)
-        said = f"   a small code review, read by {readers}: fixes made in this review are not read back, since the"
-        self.assertIn(f"{said} change adds and removes 3 line(s), fewer than {SMALL}", self.console)
+        said = f"   a short code review, read by {readers}: fixes made in this review are not read back, since the"
+        self.assertIn(f"{said} change adds and removes 3 line(s), fewer than {SIZE}", self.console)
         self.assertEqual(sorted(row["vendor"] for row in self.assert_stamped(out)["reviewers"]), sorted(OTHERS))
 
-    def test_a_small_change_under_crates_keeps_its_house_reviewer_and_no_fix_is_read_back(self) -> None:
+    def test_a_short_change_under_crates_keeps_its_house_reviewer_and_no_fix_is_read_back(self) -> None:
         readers = ", ".join(f"{vendor}'s {review.BUG}" for vendor in OTHERS)
         self.change({**AFTER, **HOUSED})
         for vendor in OTHERS:
@@ -2174,8 +2203,8 @@ class Kinds(Review):
         self.runs.script(AUTHOR, scripted(found_at("crates/sample/src/lib.rs:2")))
         code, out = self.step()
         self.assertEqual(code, 1, out)
-        self.assertIn(f"a small code review, read by {readers}, {AUTHOR}'s {review.HOUSE}:", self.console)
-        # A fix in another file than the finding names, which calls for a second reading where a change is not small.
+        self.assertIn(f"a short code review, read by {readers}, {AUTHOR}'s {review.HOUSE}:", self.console)
+        # A fix in another file than the finding names, which calls for a second reading where a change is not short.
         fixed = "pub fn one() -> u32 {\n    1\n}\n"
         self.change({"crates/sample/src/lib.rs": fixed, "crates/sample/src/two.rs": "// two\n"})
         self.assertEqual(self.main("--fixed", "1")[0], 0)
@@ -2186,14 +2215,14 @@ class Kinds(Review):
         self.assertEqual(len(self.runs.calls), len(review.VENDORS))
         self.assertEqual([found["n"] for found in held["unread_back"]], [1])
 
-    def test_a_change_with_no_count_of_lines_is_never_small(self) -> None:
+    def test_a_change_with_no_count_of_lines_is_never_short(self) -> None:
         base = review.key_of(self.git("rev-parse", "origin/main^{tree}"))
 
         def lines(files: dict[str, bytes]) -> int | None:
             for path, data in files.items():
                 (self.root / path).parent.mkdir(parents=True, exist_ok=True)
                 (self.root / path).write_bytes(data)
-            return review.small(base, review.key_of(verify.working_tree()))
+            return review.short(base, review.key_of(verify.working_tree()))
 
         self.assertEqual(lines({"tools/sample.py": b"def area(w, h):\n    return abs(w * h)\n"}), 2)
         self.assertIsNone(lines({"tools/blob.bin": b"\x00\x01\x02"}))
@@ -2202,6 +2231,56 @@ class Kinds(Review):
         self.git("update-index", "--chmod=+x", "tools/sample.py")
         (self.root / "tools/sample.py").chmod(0o755)
         self.assertIsNone(lines({}))
+
+    def test_a_change_that_holds_a_lint_or_pin_file_is_never_short(self) -> None:
+        # The dev's ruling on #289: added, removed or changed, in any folder, the file makes the change long.
+        held = {"crates/sample/Cargo.toml": "[package]\n", "deny.toml": "a = 1\n", "harness/models.toml": "a = 1\n"}
+        self.lands(held)
+        base = review.key_of(self.git("rev-parse", "origin/main^{tree}"))
+        for case, files, gone, lines in (
+            ("a manifest added at the root", {"Cargo.toml": "[workspace]\n"}, (), None),
+            ("a crate's manifest changed", {"crates/sample/Cargo.toml": "[package]\nname = 'x'\n"}, (), None),
+            ("a lint file removed", {}, ("deny.toml",), None),
+            ("a file under a .cargo folder", {"crates/sample/.cargo/config.toml": "[build]\n"}, (), None),
+            ("the tools' pins", {"tools/pins.toml": "a = 1\n"}, (), None),
+            ("a dotted clippy file", {".clippy.toml": "a = 1\n"}, (), None),
+            ("a dotted ruff file in a folder", {"tools/check/.ruff.toml": "a = 1\n"}, (), None),
+            ("a Python project file", {"pyproject.toml": "[tool.ruff]\n"}, (), None),
+            ("npm's shrinkwrap", {"crates/sample/npm-shrinkwrap.json": "{}\n"}, (), None),
+            ("a `.toml` that is neither", {"harness/models.toml": "a = 2\n"}, (), 2),
+            ("a file named like one in no folder of one", {"tools/cargo/notes.py": "A = 1\n"}, (), 1),
+        ):
+            with self.subTest(case=case):
+                self.put(files)
+                for path in gone:
+                    (self.root / path).unlink()
+                key = review.key_of(verify.working_tree())
+                self.assertEqual(review.short(base, key), lines)
+                self.assertEqual(bool(review.lint_pin_in(base, key)), lines is None)
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-fdq")
+        # Nothing of a case stays for the next.
+        self.assertEqual(review.short(base, review.key_of(verify.working_tree())), 0)
+
+    def test_the_lint_and_pin_files_are_the_gate_files_but_the_instruction_files_and_the_rest_of_tools(self) -> None:
+        import idleq  # only here: it imports review
+
+        self.assertEqual(idleq.GUARDED - {"AGENTS.md", "CLAUDE.md"} - review.LINT_PIN_NAMES, set())
+        for path in (*review.LINT_PIN_PATHS, *(f"{folder}/config.toml" for folder in review.LINT_PIN_FOLDERS)):
+            with self.subTest(path=path):
+                self.assertTrue(idleq.gate_file(path))
+                self.assertTrue(review.lint_pin(path))
+        self.assertFalse(review.lint_pin("tools/verify.py"))
+        self.assertFalse(review.lint_pin("AGENTS.md"))
+
+    def test_a_lint_or_pin_file_is_one_in_any_case(self) -> None:
+        # A file system that ignores case, as Windows's does, opens `.RUFF.TOML` when Ruff asks for `.ruff.toml`.
+        for path in ("tools/check/.RUFF.TOML", "crates/sample/CARGO.TOML", "Tools/Pins.toml", "a/.CARGO/config.toml"):
+            with self.subTest(path=path):
+                self.assertTrue(review.lint_pin(path))
+        for path in ("tools/check/RUFF.TOML.bak", "crates/sample/shrinkwrap.json", "a/CARGO/config.py"):
+            with self.subTest(path=path):
+                self.assertFalse(review.lint_pin(path))
 
 
 class Stamp(Review):
@@ -2221,7 +2300,7 @@ class Stamp(Review):
             "a list": "[]\n",
             **{f"no {name}": json.dumps({**held, name: ""}) for name in ("key", "base", "at", "review")},
             "no reviewer and no waiver": json.dumps({**held, "reviewers": [], "waived": []}),
-            "one bug-reviewer of a change that is not prose": json.dumps({**held, "reviewers": one}),
+            "one bug-reviewer of a change that is not text": json.dumps({**held, "reviewers": one}),
         }
         for case, text in broken.items():
             with self.subTest(case=case):
@@ -2634,7 +2713,7 @@ class Stamp(Review):
         self.assertEqual(held["base"], review.key_of(landed))
         self.assertEqual(self.pushed(), [])
 
-    def test_a_prose_change_is_stamped_by_one_reviewer_and_never_by_none(self) -> None:
+    def test_a_text_change_is_stamped_by_one_reviewer_and_never_by_none(self) -> None:
         self.change({"README.md": "# Sample\n\nA rectangle's area.\n"})
         reader = next(vendor for vendor in review.FAST if vendor != AUTHOR)
         self.runs.script(reader, scripted(GOOD))
@@ -2643,7 +2722,7 @@ class Stamp(Review):
         held = self.assert_stamped(out)
         self.assertEqual([call["vendor"] for call in self.runs.calls], [reader])
         self.assertEqual([row["vendor"] for row in held["reviewers"]], [reader])
-        # One reader is enough for prose, so only the record's own fields stand between it and a stamp.
+        # One reader is enough for text, so only the record's own fields stand between it and a stamp.
         path = review.kept(review.STAMP)
         for case, text in {
             "no reviewer and no waiver": json.dumps({**held, "reviewers": [], "waived": []}),
@@ -2670,7 +2749,7 @@ class Cap(Review):
     def setUp(self) -> None:
         super().setUp()
         # The change here is three lines, and what is tested is the cap on readings: the size rule is switched off.
-        self.enterContext(mock.patch.object(review, "SMALL", 0))
+        self.enterContext(mock.patch.object(review, "SIZE", 0))
         self.again = next(vendor for vendor in OTHERS if vendor not in review.ONCE)
         self.once = next(vendor for vendor in OTHERS if vendor in review.ONCE)
 

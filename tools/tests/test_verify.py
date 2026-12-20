@@ -40,6 +40,17 @@ NO_RUST = [name for name in EVERY if name not in verify.RUST]
 # What runs on a tree that differs from one whose tests passed only under docs/.
 NO_TESTS = [name for name in NO_RUST if name != verify.TOOLTEST]
 PYTHON_TESTS = "python -m unittest"
+# Every name gatelog.who() reads an agent by: each CLI's mark and session, and what tools/dispatch.py sets.
+AGENT_MARKS = {*(name for _, *names in gatelog.MARKS for name in names), "O2_AGENT", "O2_DISPATCHED"}
+# The mark each CLI sets in a command it runs, and the name tools/dispatch.py gives a worker it starts; the tool
+# gatelog.who() names for each.
+AGENTS = {
+    "Claude Code": {"CLAUDECODE": "1"},
+    "Codex": {"CODEX_THREAD_ID": "thread"},
+    "Antigravity": {"ANTIGRAVITY_CONVERSATION_ID": "conversation"},
+    "a worker dispatch.py starts": {"O2_AGENT": "gemini", "O2_DISPATCHED": "1"},
+}
+NAMED = {"Claude Code": "claude", "Codex": "chatgpt", "Antigravity": "gemini", "a worker dispatch.py starts": "gemini"}
 BASE = {".gitignore": "/local/\n", "README.md": "# Sample\n", "tools/sample.py": "A = 1\n", "Cargo.toml": "[x]\n"}
 
 A_TEST = """import unittest
@@ -160,8 +171,10 @@ class Scratch(unittest.TestCase):
     that name each step as it runs."""
 
     def setUp(self) -> None:
-        # The pre-push hook's O2_SOURCE too, which changes the next step the state line names.
-        held = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_") or key == gatelog.SOURCE}
+        # The pre-push hook's O2_SOURCE too, which changes the next step the state line names, and each agent's mark,
+        # so a run here is the dev's own terminal's, as a full run must be outside the hook (#309).
+        cleared = {gatelog.SOURCE, *AGENT_MARKS}
+        held = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_") or key in cleared}
         self.addCleanup(os.environ.update, held)
         held_out = (("GIT_CONFIG_GLOBAL", os.devnull), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ATTR_NOSYSTEM", "1"))
         for key, value in held_out:
@@ -191,6 +204,10 @@ class Scratch(unittest.TestCase):
     def steps(self, code: int) -> object:
         """A stand-in for verify's _commands(): it names the step it runs, which exits `code`."""
         return lambda name, *_: self.ran.append(name) or code
+
+    def failing(self, step: str, code: int) -> object:
+        """A stand-in for verify's _commands(): it names the step it runs, which passes, but `step` exits `code`."""
+        return lambda name, *_: self.ran.append(name) or code * (name == step)
 
     def git(self, *args: str) -> str:
         who = ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.autocrlf=false"]
@@ -466,6 +483,92 @@ class Skips(Scratch):
         code, ran, _ = self.verify("--all")
         self.assertEqual((code, ran), (2, []))
         self.assertIn("usage:", self.console)
+
+
+class AtPush(Scratch):
+    """An agent's full run is the pre-push hook's (#309): outside it the run is refused before anything runs or is
+    written, while the focused checks, the evidence record, the dev's terminal and the hook's own run go on."""
+
+    def kept(self) -> list[bytes | None]:
+        """What each record and kept output of a run holds, None for one that is not there."""
+        out = self.root / verify.OUT
+        paths = [
+            verify.record_path(),
+            verify.git_path(verify.FOCUS_RECORD),
+            verify.shared_path(verify.TOOLTEST_RECORD),
+            out / verify.PASSED,
+            out / verify.FOCUS_OUTPUT,
+            out / "verify.txt",
+        ]
+        return [path.read_bytes() if path.exists() else None for path in paths]
+
+    def test_an_agent_s_full_run_outside_the_hook_is_refused_before_anything_runs(self) -> None:
+        # A full pass and a focused pass, so each record holds a tree, then a tree neither has checked.
+        self.put({"tools/sample.py": "A = 2\n"})
+        self.assertEqual(self.verify()[0], 0)
+        self.assertEqual(self.verify(verify.FOCUSED)[0], 0)
+        self.put({"tools/sample.py": "A = 3\n"})
+        before = self.kept()
+        for agent, marks in AGENTS.items():
+            for args in ([], [verify.AGAIN]):
+                with self.subTest(agent=agent, args=args), mock.patch.dict(os.environ, marks):
+                    code, ran, _ = self.verify(*args)
+                    self.assertEqual((code, ran), (verify.REFUSED, []), self.console)
+                    self.assertTrue(self.console.startswith(f"verify: refused [{verify.AT_PUSH}]: {NAMED[agent]} "))
+                    self.assertTrue(self.console.rstrip().endswith("Run python tools/verify.py --focused"))
+                    self.assertEqual(self.kept(), before)
+        # Each refusal is a hit of its rule in the gate log, by the agent that ran it.
+        hits = [entry for entry in gatelog.entries() if entry.get("kind") == "hit"]
+        self.assertEqual([(hit["rule"], hit["tool"]) for hit in hits], [
+            (verify.AT_PUSH, NAMED[agent]) for agent in AGENTS for _ in range(2)
+        ])
+
+    def test_an_agent_still_runs_the_focused_checks_and_the_evidence_record(self) -> None:
+        self.enterContext(mock.patch.object(review, "ROOT", self.root))
+        (self.root / "local").mkdir()
+        lines = self.root / "local" / "lines.md"
+        lines.write_text("tools/sample.py: sets A\n", encoding="utf-8")
+        for number, (agent, marks) in enumerate(AGENTS.items()):
+            with self.subTest(agent=agent), mock.patch.dict(os.environ, marks):
+                self.put({"tools/sample.py": f"A = {number + 2}\n"})
+                code, ran, said = self.verify(verify.FOCUSED)
+                self.assertEqual((code, ran), (0, ["pins", "tools", "harness"]), said)
+                code, ran, _ = self.verify(verify.SHOW, str(lines))
+                self.assertEqual((code, ran), (0, []), self.console)
+                self.assertIn("focused checks passed on this tree", self.console)
+
+    def test_the_dev_s_terminal_runs_the_full_check(self) -> None:
+        self.assertEqual(verify.agent(), "")
+        self.put({"tools/sample.py": "A = 2\n"})
+        code, ran, said = self.verify()
+        self.assertEqual((code, ran), (0, NO_RUST), said)
+        self.assertEqual(verify.recorded()[0], verify.working_tree())
+
+    def test_an_agent_s_push_runs_the_full_check_after_a_focused_pass_and_reuses_a_full_pass(self) -> None:
+        for number, (agent, marks) in enumerate(AGENTS.items()):
+            with self.subTest(agent=agent), mock.patch.dict(os.environ, marks):
+                self.put({"crates/a/src/lib.rs": f"// {number}\n"})
+                self.assertEqual(self.verify(verify.FOCUSED)[0], 0)
+                tree = verify.working_tree()
+                self.commit(f"change {number}")
+                with mock.patch.dict(os.environ, {gatelog.SOURCE: verify.PRE_PUSH}):
+                    # A failing step fails the push with its own code, and its next step leads back to the push.
+                    with mock.patch.object(verify, "_commands", side_effect=self.failing(verify.TOOLTEST, 3)):
+                        code, ran, _ = self.verify(verify.AGAIN)
+                    self.assertEqual((code, ran), (3, ["pins", "tools", verify.TOOLTEST]), self.console)
+                    self.assertNotEqual((verify.recorded() or ("",))[0], tree)
+                    self.assertIn(
+                        "; next: fix the tooltest step, then python tools/verify.py --focused, the review and the "
+                        "commit, then push again: pre-push runs the full check\n",
+                        self.console,
+                    )
+                    code, ran, said = self.verify(verify.AGAIN)
+                    self.assertEqual((code, ran), (0, EVERY), said)
+                    self.assertEqual(verify.recorded()[0], tree)
+                    # The same tree pushed again reuses that full pass.
+                    code, ran, said = self.verify(verify.AGAIN)
+                    self.assertEqual((code, ran), (0, [verify.HARNESS]), said)
+                    self.assertIn("passed here at", said)
 
 
 REAL_COMMANDS = verify._commands

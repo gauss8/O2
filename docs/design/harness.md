@@ -94,7 +94,7 @@ What a tool does, in its module docstring, its manual:
 - `tools/hooks/` — the three git hooks, each with its order in its own comments: `commit-msg`, `pre-push`
   and `reference-transaction`.
 - `tools/review.py` — the landing gate: who reads a change and what each is given, tries and the
-  follow-up, previews, what fixes call for, a prose change, the stamp, its base and its carry, the tally.
+  follow-up, previews, what fixes call for, a text change, a short change, the stamp, its base and its carry, the tally.
   `tools/check/reviewed.py` — what holds a push to the stamp.
 - `tools/land.py` — the push agent: the pull request, the review's comments, the squash merge, the
   clean-up, what it leaves alone.

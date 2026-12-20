@@ -10,6 +10,13 @@ The focused pass runs pins, tools, touched and harness, and leaves its own o2-fo
 can admit a tree to review and reporting. Only a full pass can satisfy --if-changed, supply a Rust baseline or
 authorize a merge. The pre-push hook runs the full check unless that exact tree already has a full pass.
 
+For an agent the full check is the pre-push hook's (#309). A full run, with --if-changed or without, that an agent's
+CLI starts outside the hook is refused before anything runs or is written, and names --focused; the hook sets
+O2_SOURCE=pre-push, so a push the agent starts still runs it. An agent is any tool gatelog.who() names, a worker
+tools/dispatch.py starts among them, and the dev's own terminal carries no such mark. The marks only keep an agent
+from a full run by mistake: they authenticate no one. A refusal is a hit of the rule `full-at-push` in the gate
+log, and an agent's failed full run, which is a push's, names the focused checks and the way back to the push.
+
 The touched step (#299) runs in a focused pass alone, after tools and before harness, so a lead runs no test file by
 hand before review. It is not the tooltest step, and the gate log never reads it as one. It runs the test files in
 tools/tests of the tools the change touches, the change being every path that differs between where the branch left
@@ -234,6 +241,10 @@ STEPS: list[tuple[str, list[list[str]]]] = [
 MAIN = "refs/remotes/origin/main"
 AGAIN = "--if-changed"
 FOCUSED = "--focused"
+# What the pre-push hook sets O2_SOURCE to, and the rule an agent's full run outside it is refused by.
+PRE_PUSH = "pre-push"
+AT_PUSH = "full-at-push"
+REFUSED = 2
 FOCUS_RECORD = "o2-focused-tree"
 FOCUS_OUTPUT = "focused-passed.txt"
 # A full object id, SHA-1 or SHA-256.
@@ -1074,6 +1085,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     with contextlib.suppress(AttributeError):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if given != [FOCUSED] and os.environ.get(gatelog.SOURCE) != PRE_PUSH and (tool := agent()):
+        return refuse(tool)
     run = gatelog.Run("verify")
     steps: list[dict] = []
     facts: dict = {"tree": "", "head": "", "skipped": [], "focused": given == [FOCUSED]}
@@ -1094,11 +1107,31 @@ def main(argv: list[str] | None = None) -> int:
             said, step = out.since(marks.get(stopped, 0)), f"fix the {stopped} step, then python tools/verify.py"
             if facts["focused"]:
                 step += f" {FOCUSED}"
+            elif agent():
+                # An agent's full run is a push's: the fix needs the focused checks, the review and a commit again.
+                step += f" {FOCUSED}, the review and the commit, then push again: pre-push runs the full check"
         else:
             tested = out.since(marks.get(TOOLTEST, marks.get(TOUCHED, 0)))
             said, step = counts(steps, facts, tested, time.monotonic() - started), _next()
         ending(out, ROOT, said, state_line(ROOT, facts["tree"], step))
     return code
+
+
+def agent() -> str:
+    """The agent's CLI that runs verify, as gatelog.who() names it, or empty for the dev's own terminal."""
+    tool = gatelog.who()["tool"]
+    return "" if tool == gatelog.UNNAMED else tool
+
+
+def refuse(tool: str) -> int:
+    """Refuse an agent's full run outside the pre-push hook, as the docstring says: nothing has run or been written
+    but the hit, whose loss costs the refusal nothing."""
+    from core import Hit
+
+    said = f"{tool} is an agent, and an agent's full check is pre-push's, run on every push"
+    print(f"verify: refused [{AT_PUSH}]: {said}. Run python tools/verify.py {FOCUSED}")
+    gatelog.record(os.environ.get(gatelog.SOURCE, "") or "cli", [Hit(AT_PUSH, "", 0, said)])
+    return REFUSED
 
 
 def counts(steps: list[dict], facts: dict, tested: str, seconds: float) -> str:
@@ -1117,7 +1150,7 @@ def counts(steps: list[dict], facts: dict, tested: str, seconds: float) -> str:
 
 def _next() -> str:
     """The next step once verify has passed: the push the hook checks goes on, or the review comes next."""
-    if os.environ.get(gatelog.SOURCE) == "pre-push":
+    if os.environ.get(gatelog.SOURCE) == PRE_PUSH:
         return "the push goes on"
     return "python tools/review.py, which says if no review is owed or its stamp stands"
 

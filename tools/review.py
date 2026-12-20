@@ -44,14 +44,14 @@ The next step is the first of these that applies:
        change more than FIX_LINES lines, added and removed, or a line more than FIX_REACH lines from every
        line that a finding marked fixed names, whichever reviewer raised it, a file none names included; or
        when a finding of its own marked fixed has no change within FIX_REACH lines of it, a fix made elsewhere.
-       Otherwise it does not read again, and the stamp names its fixes as not read back. Why: a small fix at
-       the place a finding named is checked by that finding, the lead's reproduction of it and verify, and a
+       Otherwise it does not read again, and the stamp names its fixes as not read back. Why: a fix of a few lines
+       at the place a finding named is checked by that finding, the lead's reproduction of it and verify, and a
        second reading costs minutes; a fix that grows or reaches elsewhere is code no reviewer has read, and
        that is where second readings found things: 325 of the 758 findings in the review log by 2026-12-14
        were raised in one. FIX_LINES is 49 and FIX_REACH 30, the lead's pick by Tyler's rule (2026-12-15,
        #191): of the options measured on the reviews since #163, the one that skips the most second readings
        and leaves unread no fixed finding of one that read 50 lines of fixes or more. Replayed, those reviews
-       held 18 calls outside ONCE and prose: 49 and 30 skip 5 of them, 20 and 5 skipped 3, and a wider reach
+       held 18 calls outside ONCE and text: 49 and 30 skip 5 of them, 20 and 5 skipped 3, and a wider reach
        up to 100 or a line limit up to 67 skips no more. Left out of the count and of the files held to a named
        line, unless a finding marked fixed names the file (Tyler, 2026-12-15, #190): any change under
        tools/tests/, which verify
@@ -72,7 +72,7 @@ The next step is the first of these that applies:
        review log and from the review it replaces, so a record the log lost still counts (earlier()); and each
        fix of theirs it has not read since it was marked. Then, at the open, a reviewer new to the change reads it
        whole; one with a reading and under its cap (cap(): READINGS, and one for Gemini's bug-reviewer and for
-       every reviewer of a prose change) reads as its second reading only the diff since the tree it last read,
+       every reviewer of a text change) reads as its second reading only the diff since the tree it last read,
        told its fixes from the earlier review (since(); when the branch has moved on origin/main, the paths the
        change touches as that tree held them, put back on this one, so main's own move is not in it); and one at
        its cap reads nothing. Where a restart would give no reviewer a reading, a tree that changed again, by a
@@ -99,15 +99,15 @@ worktree itself moves the tree, and voids the run.
 
 Which review a change gets is decided by what it changes, not only by where (Tyler, 2026-12-19, #283), and
 the step that opens a review says which and why on a line that reaches the terminal before any reviewer runs
-(kind()): `a text review`, `a small code review` or `a code review`. A later step prints the line with the rest.
+(kind()): `a text review`, `a short code review` or `a code review`. A later step prints the line with the rest.
 
-A prose change is text alone: every path outside docs/ is a `.md` file outside crates/ and tools/ (a skill, a
+A text change is text alone: every path outside docs/ is a `.md` file outside crates/ and tools/ (a skill, a
 brief, an instruction file), or a Python or Rust file under crates/ or tools/ that differs only in comments and
 docstrings, a Rust doc comment not among them. It is read by one reviewer, once (Tyler, 2026-12-14): the first
 vendor of FAST that did not write it, and the `house-reviewer` beside it when the change touches crates/, whose
 rulebook is for comments too. Its fixes are not read back, and the stamp lists them as such. A review that began
-as a prose one writes no stamp once the change holds more: --restart reads it with both reviewers. A change that
-is prose now, and of which an earlier review carries on a finding of the other vendor's bug-reviewer, keeps both
+as a text one writes no stamp once the change holds more: --restart reads it with both reviewers. A change that
+is text now, and of which an earlier review carries on a finding of the other vendor's bug-reviewer, keeps both
 reviewers, so that the finding stays on the stamp (begin()).
 A file under crates/ or tools/ is text only where a test shows it, and whatever the test cannot show is code
 (code_why() names the first such path and why): a file added or removed, of another kind, of another mode, no
@@ -125,17 +125,21 @@ A doc comment is no plain comment: it is an attribute to the compiler, a macro i
 rustdoc compiles and runs a code block in it as a test. The scan cannot show that a doc comment is neither, so
 one added, taken out, reworded or made of a plain comment is code (same_rust()).
 
-A small change, one that adds and removes fewer than SMALL lines outside docs/, is read once by each reviewer
+A short change, one that adds and removes fewer than SIZE lines outside docs/, is read once by each reviewer
 it has, both other vendors' `bug-reviewer` and the `house-reviewer` where it touches crates/: its fixes are not
 read back, whatever calls_for() would say, and the stamp lists them as such. The size is that of the tree as it
 stands when the second reading would be decided, fixes included, and of the tree each reviewer last read
-(spared()): a change whose fixes take it to SMALL lines, and one read at SMALL lines or more that its fixes cut
+(spared()): a change whose fixes take it to SIZE lines, and one read at SIZE lines or more that its fixes cut
 down, are held to step 4. A change with a binary file, a file whose mode changes or one that is no regular file is
-never small (small()). Only the fixes are spared: the cap of step 4 is not lowered, so a change made after the
-reading that answers no finding is still read, by --restart, as its second reading. SMALL is 32, the lead's
-reading of the review log by Tyler's rule (2026-12-19, #283): of the 133 second readings in the log to that
-day, the smallest change in which one raised a finding that was then fixed was 32 lines, fixes included, and
-the one second reading of a smaller change, 14 lines, raised one finding, dismissed.
+never short (short()), and nor is one that holds a lint or pin file, added, removed or changed, as it stands or as
+a reviewer last read it (Tyler, 2026-12-19, #289): those change only on the dev's word, so their fixes are held
+to step 4 like any long change's. The lint and pin files are LINT_PIN_NAMES in any folder, LINT_PIN_PATHS and
+any file under a LINT_PIN_FOLDERS folder, in any case (lint_pin()). Only the fixes are spared: the cap of step 4 is not
+lowered, so a change made after the reading that answers no finding is still read, by --restart, as its second
+reading. SIZE is 32, the lead's reading of the review log by Tyler's rule (2026-12-19, #283), which he kept
+(#289): of the 133 second readings in the log to that day, the fewest lines of a change in which one raised a
+finding that was then fixed were 32, fixes included, and the one second reading of a shorter change, 14 lines,
+raised one finding, dismissed.
 docs/research/2026-12-19-second-readings-by-size.md has the counts.
 
 What a reviewer is given: the brief; the diff, as a file under local/review/, because a prompt is capped
@@ -270,7 +274,7 @@ Where things are kept, none of it committed:
                            reviews' readings of the change among them, who was waived, each fix no reviewer read
                            back (an earlier review's named by its id), for each reviewer what changed since its
                            last reading (`unread_change`), the earlier reviews' ids, and the counts. One read by a
-                           single bug-reviewer stands only for a change that is prose from the base it is asked from
+                           single bug-reviewer stands only for a change that is text from the base it is asked from
     a scratch clone        `o2-scratch/<worktree>-<path>-<tree>` in the system's temporary folder, which is
                            refused inside the repo where reviewers read: named by this worktree's folder, a hash
                            of its path and the first 12 characters of the tree's hash, it holds the change
@@ -381,7 +385,7 @@ from briefs import SLOT as FAULT  # noqa: E402
 
 ROOT = TOOLS.parent
 BRIEFS = ROOT / "harness" / "agents"
-# The two briefs: every change gets the first from both other vendors, a prose change from one, and a change
+# The two briefs: every change gets the first from both other vendors, a text change from one, and a change
 # under HOUSED the second.
 BUG, HOUSE = "bug-reviewer", "house-reviewer"
 # The top-level folder the house rulebook is for.
@@ -433,16 +437,16 @@ DIFF_ENV = (
     "GIT_NOGLOB_PATHSPECS",
     "GIT_ICASE_PATHSPECS",
 )
-# The vendors in the order they read a change, fastest first by the run log: the one reviewer of a prose change
+# The vendors in the order they read a change, fastest first by the run log: the one reviewer of a text change
 # is the first of them that did not write it.
 FAST = ("chatgpt", "claude", "gemini")
 # The vendors whose bug-reviewer reads a change once and never reads its fixes, whatever calls_for() says (Tyler,
 # 2026-12-15, issue #192): in the day to 2026-12-15, 8 of Gemini's 11 second readings raised nothing, and each fixed
 # finding no other reviewer raised cost about 262,000 tokens. Its fixes are named on the stamp as not read back.
 ONCE = ("gemini",)
-# What a prose change's paths end in.
-PROSE = ".md"
-# The top-level folders whose files are prose to a review only where a test shows that they differ in text alone.
+# What a text change's paths end in, outside CODE.
+TEXT = ".md"
+# The top-level folders whose files are text to a review only where a test shows that they differ in text alone.
 CODE = (HOUSED, "tools")
 # The modes of a regular file: a link, a submodule and a file whose mode changes are code.
 REGULAR = ("100644", "100755")
@@ -467,12 +471,27 @@ BLANK = re.compile(r"[ \t\n\r\x0b\x0c]+")
 # The longest character literal with an escape, `'\u{10FFFF}'`: a longer one is no literal the scan knows.
 ESCAPE_MAX = 12
 # How many lines a change adds and removes, at the least, for its fixes to be read back when they call for it. A
-# change of fewer is read once by each reviewer (Tyler, 2026-12-19, #283): the lead's reading of the review log,
-# as he ruled. Of the 133 second readings in the log to 2026-12-19, the smallest change in which one raised a
-# finding that was then fixed was 32 lines, fixes included (#171); the one second reading of a smaller change, of
-# 14 lines, raised one finding, dismissed. Every size from 32 up has a second reading that raised a finding then
-# fixed, so the log supports no larger size. docs/research/2026-12-19-second-readings-by-size.md has the counts.
-SMALL = 32
+# change of fewer, a short one, is read once by each reviewer (Tyler, 2026-12-19, #283): the lead's reading of the
+# review log, as he ruled, and kept at 32 by his ruling on #289. Of the 133 second readings in the log to
+# 2026-12-19, the fewest lines of a change in which one raised a finding that was then fixed were 32, fixes
+# included (#171); the one second reading of a shorter change, of 14 lines, raised one finding, dismissed. Every
+# size from 32 up has a second reading that raised a finding then fixed, so the log supports no larger size.
+# docs/research/2026-12-19-second-readings-by-size.md has the counts.
+SIZE = 32
+# The lint and pin files: a change that holds one, added, removed or changed, is never short (Tyler, 2026-12-19,
+# #289), since they change only on the dev's word. By name in any folder, by whole path, and any file under a
+# folder of LINT_PIN_FOLDERS at any depth. They are tools/idleq.py's gate files less the instruction files, which
+# are text, and less the rest of tools/, with the dotted names cargo reads as it reads the plain ones, and the two
+# other files Ruff takes its settings from, `.ruff.toml` and `pyproject.toml`, in the folder nearest a file it
+# checks, and `npm-shrinkwrap.json`, which npm reads in place of `package-lock.json`; a test holds them to idleq's
+# list, which this module cannot import. lint_pin() matches them in any case, since a checkout on a file system that
+# ignores case, as Windows's does, opens `.RUFF.TOML` when Ruff asks for `.ruff.toml`.
+LINT_PIN_NAMES = frozenset(
+    "Cargo.toml Cargo.lock clippy.toml .clippy.toml deny.toml ruff.toml .ruff.toml pyproject.toml rustfmt.toml "
+    ".rustfmt.toml rust-toolchain.toml sgconfig.yml package.json package-lock.json npm-shrinkwrap.json .npmrc".split()
+)
+LINT_PIN_PATHS = ("tools/pins.toml",)
+LINT_PIN_FOLDERS = (".cargo",)
 REASON_WORDS = 3
 WAIVED = "waived on the dev's word"
 # What the lead does with a fault a reviewer met: "A worker's fault" in .agents/skills/work-issue/build.md.
@@ -679,14 +698,14 @@ def standing(key: str, base: str) -> tuple[str, dict | None]:
     house = any(isinstance(row, dict) and row.get("brief") == HOUSE for row in held.get("reviewers") or [])
     if base and housed(base, key) and not house and held.get("author") not in (held.get("waived") or []):
         return UNSTAMPED, None
-    # A stamp read by one bug-reviewer, as a prose change's is, stands only for a change that is prose from `base`.
+    # A stamp read by one bug-reviewer, as a text change's is, stands only for a change that is text from `base`.
     rows = [row for row in held.get("reviewers") or [] if isinstance(row, dict)]
     # A row saved before there were two briefs names none, and was a bug-reviewer's, as role() has it.
     bugs = {row.get("vendor") for row in rows if row.get("brief", BUG) == BUG} | set(held.get("waived") or [])
     others = set(VENDORS) - {held.get("author")}
-    # One of them at the least, for prose too: a house-reviewer's reading, the author's vendor's, is no review of
-    # the change by another vendor, and a prose change may touch crates/ and so have one (#283).
-    if not others <= bugs and not (base and prose(base, key) and others & bugs):
+    # One of them at the least, for text too: a house-reviewer's reading, the author's vendor's, is no review of
+    # the change by another vendor, and a text change may touch crates/ and so have one (#283).
+    if not others <= bugs and not (base and text_alone(base, key) and others & bugs):
         return UNSTAMPED, None
     return STAMPED, held
 
@@ -1014,7 +1033,7 @@ def differing(start: str, key: str) -> tuple[tuple[str, str, str, str, str, str]
     return tuple((path, *head[:5]) for head, path in zip(heads, rows[1::2], strict=False))
 
 
-def prose(start: str, key: str) -> bool:
+def text_alone(start: str, key: str) -> bool:
     """Whether the change between two trees is text alone, and some path differs: every path a `.md` file outside
     crates/ and tools/, or a Python or Rust file there that differs only in comments and docstrings. code_why()
     holds the test, and gives why not."""
@@ -1035,9 +1054,9 @@ def code_why(start: str, key: str) -> str:
     for path, old_mode, new_mode, old, new, status in differing(start, key):
         top = path.split("/", 1)[0]
         if top not in CODE:
-            if path.endswith(PROSE):
+            if path.endswith(TEXT):
                 continue
-            return f"{path} is no `{PROSE}` file"
+            return f"{path} is no `{TEXT}` file"
         # The two kinds of file such a test reads, by what tools/names.py reads them by.
         same = {names.NAMED: same_python, names.RUST: same_rust}.get(posixpath.splitext(path)[1])
         if same is None:
@@ -1202,13 +1221,31 @@ def same_rust(old: str, new: str) -> bool:
     return was is not None and was == scanned(new)
 
 
-@by_object
-def small(start: str, key: str) -> int | None:
-    """How many lines the change between two trees adds and removes, when that is fewer than SMALL; else None.
+def lint_pin(path: str) -> bool:
+    """Whether a path is a lint or pin file: LINT_PIN_NAMES by name, LINT_PIN_PATHS, or under LINT_PIN_FOLDERS,
+    in any case."""
+    folded = path.casefold()
+    parts = folded.split("/")
+    names = {name.casefold() for name in LINT_PIN_NAMES}
+    paths = {whole.casefold() for whole in LINT_PIN_PATHS}
+    folders = {folder.casefold() for folder in LINT_PIN_FOLDERS}
+    return parts[-1] in names or folded in paths or any(p in folders for p in parts[:-1])
 
-    None too for a change whose size no count of lines gives: one with a binary file, a file whose mode changes,
-    or one that is no regular file on a side it has.
+
+def lint_pin_in(start: str, key: str) -> str:
+    """The first lint or pin file that differs between two trees, added, removed or changed; else nothing."""
+    return next((path for path, *_ in differing(start, key) if lint_pin(path)), "")
+
+
+@by_object
+def short(start: str, key: str) -> int | None:
+    """How many lines the change between two trees adds and removes, when that is fewer than SIZE; else None.
+
+    None too for a change that holds a lint or pin file (lint_pin_in()), and for one whose size no count of lines
+    gives: one with a binary file, a file whose mode changes, or one that is no regular file on a side it has.
     """
+    if lint_pin_in(start, key):
+        return None
     for _, old_mode, new_mode, _, _, status in differing(start, key):
         modes = [mode for mode in (old_mode, new_mode) if mode != "000000"]
         if status not in ("A", "M", "D") or len(set(modes)) != 1 or modes[0] not in REGULAR:
@@ -1220,26 +1257,34 @@ def small(start: str, key: str) -> int | None:
             if added == "-":
                 return None
             lines += int(added) + int(removed)
-    return lines if lines < SMALL else None
+    return lines if lines < SIZE else None
+
+
+def last_read(state: dict, vendor: str) -> tuple[str, str] | None:
+    """The base and the tree of the last reading `vendor` made in the review `state`, either one empty where the
+    record names none; None when it has made none."""
+    readings = state["reviewers"][vendor]["readings"]
+    if not readings:
+        return None
+    return readings[-1].get("base") or state["base"], readings[-1].get("key") or ""
 
 
 def spared(state: dict, live: list[str], base: str, key: str) -> int | None:
-    """How many lines the change from `base` to `key` adds and removes, when it is a small change whose fixes are
-    not read back; else None. It is small as it stands, and so was the change each live reviewer last read: one
-    read at SMALL lines or more, or as a tree no record names, is held to calls_for() though its fixes cut it down."""
-    lines = small(base, key)
+    """How many lines the change from `base` to `key` adds and removes, when it is a short change whose fixes are
+    not read back; else None. It is short as it stands, and so was the change each live reviewer last read: one
+    read at SIZE lines or more, holding a lint or pin file, or as a tree no record names, is held to calls_for()
+    though its fixes cut it down."""
+    lines = short(base, key)
     for vendor in live if lines is not None else ():
-        readings = state["reviewers"][vendor]["readings"]
-        read = (readings[-1].get("key") or "") if readings else ""
-        was = (readings[-1].get("base") or state["base"]) if readings else ""
-        if readings and not (is_tree(read) and is_tree(was) and small(was, read) is not None):
+        last = last_read(state, vendor)
+        if last and not (is_tree(last[0]) and is_tree(last[1]) and short(*last) is not None):
             return None
     return lines
 
 
 def kind(state: dict, base: str, key: str) -> str:
     """The line that says which review the change from `base` to `key` gets in the review `state`, who reads it,
-    and why: a text review, a small code review or a code review. step() prints it, as a review opens before a
+    and why: a text review, a short code review or a code review. step() prints it, as a review opens before a
     reviewer runs. It gives each kind's rule and promises no reading: step 4 and the cap decide those."""
     reviewers = state["reviewers"]
     who = ", ".join(f"{vendor}'s {role(reviewer)}" for vendor, reviewer in reviewers.items())
@@ -1248,20 +1293,28 @@ def kind(state: dict, base: str, key: str) -> str:
         folders = " and ".join(f"{top}/" for top in CODE)
         return (
             f"a text review, read by {who}: a reviewer reads the change once at the most, and its fixes are not read "
-            f"back, since every path it changes outside {UNREVIEWED}/ is a `{PROSE}` file outside {folders}, or a "
+            f"back, since every path it changes outside {UNREVIEWED}/ is a `{TEXT}` file outside {folders}, or a "
             "Python or Rust file that differs only in comments and docstrings"
         )
-    lines = spared(state, [vendor for vendor, reviewer in reviewers.items() if not reviewer["waived"]], base, key)
+    live = [vendor for vendor, reviewer in reviewers.items() if not reviewer["waived"]]
+    lines = spared(state, live, base, key)
     if lines is not None:
         return (
-            f"a small code review, read by {who}: fixes made in this review are not read back, since the change "
-            f"adds and removes {lines} line(s), fewer than {SMALL}, and no reviewer read it larger. It is code "
+            f"a short code review, read by {who}: fixes made in this review are not read back, since the change "
+            f"adds and removes {lines} line(s), fewer than {SIZE}, and no reviewer read it longer. It is code "
             f"since {why}"
         )
-    if small(base, key) is not None:
-        size = f"a reviewer read it at {SMALL} lines or more, or as a tree no record names"
+    read = [last for vendor in live if (last := last_read(state, vendor)) and all(map(is_tree, last))]
+    held = lint_pin_in(base, key)
+    was = next(filter(None, (lint_pin_in(*last) for last in read)), "")
+    if held:
+        size = f"it holds {held}, a lint or pin file, so it is never short"
+    elif was:
+        size = f"a reviewer read it holding {was}, a lint or pin file, so it is never short"
+    elif short(base, key) is not None:
+        size = f"a reviewer read it at {SIZE} lines or more, or as a tree no record names"
     else:
-        size = f"it adds and removes {SMALL} lines or more, or holds a file with no count of lines"
+        size = f"it adds and removes {SIZE} lines or more, or holds a file with no count of lines"
     return (
         f"a code review, read by {who}: its fixes are read back when they call for it, a reviewer reading twice at "
         f"the most, since {why}, and {size}"
@@ -1836,8 +1889,8 @@ def read_count(state: dict, vendor: str) -> int:
 
 def cap(state: dict, vendor: str, base: str, key: str) -> int:
     """How many readings of the change `vendor` makes at most, in every review of it together (Tyler, 2026-12-18):
-    READINGS; one for a vendor of ONCE as the bug-reviewer, and for every reviewer while the change is prose."""
-    if (vendor in ONCE and role(state["reviewers"][vendor]) == BUG) or prose(base, key):
+    READINGS; one for a vendor of ONCE as the bug-reviewer, and for every reviewer while the change is text."""
+    if (vendor in ONCE and role(state["reviewers"][vendor]) == BUG) or text_alone(base, key):
         return 1
     return READINGS
 
@@ -2564,10 +2617,10 @@ def begin(args: argparse.Namespace, base: str, key: str, replaced: dict | None =
         return 1
     before, carried, reviews = earlier(records, here, replaced)
     reader = next(vendor for vendor in FAST if vendor != author)
-    # A change that is prose now and was more when an earlier review read it keeps each bug-reviewer a finding of
+    # A change that is text now and was more when an earlier review read it keeps each bug-reviewer a finding of
     # that review is carried on from: a fix of its own that nobody read back stays on the stamp (#283).
     owed = {found["vendor"] for found in carried if found["brief"] == BUG and found["vendor"] != author}
-    light = prose(base, key) and owed <= {reader}
+    light = text_alone(base, key) and owed <= {reader}
     if light:
         briefs = {reader: BUG}
     else:
@@ -2616,6 +2669,8 @@ def begin(args: argparse.Namespace, base: str, key: str, replaced: dict | None =
         "reviewers": reviewers,
         "findings": findings,
         "stamped": "",
+        # Whether it began as a text review. The key keeps its first name, so that a review opened before the word
+        # changed (#289) keeps the guards that refuse it a stamp once the change holds code.
         "prose": light,
         "earlier": reviews,
     }
@@ -2752,7 +2807,7 @@ def stamp(state: dict, tree: str, key: str, base: str | None = None) -> int:
             if reviewer["readings"]
         ],
         "waived": [vendor for vendor, reviewer in reviewers.items() if reviewer["waived"]],
-        # Each fix no reviewer read back, as a prose change's never are: the stamp names them, not just counts them.
+        # Each fix no reviewer read back, as a text change's never are: the stamp names them, not just counts them.
         # One carried from an earlier review of the change names the review and number it was raised as (`of`).
         "unread_back": [
             {name: found[name] for name in ("n", "of", "vendor", "path", "line", "claim") if name in found}
@@ -2891,10 +2946,10 @@ def step(args: argparse.Namespace, tree: str) -> int:
     else:
         print(f"   {kind(state, base, key)}")
     reviewers = state["reviewers"]
-    if state.get("prose") and not prose(base, key):
+    if state.get("prose") and not text_alone(base, key):
         print(
-            f"no stamp: review {state['id']} began on a prose change, read by one reviewer, and the change now "
-            "holds more than prose. Both reviewers are owed: --restart reads it with them"
+            f"no stamp: review {state['id']} began on a text change, read by one reviewer, and the change now "
+            "holds more than text. Both reviewers are owed: --restart reads it with them"
         )
         return 1
     owed = housed(base, key)
@@ -2981,8 +3036,8 @@ def step(args: argparse.Namespace, tree: str) -> int:
             "be read back. It is another change: --restart reads what changed since each reviewer read"
         )
         return 1
-    # A prose change is read once, and so is a small one: its fixes are not read back, and the stamp lists them as
-    # such. A small one is measured here, with its fixes in it, and as each reviewer read it.
+    # A text change is read once, and so is a short one: its fixes are not read back, and the stamp lists them as
+    # such. A short one is measured here, with its fixes in it, and as each reviewer read it.
     few = None if state.get("prose") else spared(state, live, base, key)
     once = state.get("prose") or few is not None
     behind = [] if once else [vendor for vendor in live if stale_for(state, vendor, key)]
@@ -2990,7 +3045,7 @@ def step(args: argparse.Namespace, tree: str) -> int:
         for vendor in sorted({found["vendor"] for found in pending} & set(live)):
             print(
                 f"   {vendor} does not read again, and the stamp names its fixes as not read back: the change adds "
-                f"and removes {few} line(s), fewer than {SMALL}"
+                f"and removes {few} line(s), fewer than {SIZE}"
             )
     if behind:
         # A reviewer whose findings were all dismissed has nothing of its own to read back.
@@ -3025,11 +3080,11 @@ def step(args: argparse.Namespace, tree: str) -> int:
     now_base = left_main()
     if now_base is None:
         return 1
-    # From where the branch leaves main now the change may hold more than prose, or touch crates/: the reviewers
+    # From where the branch leaves main now the change may hold more than text, or touch crates/: the reviewers
     # that owes are asked for, as at the start of the step.
-    if now_base != state["base"] and state.get("prose") and not prose(now_base, key):
-        print(f"no stamp: review {state['id']} began on a prose change, and from where the branch now leaves {MAIN}")
-        print("   it holds more than prose. Both reviewers are owed: --restart reads it with them")
+    if now_base != state["base"] and state.get("prose") and not text_alone(now_base, key):
+        print(f"no stamp: review {state['id']} began on a text change, and from where the branch now leaves {MAIN}")
+        print("   it holds more than text. Both reviewers are owed: --restart reads it with them")
         return 1
     if now_base != state["base"] and housed(now_base, key) and HOUSE not in map(role, reviewers.values()):
         print(f"no stamp: from where the branch now leaves {MAIN} the change touches {HOUSED}/, and review")
