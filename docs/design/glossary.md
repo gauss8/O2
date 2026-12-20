@@ -107,6 +107,10 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   Verify's tooltest step runs it.
 - **tooltest record** — `o2-tooltest-passed`, in the git directory every worktree shares: a line for each whole
   tooltest step that passed. A full run skips the step when nothing but `docs/` differs from a tree in it.
+- **seed** — the scratch git repository of one test's build, which `seeded()` in `tools/tooltest.py` makes once per run and
+  copies into each later test's own folder, so no test sees another's files, index or refs. A run keeps its seeds in a
+  folder under its temporary folder, named by `O2_TOOLTEST_SEEDS`, and removes them when it ends. It is not the random
+  seed of a property test.
 - **guard** — a gate that refuses a tool call before it runs. In Claude Code, `tools/hook.py` holds it on the calls of a worker a lead starts, by its agent type, and on a lead's own `Agent` calls, which it refuses unless the type is `builder`, `doc-keeper` or `reader`. No other gate is called one.
 - **launch module** — `tools/check/launch.py`, the one way a tool starts a program: its `run()`, `start()` and
   `stop()`.

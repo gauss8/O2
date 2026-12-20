@@ -166,9 +166,23 @@ class Owned(unittest.TestCase):
         self.assertEqual([path for path in others if verify.rust_owned(path)], [])
 
 
+def held_to(folder: Path) -> str:
+    """A global git configuration for a scratch repository, written in `folder`: git reads a per-user ignore file and
+    attributes file with none, so empty ones stand in; and a commit starts no maintenance in a process of its own.
+    The repository's own configuration names nothing outside it, so a copy of it, as seeded() makes, is whole."""
+    lines = ["[core]"]
+    for name in ("excludesFile", "attributesFile"):
+        (folder / name).touch()
+        # Quoted, so that a `#` or `;` in the folder's path starts no comment, and a `\` or `"` in it escaped.
+        path = (folder / name).as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'\t{name} = "{path}"')
+    (folder / "gitconfig").write_text("\n".join([*lines, "[maintenance]", "\tauto = false", ""]), encoding="utf-8")
+    return str(folder / "gitconfig")
+
+
 class Scratch(unittest.TestCase):
     """A scratch repository with an origin/main and a branch for an issue, which verify's steps run on as stand-ins
-    that name each step as it runs."""
+    that name each step as it runs. build() makes it, by seeded()."""
 
     def setUp(self) -> None:
         # The pre-push hook's O2_SOURCE too, which changes the next step the state line names, and each agent's mark,
@@ -176,11 +190,11 @@ class Scratch(unittest.TestCase):
         cleared = {gatelog.SOURCE, *AGENT_MARKS}
         held = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_") or key in cleared}
         self.addCleanup(os.environ.update, held)
-        held_out = (("GIT_CONFIG_GLOBAL", os.devnull), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ATTR_NOSYSTEM", "1"))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        held_out = (("GIT_CONFIG_GLOBAL", held_to(folder)), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ATTR_NOSYSTEM", "1"))
         for key, value in held_out:
             os.environ[key] = value
             self.addCleanup(os.environ.pop, key, None)
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
         self.root = folder / "repo"
         self.root.mkdir()
         self.enterContext(mock.patch.object(verify, "ROOT", self.root))
@@ -191,11 +205,15 @@ class Scratch(unittest.TestCase):
         self.ran: list[str] = []
         self.enterContext(mock.patch.object(verify, "_pins", side_effect=lambda: self.ran.append("pins") or 0))
         self.enterContext(mock.patch.object(verify, "_commands", side_effect=self.steps(0)))
+        self.stand_in()
+        tooltest.seeded(self.root, self.build)
+
+    def stand_in(self) -> None:
+        """What a subclass stands in for that its build needs, once self.root is named and before the build."""
+
+    def build(self) -> None:
+        """The repository: the base, on main and origin/main, and the issue's branch from it."""
         self.git("init", "-q", "-b", "main")
-        # git reads a per-user ignore file and attributes file with no global configuration: empty ones stand in.
-        for name in ("excludesFile", "attributesFile"):
-            (folder / name).touch()
-            self.git("config", f"core.{name}", (folder / name).as_posix())
         self.put(BASE)
         self.commit("the base")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")

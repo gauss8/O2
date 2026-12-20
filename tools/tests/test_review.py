@@ -46,6 +46,9 @@ import reviewed  # noqa: E402
 import tooltest  # noqa: E402
 import verify  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_verify import held_to  # noqa: E402
+
 # dispatch's own run(), kept before any test stands in for it: the class Apart runs it.
 REAL_RUN = dispatch.run
 DEV = "dev"
@@ -328,12 +331,17 @@ class Review(unittest.TestCase):
         held = {key: os.environ.pop(key) for key in list(os.environ) if key.startswith("GIT_")}
         held[dispatch.INSIDE] = os.environ.pop(dispatch.INSIDE, None)
         self.addCleanup(lambda: os.environ.update({key: value for key, value in held.items() if value is not None}))
-        # No configuration and no attributes of the machine's: the system's attributes file has a switch of its own.
-        held_out = (("GIT_CONFIG_GLOBAL", os.devnull), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ATTR_NOSYSTEM", "1"))
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        # No configuration and no attributes of the machine's: the system's attributes file has a switch of its own,
+        # and the global configuration names empty files for the per-user ones git would read.
+        held_out = (
+            ("GIT_CONFIG_GLOBAL", held_to(self.folder)),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_ATTR_NOSYSTEM", "1"),
+        )
         for key, value in held_out:
             os.environ[key] = value
             self.addCleanup(os.environ.pop, key, None)
-        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
         self.root = self.folder / "repo"
         self.logs = self.folder / "logs"
         self.logs.mkdir()
@@ -346,19 +354,17 @@ class Review(unittest.TestCase):
         self.runs = Reviewers(self.root)
         self.enterContext(mock.patch.object(dispatch, "run", side_effect=self.runs))
         self.root.mkdir()
+        tooltest.seeded(self.root, self.build)
+        for kept in (review.kept(review.STATE), review.kept(review.STAMP), verify.record_path()):
+            self.assertTrue(kept.is_relative_to(self.root))
+
+    def build(self) -> None:
+        """The repository: the base on origin/main, and the issue's branch at it."""
         self.git("init", "-q", "-b", BRANCH)
-        # git reads a per-user ignore file and attributes file without a global configuration: the repository
-        # names empty ones in their place, so that no pattern of the machine's hides or changes a file here.
-        for name in ("excludesFile", "attributesFile"):
-            empty = self.folder / name
-            empty.touch()
-            self.git("config", f"core.{name}", empty.as_posix())
         self.put(BEFORE)
         self.git("add", "--all")
         self.git("commit", "-q", "-m", "Sample: the base")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        for kept in (review.kept(review.STATE), review.kept(review.STAMP), verify.record_path()):
-            self.assertTrue(kept.is_relative_to(self.root))
 
     def git(self, *args: str) -> str:
         who = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
