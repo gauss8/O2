@@ -26,7 +26,7 @@ A tool's docstring is its manual; read it before a new use.
 - `look.py` — a worker's lookup: lists files, finds a word, only reads.
 - `names.py` — where a Python name is defined and what may call it.
 - `readtrial.py` — tries what each worker can read. Model runs: only when Tyler asks.
-- `council.py` — the `council` skill's tool. Nine model runs: only when Tyler asks.
+- `council.py` — the `council` skill's tool. Model runs: only when Tyler asks.
 - `idleq.py` — on Tyler's word alone: read-only workers on the issues he names, inside its limits.
 - `buildcost.py` — Rust build cost, by hand.
 

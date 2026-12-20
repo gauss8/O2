@@ -72,8 +72,12 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **skill** — a `SKILL.md` that a session loads when its work needs it: a procedure in steps, each ending on
   a "Done when", or a rulebook.
 - **rulebook** — a skill that holds rules and no procedure, as `house-review` does.
-- **council** — three seats, one per vendor, that answer one question of Tyler's, answer each other and
-  vote: nine model runs, convened only when he asks.
+- **council** — three seats, one per vendor, on one question of Tyler's: a full council or a quick council,
+  each convened only when he asks for that form. It advises; he decides.
+- **full council** — a council of three rounds, in which the seats propose, answer each other and vote: nine
+  model runs.
+- **quick council** — a council of one round, in which each seat answers once, all at the same time, with no
+  retry, reply or vote: three model runs. Two answers are a quorum. The convening lead weighs the answers.
 - **doc-keeper** — the worker under `harness/agents/doc-keeper.md` that writes the docs under `docs/` from
   what the lead hands it, by the `keep-docs` rulebook. In Claude Code the lead starts it as the agent type `doc-keeper`, which the guard holds to writes and edits under `docs/`.
 - **tracer** — the worker under `harness/agents/tracer.md`: read-only, on the large tier, run by the idle queue.
