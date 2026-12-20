@@ -138,10 +138,19 @@ SAID_READ = (
     "none for the rulebook, the diff and the changed files as the diff gives them. I did not read the changed files"
     " on disk apart from `docs/design/editor.md`.",
     "none for the rulebook, the whole diff, every changed file, `docs/design/editor.md`",
+    "I read .agents/skills/house-review/SKILL.md and .agents/skills/house-review/build-cost.md to their end.",
+    "none. I read `SKILL.md` and `build-cost.md` in full.",
+    "none for SKILL.md and build-cost.md.",
+    "I read the rulebook and build-cost.md.",
+    "I read SKILL.md, build-cost.md and the diff.",
+    "crates/engine/tests/fixtures/rebuild-cost.md: access denied",
 )
 # Lines that say it went unread, or was read short of its end, or that the rules cannot tell: each is refused.
 SAID_UNREAD = (
     ".agents/skills/house-review/SKILL.md",
+    ".agents/skills/house-review/build-cost.md",
+    "build-cost.md: access was denied",
+    "SKILL.md read in full, build-cost.md timed out.",
     "the rulebook",
     "the rulebook: access was denied",
     "The Rulebook was NOT read",
@@ -544,6 +553,19 @@ class Report(Review):
         self.assertEqual(code, 0, out)
         held = self.assert_stamped(out)
         self.assertIn((AUTHOR, review.HOUSE), [(row["vendor"], row["brief"]) for row in held["reviewers"]])
+
+    def test_a_house_reviewer_that_left_the_build_cost_file_unread_earns_no_stamp(self) -> None:
+        self.change({**AFTER, **HOUSED})
+        for vendor in OTHERS:
+            self.runs.script(vendor, scripted(GOOD))
+        unread = report(
+            "Diff end: {word}", "", "Findings: none", "", "Unread: .agents/skills/house-review/build-cost.md"
+        )
+        self.runs.script(AUTHOR, scripted(unread))
+        code, out = self.step()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"the {review.HOUSE}, has not reviewed: it left the rulebook unread", out)
+        self.assert_unstamped()
 
     def test_a_house_reviewer_that_says_it_read_the_rulebook_and_names_another_file_earns_the_stamp(self) -> None:
         self.change({**AFTER, **HOUSED})

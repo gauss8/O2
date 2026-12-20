@@ -506,13 +506,17 @@ NOT_GIVEN = "not given"
 FENCE_LINE = re.compile(r"^(?:`{3,}[^`]*|~{3,}.*)$")
 # The diff file's last line, which ends in a word drawn for that file. A report gives the word back.
 ENDING = "end of diff: {word}"
-# What a house-reviewer's `Unread:` line names when it did not read the rules it reports against.
-RULEBOOK = re.compile(r"SKILL\.md|(?<![\w/.-])rulebook(?!\.\w|[\w/-])", re.IGNORECASE)
+# What a house-reviewer's `Unread:` line names when it did not read the rules it reports against: the rulebook, or
+# either of its files, the house-review skill's SKILL.md and the build-cost.md beside it.
+RULEBOOK_FILE = r"(?<![\w-])(?:SKILL|build-cost)\.md"
+RULEBOOK = re.compile(rf"{RULEBOOK_FILE}|(?<![\w/.-])rulebook(?!\.\w|[\w/-])", re.IGNORECASE)
 # How rulebook_unread() reads an `Unread:` line, clause by clause (#231). A clause ends at a `;`, at a sentence's
-# end, and before each joining word, with any comma before it.
+# end, and before each joining word, with any comma before it; and at a comma before a rulebook file's name, so that
+# each file is judged apart, as in "SKILL.md read in full, build-cost.md timed out".
 CONTRAST = r"(?:but|though|although|whereas|while|yet|except)"
 JOINING = rf"(?:and|{CONTRAST})"
 CLAUSE_END = re.compile(rf";|(?<!e\.g)(?<!i\.e)[.!?](?=\s|$)|,?\s+(?={JOINING}\b)", re.IGNORECASE)
+FILE_COMMA = re.compile(rf",\s*(?=`?[\w/.-]*{RULEBOOK_FILE})", re.IGNORECASE)
 # A line that opens on `none` and then a mark, as "none: I read the rulebook", says the rest after it.
 NONE_FIRST = re.compile(r"^\s*none\s*[:,—–-]\s*", re.IGNORECASE)
 READ = re.compile(r"\bread\b", re.IGNORECASE)
@@ -534,12 +538,12 @@ QUALIFIES = re.compile(
 )
 # What a reviewer lists beside the rulebook as read: the diff, the changed files, or a file by its path.
 ALSO = (
-    r"(?:the\s+(?:whole\s+)?diff|(?:the|every|each|all)\s+(?:of\s+the\s+)?changed\s+files?|`?[\w-]+(?:[/.][\w-]+)+`?)"
+    r"(?:the\s+(?:whole\s+)?diff|(?:the|every|each|all)\s+(?:of\s+the\s+)?changed\s+files?|`?\.?[\w-]+(?:[/.][\w-]+)+`?)"
 )
 # "none of the rulebook", or "none for the rulebook, the diff" (#240): in an `Unread:` line, none of it went unread.
 # A word of SHORT before the rulebook, as "none for the diff, not the rulebook", says it went unread after all.
 NONE_OF = re.compile(
-    rf"(?:and )?none (?:of|for) (?:the )?(?:(?!\b(?:{SHORT})\b)[\w ,/.-])*?(?:rulebook|SKILL\.md)(?:,\s*{ALSO})*",
+    rf"(?:and )?none (?:of|for) (?:the )?(?:(?!\b(?:{SHORT})\b)[\w ,/.-])*?(?:rulebook|{RULEBOOK_FILE})(?:,\s*{ALSO})*",
     re.IGNORECASE,
 )
 # A clause that opens on `and`: one that follows the rulebook named without a verb is the rest of that clause.
@@ -551,7 +555,11 @@ EXTENT = r"(?:\s+(?:to\s+(?:its|their|the)\s+end|in\s+full|whole|fully))?"
 ACTIVE = re.compile(
     rf"(?:(?:I|we)(?:['’]ve|\s+(?:have|had|also|then|first|fully))?\s+)?read\s+{ALSO}{EXTENT}", re.IGNORECASE
 )
-OBJECT = re.compile(rf"and\s+(?:the\s+)?(?:rulebook|[\w/.-]*SKILL\.md){EXTENT}(?:,\s*then\b.*)?", re.IGNORECASE)
+# A clause that names the rulebook or a rulebook file alone, as "and build-cost.md in full", after a clause that said
+# it read, shares that clause's verb.
+OBJECT = re.compile(
+    rf"(?:and\s+)?(?:the\s+)?(?:rulebook|`?[\w/.-]*{RULEBOOK_FILE}`?){EXTENT}(?:,\s*then\b.*)?", re.IGNORECASE
+)
 # A slot of the brief's report block left as the brief has it.
 UNFILLED = re.compile(r"<[^<>]*>")
 PLACE = re.compile(r"(?P<path>[^\s:][^:]*?):(?P<line>\d+)(?:\s*[-–]\s*(?P<through>\d+))?")
@@ -1668,7 +1676,8 @@ def rulebook_unread(unread: str) -> bool:
     against no rules is no review.
     """
     clauses: list[str] = []
-    for clause in (part.strip(" .,") for part in CLAUSE_END.split(NONE_FIRST.sub("", unread))):
+    parts = (part for split in CLAUSE_END.split(NONE_FIRST.sub("", unread)) for part in FILE_COMMA.split(split))
+    for clause in (part.strip(" .,") for part in parts):
         last = clauses[-1] if clauses else ""
         # "The rulebook, the diff, and every changed file were read": the subject was cut from its verb.
         if AND.match(clause) and RULEBOOK.search(last) and not READ.search(last) and not NOT_READ.search(last):
@@ -1685,6 +1694,9 @@ def rulebook_unread(unread: str) -> bool:
         # "I read the rulebook and all changed files, but not the glam sources": an `and` that adds to what was
         # read leaves the clause after it to qualify the rulebook too.
         if said_read and AND.match(clause) and not RULEBOOK.search(clause) and not READ.search(clause):
+            continue
+        # "I read SKILL.md and build-cost.md in full", or "none for SKILL.md and build-cost.md".
+        if said_read and OBJECT.fullmatch(clause):
             continue
         said_read = False
         if not RULEBOOK.search(clause):
