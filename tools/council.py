@@ -38,9 +38,11 @@ Nothing is stored here. Every run is one line of dispatch's log, tagged with the
 the seat, and `--show` and `--tally` read the positions, stances and ballots back out of the recorded text. A
 council whose runs are of step `answer` is a quick one; `--tally` keeps quick councils out of every ballot,
 stance and count figure, and gives each model's quick runs a line of their own. A run whose record is in two
-files of the log is read once (dispatch.once()). A quick council's runs are held (dispatch.run's `held`) and
-logged only once every seat has ended, so no seat can read another's answer in the log; its report is made from
-the records in hand. `--show` names a seat with no run in the log by its letter and the vendor drawn for it.
+files of the log is read once (dispatch.once()). A council's runs, of either form, are held, their stubs
+blind, and logged only once the council has sat (Hold), and neither its id nor a seat's vendor is printed
+until then: no seat can read another's answer in the log, nor which vendor holds another seat. A quick
+council's report is made from the records in hand. `--show` names a seat with no run in the log by its letter
+and the vendor drawn for it.
 Exit code: 0 a council sat and was counted, or a quick one had a quorum; 1 it could not be or had none; 2 the
 arguments were wrong.
 """
@@ -53,9 +55,10 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -267,44 +270,95 @@ def quoted(statements: dict[str, str]) -> str:
     return "\n\n".join(parts)
 
 
+class Hold:
+    """What a council holds back until it has sat: its runs' records, and what the lead is told of its seats.
+
+    A voting seat must not learn which vendor wrote a position from anything it can read, and the records of the
+    rounds before the vote name each seat's vendor. So every run of a council, of either form, is held, its stub
+    blind (dispatch.run's `held` and `blind`), and the records are written with dispatch.release() once the
+    council is closed and every run put to has ended, once only, by whichever comes last: the close, or the last
+    run's end. A run that ends after that, as one started but not yet tracked when an interrupt landed, writes
+    its own record, so no record is lost or written twice. A council whose process is killed outright loses its
+    records; its stubs still count the runs (Tyler, 2026-12-20).
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.ended: list[dispatch.Run] = []
+        self.futures: list[Future] = []
+        self.lines: list[str] = []
+        self.closed = False
+        self.released = False
+
+    def keep(self, done: dispatch.Run) -> None:
+        """Keep a run as it ends, or write its record at once when the council's are written already."""
+        with self.lock:
+            if not self.released:
+                self.ended.append(done)
+                return
+        dispatch.release([done])
+
+    def track(self, future: Future) -> None:
+        """Wait for this seat's run before the records are written."""
+        with self.lock:
+            self.futures.append(future)
+        future.add_done_callback(self.settle)
+
+    def settle(self, _: object = None) -> None:
+        """Write the records once the council is closed and every run tracked has ended; once only."""
+        with self.lock:
+            if not self.closed or self.released or not all(future.done() for future in self.futures):
+                return
+            self.released = True
+            kept = list(self.ended)
+        dispatch.release(kept)
+
+    def close(self) -> None:
+        """The council has put its last round, or was cut short: write its records once its runs have ended."""
+        with self.lock:
+            self.closed = True
+        self.settle()
+
+
 def ask(
     step: str,
     prompts: dict[str, str],
     seats: dict[str, tuple[str, str, str]],
     tags: dict[str, str],
     timeout: int,
+    hold: Hold,
     *,
     retry: bool = True,
-    held: bool = False,
 ) -> dict[str, dispatch.Run]:
     """Put one round to every seat at once, a failed run once more when `retry`. Returns each seat's last run.
 
-    `held` runs are not logged as they end, so no seat can read another's answer in the log while it answers:
-    their records are written with dispatch.release() once every seat has ended, a round cut short included.
+    Every run is kept in the council's `hold`, both runs of a seat asked twice among them. While the council
+    sits, the lead is told each seat's letter and status alone: a vendor, or an error a CLI wrote, waits in the
+    hold until the council has sat.
     """
-    ended: list[dispatch.Run] = []
 
     def one(seat: str) -> dispatch.Run:
         vendor, name, effort = seats[seat]
         labels = {**tags, "step": step, "seat": seat}
-        given = {"kind": KIND, "effort": effort, "tags": labels, "timeout": timeout, "held": held}
+        given = {"kind": KIND, "effort": effort, "tags": labels, "timeout": timeout, "held": True, "blind": True}
         done = dispatch.run(vendor, name, prompts[seat], **given)
         if retry and done.status == "failed":
+            hold.keep(done)
             # Once more: agy returns no answer at all when one of its tool calls is denied.
             done = dispatch.run(vendor, name, prompts[seat], **given)
-        ended.append(done)
+        hold.keep(done)
         return done
 
-    try:
-        # Leaving the pool waits for every seat, so a release here comes after the last one has ended.
-        with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
-            runs = dict(zip(prompts, pool.map(one, prompts), strict=True))
-    finally:
-        if held:
-            dispatch.release(ended)
+    futures: list[Future] = []
+    with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
+        for seat in prompts:
+            futures.append(pool.submit(one, seat))
+            hold.track(futures[-1])
+        runs = {seat: future.result() for seat, future in zip(prompts, futures, strict=True)}
     for seat, done in runs.items():
         note = "" if done.status == "ok" else f": {done.error}"
-        print(f"  {step:8} seat {seat} {done.vendor:8} {done.status} in {done.seconds} s{note}", file=sys.stderr)
+        print(f"  {step:8} seat {seat} {done.status} in {done.seconds} s", file=sys.stderr)
+        hold.lines.append(f"  {step:8} seat {seat} {done.vendor:8} {done.status} in {done.seconds} s{note}")
     return runs
 
 
@@ -324,8 +378,38 @@ def convene(topic: str, context: str, picks: dict[str, tuple[str, str]], timeout
     council = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(4).hex()}"
     seats = {seat: (vendor, *picks[vendor]) for seat, vendor in drawn(council).items()}
     tags = {"council": council, "topic": topic}
-    sitting = ", ".join(f"{seat} {vendor} {name} {effort}" for seat, (vendor, name, effort) in seats.items())
-    print(f"{'quick ' if fast else ''}council {council}: {sitting}", file=sys.stderr)
+    form = "quick council" if fast else "council"
+    # Neither the id, from which drawn() gives each seat's vendor, nor a vendor is printed until the council has
+    # sat: a background command's output is kept where a worker may read it.
+    print(f"a {form} sits: seats {', '.join(seats)}", file=sys.stderr)
+    hold = Hold()
+    try:
+        sat = sit(council, brief, seats, tags, timeout, hold, fast=fast)
+    finally:
+        hold.close()
+        sitting = ", ".join(f"{seat} {vendor} {name} {effort}" for seat, (vendor, name, effort) in seats.items())
+        print(f"{form} {council}: {sitting}", *hold.lines, sep="\n", file=sys.stderr)
+    if sat is None:
+        return show(council, full=False)
+    if isinstance(sat, int):
+        return sat
+    records, seconds = sat
+    # Reported from the records in hand, which the log may not have taken or may not give back.
+    return show_quick(council, records, seconds)
+
+
+def sit(
+    council: str,
+    brief: str,
+    seats: dict[str, tuple[str, str, str]],
+    tags: dict[str, str],
+    timeout: int,
+    hold: Hold,
+    *,
+    fast: bool,
+) -> tuple[list[dict], float] | int | None:
+    """Put the council's rounds: a quick council's records and seconds; 1 when a full one could not sit; or None
+    once a full one has voted."""
 
     def prompt(seat: str, round_text: str) -> str:
         purpose = QUICK_PURPOSE if fast else PURPOSE
@@ -334,11 +418,9 @@ def convene(topic: str, context: str, picks: dict[str, tuple[str, str]], timeout
     if fast:
         began = time.monotonic()
         prompts = {seat: prompt(seat, ANSWER) for seat in seats}
-        asked = list(ask(QUICK, prompts, seats, tags, timeout, retry=False, held=True).values())
-        seconds = time.monotonic() - began
-        # Reported from the records in hand, which the log may not have taken or may not give back.
-        return show_quick(council, [done.record for done in asked if done.record is not None], seconds)
-    opening = answers(ask("propose", {seat: prompt(seat, PROPOSE) for seat in seats}, seats, tags, timeout))
+        asked = list(ask(QUICK, prompts, seats, tags, timeout, hold, retry=False).values())
+        return [done.record for done in asked if done.record is not None], time.monotonic() - began
+    opening = answers(ask("propose", {seat: prompt(seat, PROPOSE) for seat in seats}, seats, tags, timeout, hold))
     if len(opening) < 2:
         print(f"council {council}: fewer than two seats gave an opening position, so it did not sit")
         return 1
@@ -350,6 +432,7 @@ def convene(topic: str, context: str, picks: dict[str, tuple[str, str]], timeout
             seats,
             tags,
             timeout,
+            hold,
         )
     )
     statements = quoted(opening | replies)
@@ -359,8 +442,9 @@ def convene(topic: str, context: str, picks: dict[str, tuple[str, str]], timeout
         seats,
         tags,
         timeout,
+        hold,
     )
-    return show(council, full=False)
+    return None
 
 
 def show(wanted: str, *, full: bool) -> int:

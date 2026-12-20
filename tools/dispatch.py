@@ -136,10 +136,11 @@ is made as it ends, with the end's time, and written only when its caller calls 
 same, and an agy run's has `forgotten` besides, which says whether the conversation agy saved for it was
 deleted. As the run ends, a stub of it (its time, id, kind, vendor, model, status, seconds and tags, and
 never its prompt or its answer) goes to a file of its own beside the log, `o2-held-YYYY-MM.jsonl`, which a
-worker may read. `ended()` is the log and each stub whose record is not in it yet, so a count of the runs
-spent is never short while one is held, as the idle period's run limit counts them. A held record a killed
-caller never released is lost, its stub left alone in the count; and a record released late sits in the file
-after the records of runs that ended later.
+worker may read; a `blind` run's stub keeps its time, id, kind and seconds alone, as a council's does, so that
+no seat learns another's vendor from it (#341). `ended()` is the log and each stub whose record is not in it
+yet, so a count of the runs spent is never short while one is held, as the idle period's run limit counts them.
+A held record a killed caller never released is lost, its stub left alone in the count; and a record released
+late sits in the file after the records of runs that ended later.
 
 `--reads` lays a run's record beside the hook records that carry its id, and judges nothing. It starts no
 model, reads no vendor's transcript, and never prints a prompt or an answer. One run's view does print
@@ -622,6 +623,7 @@ def run(
     timeout: int = TIMEOUT,
     stop: Callable[[], bool] | None = None,
     held: bool = False,
+    blind: bool = False,
     carry: bool = True,
 ) -> Run:
     """Run `vendor`'s model `name`, a row of harness/models.toml, on the prompt; record the run and return it.
@@ -634,8 +636,10 @@ def run(
     A `held` run is one whose answer another worker still running must not reach. Its record is made as it
     ends, its time the end's, and is not written: it rides on the Run, and the caller writes it with
     `release()` once the workers it is held from have ended. A stub of it, with no prompt and no answer, is
-    written at once, so that `ended()` counts it. An agy run's saved conversation is deleted as it ends, and
-    its record's `forgotten` says whether it was.
+    written at once, so that `ended()` counts it. A `blind` held run's stub keeps its time, id, kind and seconds
+    alone, its vendor, model, status and tags empty, for a caller whose labels would tie a vendor to a place a
+    worker still running reads, as a council's seat; its record is whole. An agy run's saved conversation is
+    deleted as it ends, and its record's `forgotten` says whether it was.
     Never raises for a run that went wrong: the status says how it ended. What does pass through is an
     interrupt from the keyboard, and the CLI is killed before it does.
     """
@@ -658,7 +662,10 @@ def run(
         _append(NAME, entry)
         return done
     # The stub first: the run has ended, and a count of the runs spent must not wait on agy's clean.
-    _append(STUBS, {key: entry[key] for key in STUB_KEYS})
+    stub = {key: entry[key] for key in STUB_KEYS}
+    if blind:
+        stub |= {"vendor": "", "model": "", "status": "", "tags": {}}
+    _append(STUBS, stub)
     if vendor == "gemini":
         entry["forgotten"] = _forget(saved)
     return Run(vendor, model, effort, status, output, error, done.seconds, dispatch_id, entry, changed)

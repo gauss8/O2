@@ -50,8 +50,11 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **model run** — one call of a vendor's CLI through `tools/dispatch.py`, recorded in the run log.
 - **held run** — a model run whose record `tools/dispatch.py` does not write as the run ends: its caller writes it
   later with `release`, into the run log of the month the run ended in. Until then only its run stub is kept.
+  Each run of a council, of either form, is held this way until the council has sat.
 - **run stub** — the line a held run leaves in `o2-held-YYYY-MM.jsonl` in the git common directory as it ends: its time,
   id, kind, vendor, model, status, seconds and tags, and never its prompt or answer.
+- **blind stub** — the run stub of a held run written blind, as each council run is: its time, id, kind and seconds
+  alone, so that it names no vendor, model, status, tags, council or seat.
 - **told** — the paragraph that `tools/dispatch.py` puts first in every prompt it sends a worker, naming the seconds of
   the run's own limit. The run record keeps it apart as `told`; `prompt` stays the caller's.
 - **token count** — a whole number of tokens that a CLI reported for one model run, kept under the CLI's own name
@@ -73,7 +76,8 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   a "Done when", or a rulebook.
 - **rulebook** — a skill that holds rules and no procedure, as `house-review` does.
 - **council** — three seats, one per vendor, on one question of Tyler's: a full council or a quick council,
-  each convened only when he asks for that form. It advises; he decides.
+  each convened only when he asks for that form. It advises; he decides. No seat can read which vendor wrote a
+  position: a council's records are held until it has sat, and its stubs are blind.
 - **full council** — a council of three rounds, in which the seats propose, answer each other and vote: nine
   model runs.
 - **quick council** — a council of one round, in which each seat answers once, all at the same time, with no
