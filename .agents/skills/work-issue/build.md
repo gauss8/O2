@@ -93,7 +93,8 @@ No ruling. Step 4 of `SKILL.md` points here.
   the concrete difference between the two outcomes and, where it helps, an `Unwanted` result and why. A conflict
   that would build the same thing either way is the lead's own choice, named in the build report. Each
   `design-reviewer` finding becomes a test or a change to the proposal before the build, or is dismissed with its
-  reason in the build report; each `Decision` goes to Tyler as above.
+  reason in the build report; each `Decision` goes to Tyler as above. Before settling the design, follow
+  "Weigh the findings" below.
 - Not built: no tool runs either brief, so neither reaches the other two vendors;
   the trials #129 and #132 may add a runner. A lead in Codex or Antigravity has no form of either brief and
   starts neither. A consequential ambiguity then goes to Tyler as choices, with the two builds it would give, before
@@ -215,6 +216,25 @@ No ruling. Step 4 of `SKILL.md` points here, and holds no copy of the rule (Tyle
   workers' tasks built on the old premise. It asks what it would build knowing the correction from the start,
   and weighs repair against replacement by the cost to come, risk and fit, never by work already spent; it says
   what stays, what changes and why. A question from Tyler that corrects nothing changes nothing.
+
+## Weigh the findings
+
+No ruling; issue #331. Step 6 of `SKILL.md` and "Before the build" point here.
+
+Use the reports already in hand. Start no extra reader or council for this step.
+
+- Before settling a consequential design in step 4, name the assumption that would change it if false.
+  Check it against the request, design files and rulings even when every reader agrees. If the choice
+  still turns on Tyler's intent, put the two outcomes to him before building either.
+- In step 6, once the reading ends, compare the findings by the case each describes. Keep distinct
+  failures even on the same line. Where claims conflict, use the smallest example that tells them
+  apart and check the expected result against the requirement. Check a lone finding just as closely.
+  Another reviewer's silence says nothing about that case.
+- Combine compatible fixes and check that each case is covered. Still answer each finding separately.
+  When a disagreement, a shared assumption or a lone finding changes the outcome, give the case, the
+  evidence and what changed in one line: for design, in step 4's list, which a hand-over carries, for
+  "Readers"; for fixes, under "The review". For a premise still untested, name the check that would
+  settle it under "Not tried".
 
 ## While the second reading runs
 
