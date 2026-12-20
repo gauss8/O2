@@ -254,15 +254,17 @@ reproduce the same experiment.
   rotation change, so the ball crosses the tower without touching it. A run's equality compares its bodies, step count
   and pending inputs, and nothing about frames or time. No run setting holds `TIME_STEP`; the authored state holds no run
   settings yet.
-- **Built (#201): the headless runner.** `o2-run` (`crates/engine/src/bin/o2-run.rs`) writes Tower fall's authored state
+- **Built (#201): the headless runner.** `o2-run`, a binary package of its own (`crates/run`, Built #278; Ruled,
+  2026-12-19), takes the engine by path and writes Tower fall's authored state
   as `tower-fall`, and runs a saved authored state, from a file or from stdin (`-`), for N steps, writing one JSON line
   for each step K in a report list: `{"step":K,"bodies":[{"id","name","position","rotation","velocity"},...]}`, bodies in
   the file's order. It reports each body's full state, not a resting position or a checksum. A bad argument, a file it
   cannot read or load, or a report step past N writes a line to stderr and nothing to stdout, and exits 2; a failure to
-  write its output exits 1. From the repository root: `cargo run -p o2-engine --bin o2-run -- tower-fall > local/scene.json`,
-  then `cargo run -p o2-engine --bin o2-run -- run local/scene.json --steps 120 --report 0,60,120`. `o2-run --version`,
+  write its output exits 1. From the repository root: `cargo run -p o2-run -- tower-fall > local/scene.json`,
+  then `cargo run -p o2-run -- run local/scene.json --steps 120 --report 0,60,120`. `o2-run --version`,
   alone, prints `o2-run <build version>` and exits 0; with another argument it is a usage failure with exit 2
-  (`docs/design/release.md`, section 2).
+  (`docs/design/release.md`, section 2). `crates/run/tests/headless.rs` holds that an edited Tower fall run by `o2-run`
+  matches it stepped in process, bit for bit, and that what `o2-run` cannot run it refuses, with nothing on stdout.
 - What the editor and the headless runner share: the authored-state file, the code that makes live state from it, and
   the stepping code, with a fixed time step and a step count in place of the clock. The headless runner is that code
   with no window. The editor is the same code with a viewport and an inspector over it. A run is repeatable when
@@ -321,13 +323,15 @@ place and duplicate (section 5).
 - **Bounds**: generated edges stay within 2^14 pixels of the surface's corner and surfaces within 4096 pixels a
   side. Past that, the pixel-to-f32 round trip is no longer exact, and a generator would report false failures.
 
-The version tests (Built, #273): `crates/editor/src/main.rs` holds `version_is_asked_for_alone`,
-`tauri_takes_the_app_version_from_the_package` and `the_release_number_is_written_in_no_file_of_the_editor`; the last
-reads `tauri.conf.json`, `ui/package.json` and `ui/package-lock.json` through `serde_json`, a dev-dependency of the crate.
-`crates/editor/tests/version.rs` runs the built `o2-editor` with `--version` alone, checks its one line, and checks that
-a stdout which refuses the line gives exit code 1 and no panic. The build script compiles the engine's
-`crates/engine/src/build_version.rs` for the build version. That file is no dependency of the editor's code, which takes
-the engine crate for the authored state (#209); the build version is worked out in `docs/design/release.md`, section 2.
+The version tests (Built, #273 and #278): `crates/editor/src/main.rs` holds `version_is_asked_for_alone`,
+`the_start_line_reports_the_shared_build_version`, `tauri_takes_the_app_version_from_the_package` and
+`the_release_number_is_written_in_no_file_of_the_editor`. The second holds the start line, `version: ` and the build
+version, to `o2_build_info::build_version()` (Ruled, 2026-12-20); the last reads `tauri.conf.json`, `ui/package.json`
+and `ui/package-lock.json` through `serde_json`, a dev-dependency of the crate. `crates/editor/tests/version.rs` runs
+the built `o2-editor` with `--version` alone, checks that its one line is `o2-editor` and `o2_build_info::build_version()`,
+and checks that a stdout which refuses the line gives exit code 1 and no panic. The build script runs Tauri's build
+alone. The editor takes `o2-build-info` by path for the build version, which is worked out in `docs/design/release.md`,
+section 2, and the engine crate for the authored state (#209).
 
 ## 8. Rulings in force (Ruled)
 
@@ -339,4 +343,5 @@ the engine crate for the authored state (#209); the build version is worked out 
 - The crates the editor takes are approved in `tools/check/crates.toml`: `tauri`, `tauri-build` and `windows-sys`,
   each with its reason (Tyler, 2026-12-16).
 - `o2-engine` is a crate of this workspace, which the editor takes by path (`crates/editor/Cargo.toml`) for the
-  authored state (#209). It needs no row in the approved list.
+  authored state (#209). `o2-build-info`, also of this workspace, it takes by path for the build version (#278).
+  Neither needs a row in the approved list.

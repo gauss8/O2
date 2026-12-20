@@ -1,19 +1,16 @@
 //! A run advanced in fixed steps: paused before a scripted input it holds still however many frames are
 //! drawn, one step applies the input, and played on by frames of any length it matches an uninterrupted
 //! headless replay at every step it ends on. Reset restores the edited start and a replay after it
-//! reproduces the first run; the headless command reports the same states.
+//! reproduces the first run.
 
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::io::{self, Write};
-use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use o2_engine::{
     Action, AuthoredState, Input, LiveState, MAX_STEPS_PER_FRAME, Metres, ObjectId, Playback,
     TIME_STEP, Vec3, WorldMetres, WorldMetresPerSecond,
 };
-use serde::Deserialize;
 
 /// Where the edit moves Tower fall's ball to: 1.5 m nearer the tower and 0.5 m along +z.
 const BALL_AT: WorldMetres = WorldMetres(Vec3::new(-4.7, 0.25, 0.5));
@@ -701,132 +698,4 @@ fn a_mismatch_names_its_step_object_and_field() {
             .starts_with("step count")
     );
     assert_eq!(first_difference(&expected, &expected.clone(), a), None);
-}
-
-/// Runs the headless command with `args`, giving it `stdin`.
-fn o2_run(args: &[&str], stdin: &str) -> io::Result<Output> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_o2-run"))
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    if let Some(mut input) = child.stdin.take() {
-        match input.write_all(stdin.as_bytes()) {
-            // o2-run refuses a bad argument before it reads stdin, so it may have exited and closed it.
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {}
-            written => written?,
-        }
-    }
-    child.wait_with_output()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReportLine {
-    step: u64,
-    bodies: Vec<ReportBody>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReportBody {
-    id: u32,
-    name: String,
-    position: [f32; 3],
-    rotation: [f32; 4],
-    velocity: [f32; 3],
-}
-
-fn bits<const N: usize>(values: [f32; N]) -> [u32; N] {
-    values.map(f32::to_bits)
-}
-
-#[test]
-fn the_headless_command_reports_the_replay_state() {
-    let tower_fall = o2_run(&["tower-fall"], "").unwrap();
-    assert_eq!(tower_fall.status.code(), Some(0));
-    let text = String::from_utf8(tower_fall.stdout).unwrap();
-    assert_eq!(
-        AuthoredState::load(&text).unwrap(),
-        AuthoredState::tower_fall()
-    );
-
-    let scene = scene(Order::AsWritten).unwrap();
-    let a = &scene.authored;
-    let states = replay(a, STEPS);
-    let output = o2_run(
-        &[
-            "run",
-            "-",
-            "--steps",
-            "120",
-            "--report",
-            "120,0,31,30,1,29,9,11,10,30",
-        ],
-        &a.save().unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let lines: Vec<ReportLine> = String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(
-        lines.iter().map(|line| line.step).collect::<Vec<_>>(),
-        SELECTED
-    );
-    for line in &lines {
-        let live = at(&states, line.step);
-        assert_eq!(line.bodies.len(), live.bodies().len());
-        for (reported, (id, body)) in line.bodies.iter().zip(live.bodies()) {
-            let what = format!("step {}, object {id}", line.step);
-            assert_eq!(reported.id, id.0, "{what}");
-            assert_eq!(reported.name, a.body(*id).unwrap().name, "{what}");
-            assert_eq!(
-                bits(reported.position),
-                bits(body.position.0.to_array()),
-                "{what}"
-            );
-            assert_eq!(
-                bits(reported.rotation),
-                bits(body.rotation.0.to_array()),
-                "{what}"
-            );
-            assert_eq!(
-                bits(reported.velocity),
-                bits(body.velocity.0.to_array()),
-                "{what}"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_headless_command_refuses_with_nothing_on_stdout() {
-    let saved = scene(Order::AsWritten).unwrap().authored.save().unwrap();
-    for (args, stdin) in [
-        (
-            vec!["run", "-", "--steps", "120", "--report", "0,121"],
-            saved.as_str(),
-        ),
-        (vec!["run", "-", "--steps", "120", "--report", "0"], "{}"),
-        (
-            vec!["run", "-", "--steps", "x", "--report", "0"],
-            saved.as_str(),
-        ),
-        (vec!["run", "-", "--report", "0"], saved.as_str()),
-        (vec!["walk"], ""),
-    ] {
-        let output = o2_run(&args, stdin).unwrap();
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(output.stdout.is_empty(), "{args:?}");
-        assert!(!output.stderr.is_empty(), "{args:?}");
-    }
 }

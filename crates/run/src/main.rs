@@ -5,8 +5,8 @@
 //! writing the state at the steps asked for as one JSON line each:
 //!
 //! ```text
-//! cargo run -p o2-engine --bin o2-run -- tower-fall > local/scene.json
-//! cargo run -p o2-engine --bin o2-run -- run local/scene.json --steps 120 --report 0,60,120
+//! cargo run -p o2-run -- tower-fall > local/scene.json
+//! cargo run -p o2-run -- run local/scene.json --steps 120 --report 0,60,120
 //! ```
 
 use std::collections::BTreeSet;
@@ -40,9 +40,9 @@ On a bad argument, a file that cannot be read or loaded, or a report step past N
 stderr and nothing on stdout, and exits with 2. When it cannot write its output, it exits with 1.
 
 From the repository's root:
-  cargo run -p o2-engine --bin o2-run -- tower-fall > local/scene.json
-  cargo run -p o2-engine --bin o2-run -- run local/scene.json --steps 120 --report 0,60,120
-  cargo run -p o2-engine --bin o2-run -- tower-fall | cargo run -p o2-engine --bin o2-run -- run - --steps 120 --report 0,60,120
+  cargo run -p o2-run -- tower-fall > local/scene.json
+  cargo run -p o2-run -- run local/scene.json --steps 120 --report 0,60,120
+  cargo run -p o2-run -- tower-fall | cargo run -p o2-run -- run - --steps 120 --report 0,60,120
 "#;
 
 fn main() -> ExitCode {
@@ -64,7 +64,7 @@ fn run() -> Result<(), Failure> {
         .map_err(|arg| Failure::Usage(format!("the argument {arg:?} is not UTF-8")))?;
     match parse(&args)? {
         Command::Help => write_lines(&[HELP.trim_end()]),
-        Command::Version => write_lines(&[format!("o2-run {}", o2_engine::build_version())]),
+        Command::Version => write_lines(&[format!("o2-run {}", o2_build_info::build_version())]),
         Command::TowerFall => {
             let text = AuthoredState::tower_fall().save().map_err(Failure::Save)?;
             write_lines(&[&text])

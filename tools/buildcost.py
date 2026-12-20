@@ -45,7 +45,9 @@ The cases, in the order they run. Every cargo command carries --locked, and ever
     test-run-first                    `cargo nextest run --workspace`, the tests built, the scratch checkout test's own
                                       target (target/tmp) empty, its nested cargo builds counted in it; each run starts
                                       from a copy of the cache as the tests' build left it
-    test-run                          the same, that nested target warmed by a run before the measured ones
+    test-run                          the same, after a run before the measured ones; the scratch checkout test
+                                      empties its own nested target each run, so only the rest of target/tmp and
+                                      the cache it starts from differ from test-run-first
     doc-tests                         `cargo test --doc --workspace`, as verify runs them after nextest
 Each case first makes its own starting state, unmeasured: it fills the cache it needs, builds what it starts from
 with its own command and scope, and runs `--no-run` before a test run, so `--only` measures what a whole run does and
@@ -169,7 +171,7 @@ CASES: tuple[Case, ...] = (
     _edit("test-build", "workspace", IMPL_FILE, const_line, "test-build"),
     Case("test-build-empty", "workspace", "test-build-empty", what="empty target, the workspace's primed cache"),
     Case("test-run-first", "workspace", "test-run-first", what="tests built, target/tmp empty, cache as they left it"),
-    Case("test-run", "workspace", "test-run", what="tests built, target/tmp warm"),
+    Case("test-run", "workspace", "test-run", what="tests built, after a run; the scratch test empties its own target"),
     Case("doc-tests", "workspace", "doc-tests", what="as verify runs them"),
 )
 BY_NAME = {case.name: case for case in CASES}
@@ -789,7 +791,7 @@ class Bench:
         elif case.kind == "test-run":
             self.ready(case.scope)
             self.run(TEST_BUILD)
-            self.run(TEST_RUN)  # the nested target warmed, as a run after the first finds it
+            self.run(TEST_RUN)  # a run before, as a later run finds it; the scratch test empties its own target
             entries = [self.timed(case, TEST_RUN, number, "primed") for number in numbers]
         elif case.kind == "doc-tests":
             self.ready(case.scope)

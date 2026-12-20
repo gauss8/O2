@@ -1,5 +1,6 @@
-//! The built editor, asked for its version: it writes one line, its name and its build version, and ends
-//! without opening a window. Where stdout refuses the line, it ends with a failure and does not panic.
+//! The built editor, asked for its version: it writes one line, its name and the build version
+//! `o2_build_info` gives, and ends without opening a window. Where stdout refuses the line, it ends with a
+//! failure and does not panic.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -93,14 +94,9 @@ fn the_editor_asked_for_its_version_writes_it_and_ends() {
     let (code, stdout, stderr) = ask_version(Stdio::piped()).unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stderr, "");
-    let version = stdout
-        .strip_prefix("o2-editor ")
-        .and_then(|rest| rest.strip_suffix('\n'))
-        .unwrap_or_else(|| panic!("{stdout:?} is not one line that starts with the editor's name"));
-    assert!(
-        is_build_version(version, env!("CARGO_PKG_VERSION")),
-        "{version}"
-    );
+    let shared = o2_build_info::build_version();
+    assert_eq!(stdout, format!("o2-editor {shared}\n"));
+    assert!(is_build_version(shared, o2_engine::version()), "{shared}");
 }
 
 #[test]
