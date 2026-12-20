@@ -2165,17 +2165,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "o2-build-info"
+version = "0.0.0"
+
+[[package]]
 name = "o2-editor"
 version = "0.0.0"
 dependencies = [
- "ash",
+ "o2-build-info",
  "o2-engine",
+ "o2-gpu",
+ "o2-platform",
+ "o2-renderer",
  "proptest",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
- "windows-sys 0.52.0",
  "winit",
 ]
 
@@ -2184,6 +2190,39 @@ name = "o2-engine"
 version = "0.0.0"
 dependencies = [
  "glam",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "o2-gpu"
+version = "0.0.0"
+dependencies = [
+ "ash",
+]
+
+[[package]]
+name = "o2-platform"
+version = "0.0.0"
+dependencies = [
+ "o2-gpu",
+ "windows-sys 0.52.0",
+ "winit",
+]
+
+[[package]]
+name = "o2-renderer"
+version = "0.0.0"
+dependencies = [
+ "o2-gpu",
+]
+
+[[package]]
+name = "o2-run"
+version = "0.0.0"
+dependencies = [
+ "o2-build-info",
+ "o2-engine",
  "serde",
  "serde_json",
 ]

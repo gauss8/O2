@@ -289,7 +289,7 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
   `version` under `[workspace.package]` of the root `Cargo.toml`, and given by `o2_engine::version()`. See
   `docs/design/release.md`, section 2.
 - **build version** — what a build reports of itself: the package version alone for a release build, and
-  `X.Y.Z-dev+<commit>` for a development build. Given by `o2_engine::build_version()`, and printed by `--version`.
+  `X.Y.Z-dev+<commit>` for a development build. Given by `o2_build_info::build_version()`, and printed by `--version`.
 - **release build** — a build from a checkout whose checked-out commit carries the tag `vX.Y.Z` of that checkout's
   package version. It reports the package version alone.
 - **development build** — any build that is not a release build. It reports the package version with `-dev+` and the
@@ -347,6 +347,14 @@ The solver's own words arrive with its design and are added then.
   select one, and which holds the controls that add, duplicate, delete, move and rename an object.
 - **inspector** — the React and TypeScript panel at the right of the editor, which shows and edits the selected object's
   fields.
+- **GPU owner** — `crates/gpu`, package `o2-gpu` (#324): the one owner of the Vulkan loader, instance, debug messenger,
+  device and queue, and of at most one window's surface, swapchains and frames. It declares `ash` and `gpu-allocator`
+  alone, and holds `unsafe` for Vulkan. See `docs/design/editor.md`, section 2.
+- **platform owner** — `crates/platform`, package `o2-platform` (#324): the one owner of native window integration: the
+  main window's Win32 parent, the viewport's winit window, and every Win32 call. It declares `windows-sys` alone, and holds
+  `unsafe` for Win32. See `docs/design/editor.md`, section 2.
+- **renderer** — `crates/renderer`, package `o2-renderer` (#324): lays out the quads for an acquired image's extent and draws
+  them through the GPU owner. It holds no `unsafe` and prints nothing. See `docs/design/editor.md`, section 2.
 - **render thread** — the thread that owns the viewport's window, its Vulkan objects, the scene and its selection, and
   the viewport's input.
 - **authored state** — what the editor edits and a file holds: the scene's objects, each with its id and body, and its

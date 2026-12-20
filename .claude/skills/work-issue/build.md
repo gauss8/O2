@@ -136,6 +136,10 @@ Tyler, 2026-12-09 and 2026-12-16. Step 4 of `SKILL.md` points here.
   answer to a `Decision` brings, goes back to the same builder through SendMessage, with its context intact and the
   reason given. The lead stages the tree first and reads the round back the same way. A builder the lead can no
   longer reach is replaced by a fresh one, given the brief, "The build" and its last report.
+- Two rounds at most (Tyler, 2026-12-20): the build and one later round, whatever asks for the second, a timing run
+  or a failing test included. A third round is never started, and a hand-over names the rounds spent under "What is
+  built". What is still open then goes to Tyler as choices: land as it stands with what is open named in the build
+  report, where the checks pass; cut the scope; or set the issue aside.
 - A lead in Codex or Antigravity cannot start a builder yet: running the brief through `tools/dispatch.py` in a
   sandbox that can write is piece 3 of #45. There an `engine` issue stops at step 4 of the skill, and the lead tells
   Tyler.

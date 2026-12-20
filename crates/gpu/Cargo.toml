@@ -1,0 +1,49 @@
+[package]
+name = "o2-gpu"
+description = "The O2 GPU owner: every Vulkan call, the device, its resources' lifetimes and their synchronisation, behind a safe API, with or without a window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ash = "0.38.0"
+
+# The workspace's rows, restated, since cargo takes no `[lints.rust]` table beside `[lints] workspace = true`.
+# Each row's reason is beside it in the root Cargo.toml. One row differs: `unsafe_code` is "deny", not "forbid",
+# so each module that calls Vulkan lifts it with `#![expect]`, never at a crate root. tools/check/lintrows.py
+# holds that every other row matches the workspace's, and where the lifts may sit.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+allow_attributes_without_reason = "warn"
+allow_attributes = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+mem_forget = "warn"
+float_cmp_const = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+invalid_rust_codeblocks = "deny"
+invalid_codeblock_attributes = "deny"
+bare_urls = "deny"
+unescaped_backticks = "deny"

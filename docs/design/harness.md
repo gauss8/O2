@@ -19,11 +19,13 @@ sgconfig.yml               # planned: ast-grep's config
 README.md, LICENSE         # what O2 is and how to run the check; MIT
 
 crates/                    # the engine; planned: each crate with its AGENTS.md, CLAUDE.md bridge and README.md map
-  editor/                  # the editor's workspace (#207) on the spike of #170: Tauri, a React and TypeScript UI in `ui/`, a native Vulkan viewport; holds `unsafe`
+  editor/                  # the editor's workspace (#207) on the spike of #170: Tauri, a React and TypeScript UI in `ui/`, a native Vulkan viewport drawn through `gpu/` and `renderer/`; holds no `unsafe`
   engine/                  # the crate a game links against: the authored state, the live state of a run, the playback
-  gpu/                     # planned (#46): Vulkan, allocation, synchronisation; with `editor/`, one of the crates that hold `unsafe`
+  gpu/                     # the GPU owner (#324): Vulkan, allocation, synchronisation, one window's surface; one of the two crates that hold `unsafe`; the floor #46 extends
+  platform/                # the platform owner (#324): native window integration and the Win32 calls; holds `unsafe`
+  renderer/                # the renderer (#324): lays out quads and draws them through `gpu/`; `forbid`
   shaders/                 # planned: Slang sources, their build step, generated host bindings
-  physics/  render/  platform/     # planned
+  physics/                 # planned
   sandbox/                 # planned: the runnable app
 
 harness/                   # neutral sources the per-CLI files are generated from
@@ -161,7 +163,8 @@ What was ruled, studied and planned:
 - GitHub issues — what is not built. The build order is its parent issues: #43 the floor's gates, #44 the
   backlog and the docs, #45 three CLIs from one source, #46 the GPU floor, #47 the workflow, #48
   measurement. #45 blocks #46 and #48. A build's own trials are in its build report, a comment on its issue.
-- `docs/design/editor.md` — the editor. `docs/design/physics-goal.md` — what the engine is for.
+- `docs/design/editor.md` — the editor, and the GPU owner, the platform owner and the renderer (its section 2).
+  `docs/design/physics-goal.md` — what the engine is for.
 
 ## Not checked
 
@@ -295,4 +298,4 @@ later build leaves untried is in its build report, under "Not tried".
 
 - `verify` on a Python older than 3.12, where `tooltest` refuses to run: tried only by a test with a stand-in.
 - Whether ast-grep parses Slang; whether `cargo careful`, `loom` and `shuttle` run on Windows; the exact shape
-  of Slang's reflection JSON; whether GPU tests run headless on the AMD driver.
+  of Slang's reflection JSON.

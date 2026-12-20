@@ -121,13 +121,12 @@ the worktree, with `--locked`. Before a hand measurement, build once so the next
 - **Compiling and linking apart from running**: `cargo nextest run --workspace --locked --no-run`, then the
   same without `--no-run`, which then only runs; the doc tests apart, `cargo test --doc --workspace --locked`.
   Measured: `python tools/buildcost.py --only test-build --only test-run-first --only test-run --only doc-tests`.
-- **The engine alone**: `cargo check -p o2-engine --locked`, and
-  `cargo nextest run -p o2-engine --locked -E "not binary(scratch_checkout)"`. Neither compiles the editor or
-  Tauri.
+- **The engine alone**: `cargo check -p o2-engine --locked`, and `cargo nextest run -p o2-engine --locked`.
+  Neither compiles the editor or Tauri, and no engine test starts cargo.
 - **Tests that still run the editor**: the `o2-editor` tests, among them `crates/editor/tests/version.rs`,
-  which starts the built editor, and `crates/engine/tests/scratch_checkout.rs`, whose `Crates::Both` builds
-  compile the editor in its scratch checkout. A test that names `CARGO_BIN_EXE_o2-editor`, or starts cargo, is
-  another.
+  which starts the built editor. A test that names `CARGO_BIN_EXE_o2-editor`, or starts a cargo build that
+  takes in the editor, is another. `crates/run/tests/scratch_checkout.rs` starts cargo one package at a time
+  and builds no editor.
 
 ## A worked review
 

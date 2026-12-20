@@ -1,16 +1,19 @@
-"""Check which way the workspace's crates depend on each other, and which of them reach a crate kept to a few.
+"""Check which way the workspace's crates depend on each other, and which of them take or reach a crate kept to a few.
 
 The engine is what a game links. A crate of ours it depends on, or a crate from outside that it reaches through any
 chain, is built with it: at 6055a3a Tauri and tauri-build alone brought 202 of the 232 packages below the editor.
 `crate-approved` (cratelist.py) holds the names a manifest writes and exempts our own crates; this check holds the
 directions between our crates and the graph cargo resolves, against the one list, `edges.toml`.
 
-Two rules, one id:
+Three rules, one id:
     directions  each dependency one workspace member declares on another, of any kind, for any target, optional
                 or not, is named in the `may` of the first one's [workspace] row; and every member has a row
+    direct      a crate with a [direct] row is declared, of any kind, for any target, optional or not, only by the
+                members its `only` names: the low-level crates, Vulkan's and Win32's, each kept to its owner (#324).
+                Reaching it through another crate is not held by this rule
     reach       a crate with a [reach] row is reached, directly or through any chain, only from the members its
                 `only` names
-#324 adds its crates as rows; neither rule names a crate of its own.
+No rule names a crate of its own: the list does.
 
 Both read one run of `cargo metadata --format-version 1 --locked --offline --all-features` on the workspace: the
 lock as it is, nothing fetched and nothing written. Its scope:
@@ -21,13 +24,13 @@ lock as it is, nothing fetched and nothing written. Its scope:
               system, the one the check runs on or not.
     kinds     a member's own edges of every kind, normal, dev and build; onward from there, normal and build
               alone, since cargo builds no dev-dependency of a dependency.
-Directions are read from each member's declared dependencies, as its manifest writes them, and matched to a member
-by the folder their `path` names: cargo leaves a dependency on a crate with no library, as the editor is, out of the
-graph it resolves, with a warning, though the manifest still declares it. Else a declaration is matched to its edge
-in that resolved graph, by name, kind, target and the name its code calls it by, so a `[patch]` that makes one
-written by version a member counts, and a crate from outside that shares a member's name does not; a declaration
-cargo resolved no edge for is on the member of its name, if there is one. Reach is read from the resolved graph,
-matched by package ID and named by each package's own name, so a dependency a manifest renames, as
+Directions and direct are read from each member's declared dependencies, as its manifest writes them, and matched to
+a member by the folder their `path` names: cargo leaves a dependency on a crate with no library, as the editor is,
+out of the graph it resolves, with a warning, though the manifest still declares it. Else a declaration is matched
+to its edge in that resolved graph, by name, kind, target and the name its code calls it by, so a `[patch]` that
+makes one written by version a member counts, and a crate from outside that shares a member's name does not; a
+declaration cargo resolved no edge for is on the member of its name, if there is one. Reach is read from the
+resolved graph, matched by package ID and named by each package's own name, so a dependency a manifest renames, as
 `shell = { package = "tauri", .. }`, is still `tauri`. A graph with no node for a member is not read.
 
 A hit is on the manifest of the member it starts from, and gives the path: each step with its kinds, the target
@@ -56,7 +59,9 @@ COMMAND = ("cargo", "metadata", "--format-version", "1", "--locked", "--offline"
 # Seconds cargo may take to give the graph: about one on the dev's PC, the cache warm (2026-12-19).
 TIMEOUT = 300
 # Each table of the list, and the field a row of it names members in, beside its `why`.
-TABLES = {"workspace": "may", "reach": "only"}
+TABLES = {"workspace": "may", "direct": "only", "reach": "only"}
+# The tables in words, as a hit names them.
+READ = ", ".join(f"[{table}]" for table in list(TABLES)[:-1]) + f" and [{list(TABLES)[-1]}]"
 # The kinds cargo builds of a package reached through another: normal and build, no dev-dependency of a dependency.
 ONWARD = (None, "build")
 # The kinds of target cargo builds a library of, which is what another package's code calls a dependency by.
@@ -115,7 +120,7 @@ def rows(listed: dict) -> tuple[dict[str, dict[str, list[str]]], list[Hit]]:
     """The list's rows, by table, each crate with the members its row names; and a hit for each row that is wrong."""
     found: dict[str, dict[str, list[str]]] = {table: {} for table in TABLES}
     wrong = [
-        Hit(RULE, LIST_PATH, 0, f"[{table}] is no table this check reads: it reads [{'] and ['.join(TABLES)}]")
+        Hit(RULE, LIST_PATH, 0, f"[{table}] is no table this check reads: it reads {READ}")
         for table in listed
         if table not in TABLES
     ]
@@ -222,7 +227,7 @@ def held(metadata: dict, listed: dict, root: Path) -> Iterator[Hit]:
     """The hits for cargo's `metadata` of the workspace at `root`, held to the parsed list `listed`."""
     found, wrong = rows(listed)
     yield from wrong
-    may, only = found["workspace"], found["reach"]
+    may, direct, only = found["workspace"], found["direct"], found["reach"]
     packages = {package["id"]: package for package in metadata["packages"]}
     members = sorted(
         (id for id in metadata["workspace_members"] if id in packages), key=lambda id: packages[id]["name"]
@@ -247,10 +252,26 @@ def held(metadata: dict, listed: dict, root: Path) -> Iterator[Hit]:
         if name not in may:
             yield Hit(RULE, where, 0, f"`{name}` is a workspace member with no [workspace] row in {LIST_PATH}")
         on: dict[str, list[dict]] = {}
+        taken: dict[str, list[dict]] = {}
         for declared in packages[member].get("dependencies", []):
             other = on_member(declared, nodes.get(member, []), packages, folders, by_name)
             if other is not None and other != member:
                 on.setdefault(other, []).append(declared)
+            elif other is None and str(declared.get("name")) in direct:
+                taken.setdefault(str(declared.get("name")), []).append(declared)
+        for crate, declared in sorted(taken.items()):
+            if name not in direct[crate]:
+                renames = sorted({entry["rename"] for entry in declared if entry.get("rename")})
+                written = f" as `{'`, `'.join(renames)}`" if renames else ""
+                allowed = ", ".join(f"`{owner}`" for owner in direct[crate])
+                allowed = f"{allowed} alone" if allowed else "no workspace crate"
+                yield Hit(
+                    RULE,
+                    where,
+                    0,
+                    f"`{name}` -({said(declared)})-> `{crate}`{written}: `{crate}` may be declared by {allowed} "
+                    f"([direct] in {LIST_PATH})",
+                )
         for other, declared in sorted(on.items(), key=lambda item: packages[item[0]]["name"]):
             if name in may and packages[other]["name"] not in may[name]:
                 renames = sorted({entry["rename"] for entry in declared if entry.get("rename")})
@@ -275,9 +296,11 @@ def held(metadata: dict, listed: dict, root: Path) -> Iterator[Hit]:
     RULE,
     rule=(
         f"A workspace crate depends on another, by any kind, for any target, only where its row in {LIST_PATH} "
-        "names that crate in `may`, and every workspace crate has a row; a crate with a [reach] row there, as tauri "
-        "and tauri-build, is reached, directly or through any chain, with every feature on and for every target, "
-        "only from the workspace crates its `only` names. The graph is `cargo metadata --locked --offline`'s."
+        "names that crate in `may`, and every workspace crate has a row; a crate with a [direct] row there, as ash "
+        "and windows-sys, is declared as a dependency, of any kind and for any target, only by the workspace crates "
+        "its `only` names; a crate with a [reach] row, as tauri and tauri-build, is reached, directly or through any "
+        "chain, with every feature on and for every target, only from the workspace crates its `only` names. The "
+        "graph is `cargo metadata --locked --offline`'s."
     ),
 )
 def edges() -> Iterable[Hit]:

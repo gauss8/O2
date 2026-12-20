@@ -1,0 +1,20 @@
+[package]
+name = "o2-run"
+description = "o2-run: an O2 scene run headless, with no window, through the same stepping the editor plays."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The build version `--version` reports, which only this crate's build works out from git.
+o2-build-info = { path = "../build-info" }
+# The authored state the runner loads and the live state it steps. By path with no version, as the editor
+# names it, so the release number stays written once, in the root manifest.
+o2-engine = { path = "../engine" }
+# The report lines, written as JSON. The versions the engine takes, so the tree holds one copy.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[lints]
+workspace = true

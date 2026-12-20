@@ -420,6 +420,28 @@ class States(unittest.TestCase):
         self.assertEqual(bench.copies, [["first-1"], ["first-2"], ["first-3"]], "one copy at a time")
         self.assertEqual(self.left, [])
 
+    def test_an_edit_of_a_file_the_commit_does_not_hold_fails_before_any_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bench = Recorded(Path(folder) / "checkout", Path(folder), 3, (), {"cases": {}})
+            with self.assertRaises(buildcost.Failed) as failed, contextlib.redirect_stdout(io.StringIO()):
+                bench.measure(buildcost.BY_NAME["render"])
+        self.assertIn("crates/renderer/src/lib.rs, which the measured commit does not hold", str(failed.exception))
+        self.assertEqual(bench.done, [])
+
+    def test_the_renderer_alone_is_built_for_its_edit_after_a_workspace_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bench = Recorded(Path(folder) / "checkout", Path(folder), 3, (), {"cases": {}})
+            source = bench.clone / buildcost.RENDER_FILE
+            source.parent.mkdir(parents=True)
+            source.write_text("//! The renderer.\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                bench.measure(buildcost.BY_NAME["render-renderer"])
+            self.assertEqual(source.read_text(encoding="utf-8"), "//! The renderer.\n")
+        alone = ("cargo", "build", "--locked", "-p", "o2-renderer", "--timings")
+        workspace = tuple(buildcost.build_command("workspace"))
+        self.assertIn(("unmeasured", workspace, "primed-workspace"), bench.done)
+        self.assertEqual([command for how, command, _ in bench.done if how == "measured"], [alone] * 3)
+
     def test_the_commit_case_checks_the_measured_commit_out_again(self):
         done = self.measure("commit")
         self.assertEqual(done[-1][1], ("git", "checkout", "--quiet", "--detach", "f00d"))

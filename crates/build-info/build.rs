@@ -1,5 +1,5 @@
-//! Works out the engine's build version and hands it to the library, which includes the file this writes.
-//! Design: `docs/design/release.md`.
+//! Works out the build version and hands it to the library, which includes the file this writes. Design:
+//! `docs/design/release.md`.
 
 #[path = "src/build_version.rs"]
 mod build_version;

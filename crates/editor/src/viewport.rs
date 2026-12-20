@@ -11,25 +11,23 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use o2_engine::ObjectId;
+use o2_gpu::{Begun, Gpu, GpuError, GpuOptions, Started};
+use o2_platform::{Parent, PlatformError, ViewportWindow};
+use o2_renderer::{Extent, PixelRect, RenderError, Renderer};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::error::{EventLoopError, OsError};
+use winit::error::EventLoopError;
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::platform::windows::EventLoopBuilderExtWindows;
-use winit::raw_window_handle::Win32WindowHandle;
-use winit::window::{Window, WindowId};
+use winit::window::WindowId;
 
-use crate::gpu::{self, Begun, Frame, GpuError, Options, Renderer};
 use crate::input::{FocusPoll, Held, Input, KeyAction, Stroke};
-use crate::scene::{
-    Change, EditNumber, Extent, Outline, Pixel, PixelRect, Refused, Scene, Start, Toward,
-};
+use crate::scene::{Change, EditNumber, Outline, Pixel, Refused, Scene, Start, Toward};
 use crate::stats::{self, Clock, Stats};
-use crate::win32;
 
 /// Physical pixels the view moves each frame while a W, A, S or D key is held.
 const KEY_STEP: f32 = 8.0;
@@ -156,7 +154,7 @@ impl Panels for NoPanels {
 pub(crate) enum Host {
     /// A child of the editor's main window, taking the panels' messages.
     Editor {
-        parent: Win32WindowHandle,
+        parent: Parent,
         inbox: Receiver<Message>,
     },
     /// A top-level window of this size, in physical pixels.
@@ -167,16 +165,18 @@ pub(crate) enum Host {
 #[derive(Debug)]
 pub(crate) enum ViewportError {
     EventLoop(EventLoopError),
-    Window(OsError),
+    Window(PlatformError),
     Gpu(GpuError),
+    Render(RenderError),
 }
 
 impl fmt::Display for ViewportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EventLoop(error) => write!(f, "the event loop failed: {error}"),
-            Self::Window(error) => write!(f, "the viewport's window could not be made: {error}"),
+            Self::Window(error) => write!(f, "the viewport's window: {error}"),
             Self::Gpu(error) => write!(f, "{error}"),
+            Self::Render(error) => write!(f, "{error}"),
         }
     }
 }
@@ -196,8 +196,10 @@ enum Seen {
 /// The viewport's state on the thread that runs it.
 struct Viewport {
     host: Host,
-    options: Options,
-    renderer: Option<Renderer>,
+    options: GpuOptions,
+    /// The GPU owner, with the viewport's window, from the first `resumed` until the viewport stops.
+    gpu: Option<Gpu<ViewportWindow>>,
+    renderer: Renderer,
     scene: Scene,
     panels: Box<dyn Panels>,
     /// Whether the panels missed the last outline sent them.
@@ -254,10 +256,10 @@ fn send_scene(scene: &Scene, panels: &mut dyn Panels, behind: &mut Behind) {
 ///
 /// # Errors
 ///
-/// When the event loop, the window or the renderer fails.
+/// When the event loop, the window, the GPU or the renderer fails.
 pub(crate) fn run(
     host: Host,
-    options: Options,
+    options: GpuOptions,
     start: Start,
     panels: Box<dyn Panels>,
 ) -> Result<(), ViewportError> {
@@ -276,7 +278,8 @@ pub(crate) fn run(
     let mut viewport = Viewport {
         host,
         options,
-        renderer: None,
+        gpu: None,
+        renderer: Renderer::new(),
         scene: Scene::start(start),
         panels,
         scene_behind: Behind::default(),
@@ -288,30 +291,55 @@ pub(crate) fn run(
         failure: None,
     };
     let ran = event_loop.run_app(&mut viewport);
-    viewport.close_renderer();
+    viewport.close_gpu();
     viewport.stats.summarize();
     if options.validate {
         stats::say(format_args!(
             "validation errors: {}",
-            gpu::validation_errors()
+            o2_gpu::validation_errors()
         ));
     }
     ran.map_err(ViewportError::EventLoop)?;
     viewport.failure.map_or(Ok(()), Err)
 }
 
+/// Prints what the GPU found as it opened: the device and how it presents. What `--validate` lacks the GPU owner
+/// has said already, on stderr, as it found it.
+fn report(started: &Started) {
+    stats::say(format_args!(
+        "device: {} ({})",
+        started.device, started.kind
+    ));
+    if let Some(present) = &started.present {
+        stats::say(format_args!(
+            "present: {} asked, {} in use; format {}",
+            present.asked.name(),
+            present.in_use.name(),
+            present.format
+        ));
+        stats::say(format_args!(
+            "retired swapchains: {}",
+            if present.present_fences {
+                "destroyed when their present fences signal (VK_EXT_swapchain_maintenance1)"
+            } else {
+                "destroyed after vkDeviceWaitIdle (no VK_EXT_swapchain_maintenance1)"
+            }
+        ));
+    }
+}
+
 impl Viewport {
     /// Drops the window and the Vulkan objects, and ends the event loop.
     fn stop(&mut self, event_loop: &ActiveEventLoop) {
-        self.close_renderer();
+        self.close_gpu();
         event_loop.exit();
     }
 
-    /// Takes the GPU times the renderer has not yet given, then drops it with its window.
-    fn close_renderer(&mut self) {
-        if let Some(mut renderer) = self.renderer.take() {
+    /// Takes the GPU times the GPU has not yet given, then drops it with its window.
+    fn close_gpu(&mut self) {
+        if let Some(mut gpu) = self.gpu.take() {
             let stats = &mut self.stats;
-            if let Err(error) = renderer.read_unread(|gpu| stats.add_gpu(gpu)) {
+            if let Err(error) = gpu.read_unread(|time| stats.add_gpu(time)) {
                 stats::complain(format_args!("reading the last GPU times: {error}"));
             }
         }
@@ -322,8 +350,8 @@ impl Viewport {
         self.stop(event_loop);
     }
 
-    fn window(&self) -> Option<&Window> {
-        self.renderer.as_ref().map(Renderer::window)
+    fn window(&self) -> Option<&ViewportWindow> {
+        self.gpu.as_ref().and_then(Gpu::window)
     }
 
     /// Takes every message waiting; `false` once told to quit or once the panels' side has gone.
@@ -351,9 +379,19 @@ impl Viewport {
                     self.input.send_focus(self.panels.as_mut());
                 }
                 Message::Place(rect) => {
-                    if let Some(window) = self.window()
-                        && let Err(error) = win32::place(window, rect)
-                    {
+                    let PixelRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    } = rect;
+                    let placed = self.window().map(|window| {
+                        window.place(
+                            PhysicalPosition::new(x, y),
+                            PhysicalSize::new(width, height),
+                        )
+                    });
+                    if let Some(Err(error)) = placed {
                         stats::complain(format_args!("placing the viewport: {error}"));
                     }
                 }
@@ -380,7 +418,7 @@ impl Viewport {
             return;
         }
         if let Some(window) = self.window() {
-            window.set_cursor_visible(false);
+            window.window().set_cursor_visible(false);
         }
         self.recentre();
     }
@@ -399,7 +437,7 @@ impl Viewport {
     /// where a capture ended.
     fn let_go(&mut self, restore: Option<PhysicalPosition<f64>>) {
         if let Some(window) = self.window()
-            && let Err(error) = win32::release_mouse(window)
+            && let Err(error) = window.release_mouse()
         {
             stats::complain(format_args!("letting go of the mouse: {error}"));
         }
@@ -419,7 +457,7 @@ impl Viewport {
         let Some(window) = self.window() else {
             return;
         };
-        let holds = win32::holds_mouse(window);
+        let holds = window.holds_mouse();
         if let Some(restore) = self.input.mouse_held(holds) {
             self.show_cursor(restore);
         }
@@ -427,7 +465,7 @@ impl Viewport {
 
     /// Shows the cursor again at `restore`, where a capture began.
     fn show_cursor(&mut self, restore: PhysicalPosition<f64>) {
-        let Some(window) = self.window() else {
+        let Some(window) = self.window().map(ViewportWindow::window) else {
             return;
         };
         window.set_cursor_visible(true);
@@ -439,7 +477,7 @@ impl Viewport {
     }
 
     fn recentre(&mut self) {
-        let Some(window) = self.window() else {
+        let Some(window) = self.window().map(ViewportWindow::window) else {
             return;
         };
         let size = window.inner_size();
@@ -482,7 +520,7 @@ impl Viewport {
         let Some(window) = self.window() else {
             return false;
         };
-        match win32::focus(window) {
+        match window.focus() {
             Ok(()) => {
                 self.focus_poll.took();
                 self.set_focus(true, Seen::AtPress);
@@ -570,7 +608,7 @@ impl Viewport {
     /// raw mouse motion during a capture; `seen` says whether the change was seen at a press.
     fn poll_focus(&mut self, seen: Seen) {
         if let (Host::Editor { .. }, Some(window)) = (&self.host, self.window()) {
-            let has_keyboard = win32::has_focus(window);
+            let has_keyboard = window.has_focus();
             if let Some(focused) = self.focus_poll.saw(has_keyboard, self.clock.now()) {
                 self.set_focus(focused, seen);
             }
@@ -591,10 +629,10 @@ impl Viewport {
         self.catch_up();
 
         let start = self.clock.now();
-        let Some(renderer) = self.renderer.as_mut() else {
+        let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
-        let acquired = match renderer.begin(&self.clock) {
+        let acquired = match gpu.begin(&self.clock) {
             Ok(Begun::Acquired(acquired)) => acquired,
             Ok(Begun::Retry) => return,
             Ok(Begun::NoSurface) => {
@@ -621,22 +659,23 @@ impl Viewport {
             .move_view(axis(left, right), axis(up, down));
         self.scene.step();
 
-        let Some(renderer) = self.renderer.as_mut() else {
+        let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
-        let frame = Frame {
-            scene: &self.scene,
-            clock: &self.clock,
-        };
-        match renderer.draw(acquired, &frame) {
+        let scene = &self.scene;
+        let drawn = self
+            .renderer
+            .draw(gpu, acquired, |extent| scene.drawn(extent), &self.clock);
+        match drawn {
             Ok(drew) => {
-                // A click picks among what was shown, so a frame whose present was rejected is not noted.
+                // A click picks among what was shown, so a frame whose present was rejected is not noted; the
+                // quads were laid out for the sample's extent, the acquired image's.
                 if drew.shown {
-                    self.scene.showed(renderer.extent());
+                    self.scene.showed(drew.sample.extent);
                 }
                 self.stats.record(drew.sample);
             }
-            Err(error) => return self.fail(event_loop, ViewportError::Gpu(error)),
+            Err(error) => return self.fail(event_loop, ViewportError::Render(error)),
         }
         self.stats.report_if_due(self.clock.now());
     }
@@ -644,21 +683,24 @@ impl Viewport {
 
 impl ApplicationHandler for Viewport {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.renderer.is_some() || self.failure.is_some() {
+        if self.gpu.is_some() || self.failure.is_some() {
             return;
         }
-        let attributes = match &self.host {
-            Host::Editor { parent, .. } => win32::child_attributes(*parent),
-            Host::Standalone { size } => Window::default_attributes()
-                .with_title("O2 viewport (standalone)")
-                .with_inner_size(PhysicalSize::new(size.width, size.height)),
+        let window = match &self.host {
+            Host::Editor { parent, .. } => ViewportWindow::child(event_loop, *parent),
+            Host::Standalone { size } => {
+                ViewportWindow::top_level(event_loop, PhysicalSize::new(size.width, size.height))
+            }
         };
-        let window = match event_loop.create_window(attributes) {
+        let window = match window {
             Ok(window) => window,
             Err(error) => return self.fail(event_loop, ViewportError::Window(error)),
         };
-        match Renderer::new(window, self.options) {
-            Ok(renderer) => self.renderer = Some(renderer),
+        match Gpu::new(self.options, Some(window)) {
+            Ok(gpu) => {
+                report(gpu.started());
+                self.gpu = Some(gpu);
+            }
             Err(error) => self.fail(event_loop, ViewportError::Gpu(error)),
         }
     }
@@ -672,8 +714,8 @@ impl ApplicationHandler for Viewport {
         match event {
             WindowEvent::CloseRequested => self.stop(event_loop),
             WindowEvent::Resized(_) => {
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.resize();
+                if let Some(gpu) = self.gpu.as_mut() {
+                    gpu.resize();
                 }
             }
             WindowEvent::Focused(focused) => self.set_focus(focused, Seen::Elsewhere),
@@ -719,7 +761,7 @@ impl ApplicationHandler for Viewport {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.renderer.is_some() {
+        if self.gpu.is_some() {
             self.frame(event_loop);
         }
     }
