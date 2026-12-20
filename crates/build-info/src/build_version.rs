@@ -3,9 +3,9 @@
 //! A release build is one from a checkout whose checked-out commit carries the tag `v` followed by the
 //! package version, and it reports the package version alone. Every other build is a development build, and
 //! reports the package version, `-dev+` and the checked-out commit's short hash, or `unknown` where the build
-//! cannot learn the commit. This file asks git and holds that rule. It is compiled three ways and written
-//! once: by the engine's build script and by the editor's, each for its own crate, and by the engine's
-//! library under test alone, where its tests run. Design: `docs/design/release.md`.
+//! cannot learn the commit. This file asks git and holds that rule. It is compiled twice and written once:
+//! by this crate's build script, and by its library under test alone, where its tests run. Design:
+//! `docs/design/release.md`.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -201,7 +201,7 @@ mod tests {
 
     use super::{GENERATED, build_version, emit, lines, watched_paths};
 
-    /// A folder of this test's own, empty, under the engine's `OUT_DIR`.
+    /// A folder of this test's own, empty, under this crate's `OUT_DIR`.
     fn scratch(name: &str) -> PathBuf {
         let folder = Path::new(env!("OUT_DIR"))
             .join("build_version_tests")
@@ -383,8 +383,8 @@ mod tests {
         );
     }
 
-    /// The variables cargo sets for the engine's build script, with `out_dir` as its `OUT_DIR`.
-    fn engine_vars(out_dir: &Path) -> BTreeMap<&'static str, OsString> {
+    /// The variables cargo sets for this crate's build script, with `out_dir` as its `OUT_DIR`.
+    fn script_vars(out_dir: &Path) -> BTreeMap<&'static str, OsString> {
         BTreeMap::from([
             ("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR").into()),
             ("CARGO_PKG_VERSION", env!("CARGO_PKG_VERSION").into()),
@@ -395,7 +395,7 @@ mod tests {
     #[test]
     fn this_checkout_gives_the_build_version_the_library_was_built_with() {
         let out_dir = scratch("emit");
-        let vars = engine_vars(&out_dir);
+        let vars = script_vars(&out_dir);
         let mut cargo = Vec::new();
         emit(
             |name| vars.get(name).cloned(),
@@ -433,7 +433,7 @@ mod tests {
     fn a_variable_cargo_did_not_set_is_an_error_and_nothing_is_written() {
         for missing in ["CARGO_MANIFEST_DIR", "CARGO_PKG_VERSION", "OUT_DIR"] {
             let out_dir = scratch(&format!("emit_without_{missing}"));
-            let mut vars = engine_vars(&out_dir);
+            let mut vars = script_vars(&out_dir);
             vars.remove(missing);
             let mut cargo = Vec::new();
             let error =

@@ -308,7 +308,7 @@ class TheList(unittest.TestCase):
         listed = tomllib.loads(cratedeps.LIST.read_text(encoding="utf-8"))
         found, wrong = cratedeps.rows(listed)
         self.assertEqual(wrong, [])
-        self.assertEqual(found["workspace"]["o2-editor"], ["o2-engine"])
+        self.assertEqual(found["workspace"]["o2-editor"], ["o2-engine", "o2-build-info"])
         self.assertEqual(found["reach"], {"tauri": ["o2-editor"], "tauri-build": ["o2-editor"]})
 
     def test_each_wrong_row_is_a_hit(self) -> None:

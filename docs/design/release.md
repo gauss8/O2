@@ -9,21 +9,22 @@ those of `docs/design/glossary.md`: package version, build version, release buil
 
 - O2 has one semantic version, `X.Y.Z`, for the engine and the editor together (Ruled, 2026-12-18).
 - It is written by hand in one place: `version` under `[workspace.package]` in the root `Cargo.toml` (Ruled, 2026-12-18:
-  the root workspace version is the source of truth). Both crates take it with `version.workspace = true` (Built, before #273).
+  the root workspace version is the source of truth). Every package of the workspace takes it with
+  `version.workspace = true`: `o2-engine` and `o2-editor` (Built, before #273), `o2-build-info` and `o2-run` (Built, #278).
 - Nothing else is edited by hand for a new number (Built, #273). `crates/editor/tauri.conf.json` has no `version` key,
   so Tauri takes the app's version from the editor crate's package version. `crates/editor/ui/package.json` and its lock
   have no `version` for the UI package, which is private and never published. The tests
   `tauri_takes_the_app_version_from_the_package` and `the_release_number_is_written_in_no_file_of_the_editor` in
   `crates/editor/src/main.rs` fail if either copy comes back.
-- `Cargo.lock` repeats the number for the two crates. Cargo writes it; every cargo step of verify runs `--locked`, so a
-  bump refreshes the lock with one cargo command (section 4).
+- `Cargo.lock` repeats the number for each package of the workspace. Cargo writes it; every cargo step of verify runs
+  `--locked`, so a bump refreshes the lock with one cargo command (section 4).
 - The number is `0.0.0` now and stays so until the first usable sandbox (Ruled, 2026-12-18: keep `0.0.0` for now).
 - A save file's `format` number (`crates/engine/src/authored/file.rs`) is independent of this version: it moves only
   when the file format changes (the issue's "Out of scope", issue #273).
 - The harness has no version of its own: it is identified by the repository's commit until it ships independently
   (Ruled, 2026-12-18).
 
-## 2. What a build reports (Built, #273)
+## 2. What a build reports (Built, #273; where it is worked out Ruled, 2026-12-19, and Built, #278)
 
 - The package version: the three numbers. `o2_engine::version()` gives it.
 - The build version: what a build reports of itself. A release build reports the package version alone, `X.Y.Z`. A
@@ -45,27 +46,38 @@ those of `docs/design/glossary.md`: package version, build version, release buil
   copy a repository afterwards does not, by itself, run it. Whether it should is open, in issue #279.
 - Where it is reported: `o2-run --version` prints `o2-run <build version>`; `o2-editor --version` prints
   `o2-editor <build version>` and opens no window; the editor and its standalone window print
-  `version: <build version>` as their first line at start. `o2_engine::build_version()` gives the engine's. Where
-  stdout refuses the line, `o2-editor --version` ends with exit code 1 and one line on stderr, as `o2-run` does.
-- How it is worked out: one source file in the engine's folder, `crates/engine/src/build_version.rs`, asks git and holds
-  the rule. The engine's and the editor's build scripts both compile it, and each writes the string into a generated
-  source file its crate includes. The editor's build script still works its build version out for itself, and the editor takes the engine by path
-  for the authored state (#209). `deny.toml` holds `allow-wildcard-paths = true` (Ruled, 2026-12-19), so a path
-  dependency with no version passes; wildcards from crates.io stay denied. Whether the build script reports
-  `o2_engine::build_version()` instead is open, in issue #278, as is whether the scratch test keeps building the editor. Git's own environment
+  `version: <build version>` as their first line at start. `o2_build_info::build_version()` gives it, the one value
+  both report (Ruled, 2026-12-19). Where stdout refuses the line, `o2-editor --version` ends with exit code 1 and one
+  line on stderr, as `o2-run` does.
+- How it is worked out (Ruled, 2026-12-19; Built, #278): one small crate, `o2-build-info` (`crates/build-info`), holds
+  the workspace's one build script that asks git. Its `src/build_version.rs` holds the rule and the git questions; the
+  build script compiles that file, writes the string into a generated source file, and the library includes it as
+  `o2_build_info::build_version()`. `o2-run` and `o2-editor` take the crate by path. The engine does not, and has no
+  build script, so a commit or a tag change compiles `o2-build-info` and the executables that report it again, and
+  leaves the engine's compiled library fresh. The editor's build script runs Tauri's build alone, and the editor takes
+  the engine by path for the authored state (#209). `deny.toml` holds `allow-wildcard-paths = true` (Ruled,
+  2026-12-19), so a path dependency with no version passes; wildcards from crates.io stay denied. Git's own environment
   variables (`GIT_DIR` and its kin) are removed before git is asked, so a hook's variables do not move the answer. The
   tags on the checked-out commit are asked with `git for-each-ref`, so a column setting in the user's git config does
   not join two tags on one line; a line of git's output is read whole but for its line end.
-- A build script runs again when the checked-out commit or the tags change: it watches `HEAD`, the ref `HEAD` names (or
+- The build script runs again when the checked-out commit or the tags change: it watches `HEAD`, the ref `HEAD` names (or
   the folder that would hold it), `packed-refs` and `refs/tags` in the repository's git folder. Not checked: a repository
   in git's reftable layout.
-- What holds it: the rule's cases and the watched paths, the unit tests in `crates/engine/src/build_version.rs`; each
-  binary's `--version`, `crates/engine/tests/version.rs` and `crates/editor/tests/version.rs`; and both binaries in a
-  scratch checkout, across a first commit, an empty second commit, packed refs, a bump of the root version, matching and
-  mismatched tags and a copy with no repository of its own, the one test in `crates/engine/tests/scratch_checkout.rs`.
-  That test builds the editor in the scratch checkout four times and is the slowest test verify runs: by the builder's
-  measurement about 265 s the first time in a worktree and 75 to 96 s after that, with 1.9 GB kept under `target/tmp`.
-  Whether it keeps building the editor is open, in issue #278.
+- What holds it: the rule's cases and the watched paths, the unit tests in `crates/build-info/src/build_version.rs`;
+  the build version's form, the unit test in `crates/build-info/src/lib.rs`; each binary's `--version` line against
+  `o2_build_info::build_version()`, `crates/run/tests/version.rs` and `crates/editor/tests/version.rs`; the editor's
+  start line, made from that same value, the unit test `the_start_line_reports_the_shared_build_version` in
+  `crates/editor/src/main.rs` (Ruled, 2026-12-20); that the engine takes no crate of the workspace, the rule
+  `crate-edges`, through the engine's row of `tools/check/edges.toml`; and the one test in
+  `crates/run/tests/scratch_checkout.rs`.
+- That test copies the checkout's build inputs into a scratch checkout and builds there one package at a time, never
+  the editor. It builds `o2-engine` alone first, which compiles neither executable nor `o2-build-info`. Then it builds
+  `o2-run` across: no commit; a first and an empty second commit; a `GIT_DIR` that names another repository; packed
+  refs; a bump of the root version; a build with nothing changed; mismatched, lightweight and annotated tags; and a copy
+  with no repository of its own. It reads cargo's JSON `compiler-artifact` messages, so it shows the engine's library
+  fresh after each commit, the `GIT_DIR` case, the packed refs, each tag and the copy with no repository, and compiled
+  again after the bump; `o2-build-info` compiled again after the first and the second commit; and the build with
+  nothing changed compiling nothing.
 
 ## 3. When each part moves (Proposed: the lead's reading of semantic versioning for O2. Tyler has ruled that the version is semantic and that the first usable sandbox is `0.1.0`, and nothing further, Ruled 2026-12-18.)
 
@@ -84,13 +96,13 @@ those of `docs/design/glossary.md`: package version, build version, release buil
 Each step, in order. A commit, a push and a tag are made only on Tyler's word.
 
 1. On the release's branch, set `version` in the root `Cargo.toml` to `X.Y.Z`. Run `cargo update --workspace` once, so
-   `Cargo.lock` follows: only the two crates' `version` lines change there. Edit nothing else.
+   `Cargo.lock` follows: only the workspace packages' `version` lines change there. Edit nothing else.
 2. Land it as any change: `python tools/verify.py --focused` before the review, then the review and the push. The
    pre-push hook runs the full check: an agent's CLI is refused a full run anywhere else, and Tyler's own terminal
    may run it by hand. The push agent merges the pull request.
 3. Tag the merge commit on main and push the tag: `git fetch origin`, `git tag -a vX.Y.Z origin/main -m "O2 X.Y.Z"`,
    `git push origin vX.Y.Z`. The pre-push hook lets a tag push through: it carries no new tree.
-4. Check it, in a clean checkout of the tag: `cargo run -p o2-engine --bin o2-run --locked -- --version` prints
+4. Check it, in a clean checkout of the tag: `cargo run -p o2-run --locked -- --version` prints
    `o2-run X.Y.Z`, and `cargo run -p o2-editor --locked -- --version` prints `o2-editor X.Y.Z`. A line that ends
    `-dev+...` means the tag is not on the commit checked out, or does not match the root `Cargo.toml`.
 5. A release is built from a clean checkout of its tag.
@@ -104,7 +116,9 @@ Each step, in order. A commit, a push and a tag are made only on Tyler's word.
 
 ## Not checked
 
-- The `version:` line at the start of the editor and of the standalone window: it needs a window, and no agent opens one.
+- The `version:` line at the start of the editor and of the standalone window, as the built editor writes it: the
+  editor writes it just before it opens its window, so reading it from the built binary opens one, and no agent opens
+  one. A unit test holds the line's text to the shared build version (section 2; Ruled, 2026-12-20).
 - A build with git absent from the path: the code reports `-dev+unknown`; no test removes git.
 - A repository in git's reftable layout: the build script watches loose ref files and `packed-refs`, and a commit there
   would not run it again.

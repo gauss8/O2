@@ -1,16 +1,15 @@
-//! One package version for the engine and the editor, and a build that names its commit, shown in a scratch
-//! checkout: a copy of this checkout's build inputs under cargo's folder for test files, made a git
-//! repository of its own, built there by cargo into a target folder of its own, and asked through its own
-//! binaries' `--version`. One checkout and one target folder serve every case, in order, in one test, so
-//! the dependencies are compiled once. Design: `docs/design/release.md`.
+//! One package version for every crate, a build that names its commit, and an engine that git does not
+//! rebuild, shown in a scratch checkout: a copy of this checkout's build inputs under cargo's folder for test
+//! files, made a git repository of its own, built there by cargo one package at a time into a target folder
+//! of its own, and asked through the runner's `--version`. Each build's `compiler-artifact` messages say
+//! which crates cargo compiled and which it found fresh; none is the editor's. One checkout and one target
+//! folder serve every case, in order, in one test, so the dependencies are compiled once. Design:
+//! `docs/design/release.md`.
 
 use std::error::Error;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::Duration;
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -18,10 +17,9 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
 const BUMPED: &str = "7.8.9";
 /// The folders under `crates/` that are no build input: what npm, Vite, tauri-build and cargo write.
 const NOT_COPIED: [&str; 4] = ["node_modules", "dist", "gen", "target"];
-/// How long the test sleeps between two looks at whether a scratch binary has ended.
-const POLL: Duration = Duration::from_millis(50);
-/// How many looks it takes before it stops the binary: five seconds of them.
-const POLLS: u32 = 100;
+/// The workspace's packages, in name order: the order the lock lists them in, and the test sorts
+/// `cargo metadata`'s into.
+const MEMBERS: [&str; 4] = ["o2-build-info", "o2-editor", "o2-engine", "o2-run"];
 
 /// Copies the folder `from` to `to`, without the folders `NOT_COPIED` names. Each file is written anew, so
 /// every copy is newer than what an earlier run left in the scratch target folder.
@@ -39,11 +37,97 @@ fn copy_folder(from: &Path, to: &Path) -> Outcome<()> {
     Ok(())
 }
 
-/// Which of the scratch checkout's crates a build makes.
-#[derive(Clone, Copy)]
-enum Crates {
-    Engine,
-    Both,
+/// One `compiler-artifact` message of a scratch build.
+#[derive(Debug)]
+struct Artifact {
+    /// The name of the target's package.
+    package: String,
+    /// The target's kinds, as cargo names them: `lib`, `bin`, `custom-build` and the like.
+    kinds: Vec<String>,
+    /// Whether cargo found the target up to date, and so did not compile it.
+    fresh: bool,
+}
+
+/// The package name in a package ID of cargo's messages, which ends in `#`, the name, `@` and the version.
+fn package_name(id: &str) -> Outcome<String> {
+    id.rsplit_once('#')
+        .and_then(|(_, spec)| spec.split_once('@'))
+        .map(|(name, _)| name.to_owned())
+        .ok_or_else(|| format!("{id} ends in no #name@version").into())
+}
+
+/// A scratch build that passed: the artifacts cargo reported, in its order, and what it wrote to stderr.
+struct Build {
+    artifacts: Vec<Artifact>,
+    stderr: String,
+}
+
+impl Build {
+    /// Reads cargo's JSON messages, one a line in `stdout`, and keeps the `compiler-artifact` ones.
+    fn read(stdout: &str, stderr: String) -> Outcome<Self> {
+        let mut artifacts = Vec::new();
+        for line in stdout.lines() {
+            let message: serde_json::Value = serde_json::from_str(line)?;
+            if message["reason"] != "compiler-artifact" {
+                continue;
+            }
+            let id = message["package_id"]
+                .as_str()
+                .ok_or_else(|| format!("an artifact with no package ID: {line}"))?;
+            let kinds = message["target"]["kind"]
+                .as_array()
+                .ok_or_else(|| format!("an artifact with no target kind: {line}"))?
+                .iter()
+                .map(|kind| kind.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+                .ok_or_else(|| format!("a target kind that is no string: {line}"))?;
+            let fresh = message["fresh"]
+                .as_bool()
+                .ok_or_else(|| format!("an artifact with no fresh: {line}"))?;
+            artifacts.push(Artifact {
+                package: package_name(id)?,
+                kinds,
+                fresh,
+            });
+        }
+        if artifacts.is_empty() {
+            return Err(format!("the build reported no artifact: {stderr}").into());
+        }
+        Ok(Self { artifacts, stderr })
+    }
+
+    /// Whether the build reported any artifact of `package`.
+    fn has(&self, package: &str) -> bool {
+        self.artifacts
+            .iter()
+            .any(|artifact| artifact.package == package)
+    }
+
+    /// Whether cargo found `package`'s library fresh. The build must have reported it once.
+    fn library_fresh(&self, package: &str) -> Outcome<bool> {
+        let mut libraries = self.artifacts.iter().filter(|artifact| {
+            artifact.package == package && artifact.kinds.iter().any(|kind| kind == "lib")
+        });
+        match (libraries.next(), libraries.next()) {
+            (Some(library), None) => Ok(library.fresh),
+            _ => Err(format!(
+                "the build did not report {package}'s library once: {:?}",
+                self.artifacts
+            )
+            .into()),
+        }
+    }
+
+    /// The warnings `package`'s build script gave. Cargo writes each on stderr, also with JSON messages on
+    /// stdout, as `warning: `, the package, `@`, its version, `: ` and the script's text.
+    fn warnings(&self, package: &str) -> Vec<&str> {
+        let prefix = format!("warning: {package}@");
+        self.stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .filter_map(|rest| rest.split_once(": ").map(|(_, text)| text))
+            .collect()
+    }
 }
 
 /// The scratch checkout and what lies around it, all in one folder under cargo's folder for test files.
@@ -115,7 +199,7 @@ impl Scratch {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
-            .ok_or("the engine's folder is not two folders under the root")?;
+            .ok_or("the runner's folder is not two folders under the root")?;
         fs::create_dir_all(&scratch.root)?;
         for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
             fs::write(scratch.root.join(file), fs::read(source.join(file))?)?;
@@ -191,6 +275,9 @@ impl Scratch {
             .current_dir(&self.root)
             .env("CARGO_TARGET_DIR", &self.target)
             .env("CARGO_INCREMENTAL", "0")
+            // `Build::warnings` reads stderr as plain text, which a caller's `CARGO_TERM_COLOR=always`
+            // would break by wrapping each `warning` label in escape codes.
+            .env("CARGO_TERM_COLOR", "never")
             // With a target named, cargo builds under a folder of that name, not where `reported` looks.
             .env_remove("CARGO_BUILD_TARGET")
             .env_remove("GIT_CEILING_DIRECTORIES");
@@ -200,81 +287,60 @@ impl Scratch {
         command
     }
 
-    /// Builds `crates` of the scratch checkout with `--locked`, after `set` has had its say on the cargo
-    /// command's environment, and returns what cargo wrote to stderr.
-    fn build_with(&self, crates: Crates, set: impl FnOnce(&mut Command)) -> Outcome<String> {
-        let mut command = match crates {
-            Crates::Engine => self.cargo(&["build", "--locked", "--package", "o2-engine"]),
-            Crates::Both => self.cargo(&["build", "--locked"]),
-        };
+    /// Builds `package` of the scratch checkout with `--locked`, after `set` has had its say on the cargo
+    /// command's environment, and returns what cargo reported. No build compiles the editor.
+    fn build_with(&self, package: &str, set: impl FnOnce(&mut Command)) -> Outcome<Build> {
+        let mut command = self.cargo(&[
+            "build",
+            "--locked",
+            "--package",
+            package,
+            "--message-format=json-render-diagnostics",
+        ]);
         set(&mut command);
         let output = command.output()?;
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         if !output.status.success() {
-            return Err(format!("the scratch build failed: {stderr}").into());
+            return Err(format!("the scratch build of {package} failed: {stderr}").into());
         }
-        Ok(stderr)
+        let build = Build::read(&String::from_utf8(output.stdout)?, stderr)?;
+        assert!(!build.has("o2-editor"), "{:?}", build.artifacts);
+        Ok(build)
     }
 
-    /// What the scratch checkout's `program` writes after its name when asked for its version. `--version`
-    /// is the only argument a scratch binary is given: with any other, the editor opens a window.
-    fn reported(&self, program: &str) -> Outcome<String> {
+    /// Builds the scratch runner and returns what cargo reported.
+    fn build(&self) -> Outcome<Build> {
+        self.build_with("o2-run", |_| {})
+    }
+
+    /// What the scratch runner writes after its name when asked for its version.
+    fn reported(&self) -> Outcome<String> {
         let binary = self
             .target
             .join("debug")
-            .join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
-        let mut child = Command::new(&binary)
+            .join(format!("o2-run{}", std::env::consts::EXE_SUFFIX));
+        let output = Command::new(&binary)
             .arg("--version")
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let mut ended = None;
-        for _ in 0..POLLS {
-            ended = child.try_wait()?;
-            if ended.is_some() {
-                break;
-            }
-            thread::sleep(POLL);
-        }
-        let Some(status) = ended else {
-            child.kill()?;
-            child.wait()?;
-            return Err(
-                format!("{program} --version had not ended after {:?}", POLL * POLLS).into(),
-            );
-        };
-        let mut stdout = String::new();
-        if let Some(mut pipe) = child.stdout.take() {
-            pipe.read_to_string(&mut stdout)?;
-        }
-        let mut stderr = String::new();
-        if let Some(mut pipe) = child.stderr.take() {
-            pipe.read_to_string(&mut stderr)?;
-        }
-        if status.code() != Some(0) || !stderr.is_empty() {
-            return Err(format!("{program} --version ended with {status}: {stderr}").into());
+            .output()?;
+        let stdout = String::from_utf8(output.stdout)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() != Some(0) || !stderr.is_empty() {
+            return Err(format!("o2-run --version ended with {}: {stderr}", output.status).into());
         }
         stdout
-            .strip_prefix(program)
-            .and_then(|rest| rest.strip_prefix(' '))
+            .strip_prefix("o2-run ")
             .and_then(|rest| rest.strip_suffix('\n'))
             .map(str::to_owned)
-            .ok_or_else(|| format!("{program} --version wrote {stdout:?}").into())
+            .ok_or_else(|| format!("o2-run --version wrote {stdout:?}").into())
     }
 
-    /// Builds the scratch engine and returns the build version its runner reports.
-    fn engine(&self) -> Outcome<String> {
-        self.build_with(Crates::Engine, |_| {})?;
-        self.reported("o2-run")
-    }
-
-    /// Builds the scratch engine and editor and returns the build version both report, which is one.
-    fn both(&self) -> Outcome<String> {
-        self.build_with(Crates::Both, |_| {})?;
-        let engine = self.reported("o2-run")?;
-        assert_eq!(self.reported("o2-editor")?, engine);
-        Ok(engine)
+    /// Builds the scratch runner, checks that the engine's library was not compiled again, and returns the
+    /// build version the runner reports.
+    fn engine_fresh(&self) -> Outcome<String> {
+        let build = self.build()?;
+        assert!(build.library_fresh("o2-engine")?, "{:?}", build.artifacts);
+        self.reported()
     }
 
     /// Writes `file` of the scratch checkout again with what it holds, so that it is newer than any build.
@@ -284,37 +350,67 @@ impl Scratch {
     }
 }
 
-/// A repository with no commit yet builds, as a development build of an unknown commit; after
-/// its first commit the build names that commit, and after a second commit that changes no file, the second.
+/// The engine builds alone, before the copy has a repository of its own, and its build compiles neither
+/// executable nor the build information.
+fn the_engine_builds_alone(scratch: &Scratch) -> Outcome<()> {
+    let build = scratch.build_with("o2-engine", |_| {})?;
+    assert!(build.has("o2-engine"), "{:?}", build.artifacts);
+    for other in ["o2-build-info", "o2-run", "o2-editor"] {
+        assert!(!build.has(other), "{other}: {:?}", build.artifacts);
+    }
+    Ok(())
+}
+
+/// A repository with no commit yet builds, as a development build of an unknown commit, with one warning;
+/// after its first commit the build names that commit, and after a second commit that changes no file, the
+/// second. Neither commit compiles the engine again, and each compiles the build information again.
 fn first_and_second_commit(scratch: &Scratch, base: &str) -> Outcome<()> {
     scratch.git(&scratch.root, &["init", "--quiet", "--initial-branch=main"])?;
     scratch.git(&scratch.root, &["add", "--all"])?;
-    let unborn = scratch.build_with(Crates::Engine, |_| {})?;
-    assert_eq!(scratch.reported("o2-run")?, format!("{base}-dev+unknown"));
+    let unborn = scratch.build()?;
+    assert_eq!(scratch.reported()?, format!("{base}-dev+unknown"));
+    let warnings = unborn.warnings("o2-build-info");
+    assert_eq!(warnings.len(), 1, "{}", unborn.stderr);
     assert!(
-        unborn.contains("git rev-parse --short=7 HEAD failed"),
-        "{unborn}"
+        warnings[0].contains("git rev-parse --short=7 HEAD failed"),
+        "{}",
+        unborn.stderr
     );
 
     let first = scratch.commit("first")?;
     assert!(first.len() >= 7, "{first}");
-    assert_eq!(scratch.engine()?, format!("{base}-dev+{first}"));
+    after_a_commit(scratch, &format!("{base}-dev+{first}"))?;
 
     let second = scratch.commit("second")?;
     assert_ne!(second, first);
-    assert_eq!(scratch.engine()?, format!("{base}-dev+{second}"));
+    after_a_commit(scratch, &format!("{base}-dev+{second}"))
+}
+
+/// Builds the scratch runner after a commit, and checks that the build information was compiled again and
+/// the engine was not, and that the runner reports `expected`.
+fn after_a_commit(scratch: &Scratch, expected: &str) -> Outcome<()> {
+    let build = scratch.build()?;
+    assert!(build.library_fresh("o2-engine")?, "{:?}", build.artifacts);
+    assert!(
+        !build.library_fresh("o2-build-info")?,
+        "{:?}",
+        build.artifacts
+    );
+    assert_eq!(scratch.reported()?, expected);
     Ok(())
 }
 
-/// A `GIT_DIR` in the build's environment that names another repository does not move the answer.
+/// A `GIT_DIR` in the build's environment that names another repository does not move the answer, nor
+/// compile the engine again.
 fn another_repository_in_the_environment(scratch: &Scratch, base: &str) -> Outcome<()> {
     let outer_commit = scratch.git(&scratch.outer, &["rev-parse", "--short=7", "HEAD"])?;
     let third = scratch.commit("third")?;
     assert_ne!(third, outer_commit);
-    scratch.build_with(Crates::Engine, |cargo| {
+    let build = scratch.build_with("o2-run", |cargo| {
         cargo.env("GIT_DIR", scratch.outer.join(".git"));
     })?;
-    assert_eq!(scratch.reported("o2-run")?, format!("{base}-dev+{third}"));
+    assert!(build.library_fresh("o2-engine")?, "{:?}", build.artifacts);
+    assert_eq!(scratch.reported()?, format!("{base}-dev+{third}"));
     Ok(())
 }
 
@@ -324,18 +420,19 @@ fn packed_refs(scratch: &Scratch, base: &str) -> Outcome<()> {
     scratch.git(&scratch.root, &["pack-refs", "--all"])?;
     assert!(!scratch.root.join(".git/refs/heads/main").exists());
     assert!(scratch.root.join(".git/packed-refs").exists());
-    assert_eq!(scratch.engine()?, format!("{base}-dev+{packed}"));
+    assert_eq!(scratch.engine_fresh()?, format!("{base}-dev+{packed}"));
 
     let fourth = scratch.commit("fourth")?;
     assert_ne!(fourth, packed);
-    assert_eq!(scratch.engine()?, format!("{base}-dev+{fourth}"));
+    assert_eq!(scratch.engine_fresh()?, format!("{base}-dev+{fourth}"));
     Ok(())
 }
 
 /// The package version in the root manifest is the one hand edit: cargo refuses a locked build until
-/// it has refreshed the lock, which changes in the two crates' versions alone, and then cargo, the engine
-/// and the editor all give the bumped version. Returns the commit that holds the bump.
-fn the_package_version_alone_moves_both(scratch: &Scratch, base: &str) -> Outcome<String> {
+/// it has refreshed the lock, which changes in the members' versions alone, and then cargo and the runner
+/// give the bumped version. The engine, whose package version it is too, is compiled again. Returns the
+/// commit that holds the bump.
+fn the_package_version_alone_moves_every_member(scratch: &Scratch, base: &str) -> Outcome<String> {
     let manifest_path = scratch.root.join("Cargo.toml");
     let manifest = fs::read_to_string(&manifest_path)?;
     let written = format!("version = \"{base}\"\n");
@@ -346,7 +443,7 @@ fn the_package_version_alone_moves_both(scratch: &Scratch, base: &str) -> Outcom
     )?;
 
     let refused = scratch
-        .cargo(&["build", "--locked", "--package", "o2-engine"])
+        .cargo(&["build", "--locked", "--package", "o2-run"])
         .output()?;
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "{said}");
@@ -372,13 +469,12 @@ fn the_package_version_alone_moves_both(scratch: &Scratch, base: &str) -> Outcom
         format!("version = \"{base}\""),
         format!("version = \"{BUMPED}\""),
     );
-    assert_eq!(
-        changed,
-        [
-            ["name = \"o2-editor\"", old.as_str(), new.as_str()],
-            ["name = \"o2-engine\"", old.as_str(), new.as_str()]
-        ]
-    );
+    let names = MEMBERS.map(|member| format!("name = \"{member}\""));
+    let expected: Vec<[&str; 3]> = names
+        .iter()
+        .map(|name| [name.as_str(), old.as_str(), new.as_str()])
+        .collect();
+    assert_eq!(changed, expected);
 
     let metadata = scratch
         .cargo(&["metadata", "--locked", "--no-deps", "--format-version", "1"])
@@ -396,25 +492,30 @@ fn the_package_version_alone_moves_both(scratch: &Scratch, base: &str) -> Outcom
         .filter_map(|package| Some((package["name"].as_str()?, package["version"].as_str()?)))
         .collect();
     versions.sort_unstable();
-    assert_eq!(versions, [("o2-editor", BUMPED), ("o2-engine", BUMPED)]);
+    assert_eq!(versions, MEMBERS.map(|member| (member, BUMPED)));
 
     scratch.git(&scratch.root, &["add", "Cargo.toml", "Cargo.lock"])?;
     let bump = scratch.commit("bump")?;
-    assert_eq!(scratch.both()?, format!("{BUMPED}-dev+{bump}"));
+    let build = scratch.build()?;
+    assert!(!build.library_fresh("o2-engine")?, "{:?}", build.artifacts);
+    assert_eq!(scratch.reported()?, format!("{BUMPED}-dev+{bump}"));
     Ok(bump)
 }
 
-/// With nothing changed, a second build compiles neither crate again.
+/// With nothing changed, a second build compiles nothing.
 fn nothing_changed_nothing_rebuilt(scratch: &Scratch) -> Outcome<()> {
-    let said = scratch.build_with(Crates::Both, |_| {})?;
-    assert!(!said.contains("Compiling"), "{said}");
-    assert!(said.contains("Finished"), "{said}");
+    let build = scratch.build()?;
+    assert!(
+        build.artifacts.iter().all(|artifact| artifact.fresh),
+        "{:?}",
+        build.artifacts
+    );
     Ok(())
 }
 
-/// Tags that are not `v` and the package version on the checked-out
-/// commit leave a development build; that tag there, lightweight or annotated, makes a release build; and
-/// taking it away makes a development build again, with no source file touched.
+/// Tags that are not `v` and the package version on the checked-out commit leave a development build; that
+/// tag there, lightweight or annotated, makes a release build; and taking it away makes a development build
+/// again, with no source file touched. No tag compiles the engine again.
 fn only_the_matching_tag_makes_a_release(scratch: &Scratch, bump: &str) -> Outcome<()> {
     let development = format!("{BUMPED}-dev+{bump}");
     let release = format!("v{BUMPED}");
@@ -430,43 +531,47 @@ fn only_the_matching_tag_makes_a_release(scratch: &Scratch, bump: &str) -> Outco
         tag(&[mismatched])?;
     }
     tag(&[release, "HEAD~1"])?;
-    assert_eq!(scratch.both()?, development);
+    assert_eq!(scratch.engine_fresh()?, development);
 
     tag(&["--delete", release])?;
     tag(&[release])?;
-    assert_eq!(scratch.both()?, BUMPED);
+    assert_eq!(scratch.engine_fresh()?, BUMPED);
 
     tag(&["--delete", release])?;
-    assert_eq!(scratch.engine()?, development);
+    assert_eq!(scratch.engine_fresh()?, development);
 
     tag(&["--annotate", "-m", "release", release])?;
     assert_eq!(
         scratch.git(&scratch.root, &["cat-file", "-t", release])?,
         "tag"
     );
-    assert_eq!(scratch.both()?, BUMPED);
+    assert_eq!(scratch.engine_fresh()?, BUMPED);
     tag(&["--delete", release])?;
     Ok(())
 }
 
 /// With its git folder moved aside, the copy lies untracked in the outer repository, which git finds
 /// above it: the build passes and reports an unknown commit, not the outer repository's. Put back, and the
-/// build script run again, it reports its own commit.
+/// build script run again, it reports its own commit. Neither compiles the engine again.
 fn no_repository_of_its_own(scratch: &Scratch, bump: &str) -> Outcome<()> {
     fs::rename(scratch.root.join(".git"), &scratch.aside)?;
-    let said = scratch.build_with(Crates::Engine, |_| {})?;
-    assert_eq!(scratch.reported("o2-run")?, format!("{BUMPED}-dev+unknown"));
+    let build = scratch.build()?;
+    assert!(build.library_fresh("o2-engine")?, "{:?}", build.artifacts);
+    assert_eq!(scratch.reported()?, format!("{BUMPED}-dev+unknown"));
+    let warnings = build.warnings("o2-build-info");
+    assert_eq!(warnings.len(), 1, "{}", build.stderr);
     assert!(
-        said.contains("git ls-files --error-unmatch Cargo.toml failed"),
-        "{said}"
+        warnings[0].contains("git ls-files --error-unmatch Cargo.toml failed"),
+        "{}",
+        build.stderr
     );
 
     fs::rename(&scratch.aside, scratch.root.join(".git"))?;
     // Cargo runs a build script again for a path the script named. With the git folder aside it named
     // the outer repository's, which did not change when the folder came back, so nothing ran it again:
     // its own file, written again, stands for whatever runs it next.
-    scratch.rewrite("crates/engine/build.rs")?;
-    assert_eq!(scratch.engine()?, format!("{BUMPED}-dev+{bump}"));
+    scratch.rewrite("crates/build-info/build.rs")?;
+    assert_eq!(scratch.engine_fresh()?, format!("{BUMPED}-dev+{bump}"));
     Ok(())
 }
 
@@ -475,10 +580,11 @@ fn a_scratch_checkout_reports_its_package_version_and_its_commit() -> Outcome<()
     let base = o2_engine::version();
     assert_ne!(base, BUMPED);
     let scratch = Scratch::new()?;
+    the_engine_builds_alone(&scratch)?;
     first_and_second_commit(&scratch, base)?;
     another_repository_in_the_environment(&scratch, base)?;
     packed_refs(&scratch, base)?;
-    let bump = the_package_version_alone_moves_both(&scratch, base)?;
+    let bump = the_package_version_alone_moves_every_member(&scratch, base)?;
     nothing_changed_nothing_rebuilt(&scratch)?;
     only_the_matching_tag_makes_a_release(&scratch, &bump)?;
     no_repository_of_its_own(&scratch, &bump)
