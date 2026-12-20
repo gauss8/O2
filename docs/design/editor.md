@@ -300,7 +300,7 @@ reproduce the same experiment.
 - **Built (#201): what a step does.** The state at step k is the state after k steps, before step k's inputs apply;
   step 0 is the start. A step applies its pending inputs in the order they were added to the script, so of two on one
   target the later stands; then it moves each body by its velocity times `TIME_STEP`, leaving its rotation as it is; then
-  it counts the step. Until a solver family is chosen (#1), that is the whole motion: no gravity, forces, contact or
+  it counts the step. Until a solver is built (issue #202 is the first), that is the whole motion: no gravity, forces, contact or
   rotation change, so the ball crosses the tower without touching it. A run's equality compares its bodies, step count
   and pending inputs, and nothing about frames or time. No run setting holds `TIME_STEP`; the authored state holds no run
   settings yet.
@@ -323,7 +323,7 @@ reproduce the same experiment.
 - What crosses into React: the authored fields of what is selected (for Tower Fall, the ball's fields and each brick's
   fields), the play state and step number, and a few summary numbers per second. Never a frame, never the live state of
   every body. At the scale of `physics-goal.md` a reservoir is edited as its authored fields (its bounds, fill level and
-  material), never as its particles, so editing it costs the same whatever its count. A reservoir is not built: it is a plan, issue #282, which waits on #1.
+  material), never as its particles, so editing it costs the same whatever its count. A reservoir is not built: it is a plan, issue #282.
   The workspace already holds to this: what it sends today is each object's id, name, kind, four fields and hue, the
   selection, Animate's state and the viewport's rectangle.
 
@@ -331,11 +331,11 @@ reproduce the same experiment.
 
 - The issue's question: develop scene editing and repeatable experiments alongside the solver research, not after it.
   The lead's proposal: yes, because most of it does not depend on the solver choice.
-- What can proceed independently of #1 (the solver family): the authored-state format and its file, built under #199
+- What can proceed independently of the solvers: the authored-state format and its file, built under #199
   (section 5); Play, Pause, Step and Reset over a stepping interface any solver can sit behind, built under #201 on the
   engine side; the headless runner, built under #201, and its repeatability check; the editor shell (Tauri, the viewport,
   the inspector) and its frame statistics; the camera and input.
-- What waits on #1: the live state's layout (what a body, a particle or a grain is), the contacts, and the stepping's
+- What waits on the solvers' builds, issue #202 first: the live state's layout (what a body, a particle or a grain is), the contacts, and the stepping's
   forces and contact. The stepping built under #201 moves each body in a straight line at its velocity, for now.
 - What the spike means for #46 (the GPU floor), to be weighed when #46 is designed: the GPU owner (`o2-gpu`, built under #324, section 2) owns the window it
   draws to; one thread owns the window, the device and the scene's state; a resize recreates the swapchain behind a

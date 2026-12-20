@@ -1,7 +1,7 @@
 # The physics goal
 
-What O2's physics is for. The solver family (issue #1) is chosen against this, not against "a physics
-engine".
+What O2's physics is for. The solver families were chosen against this (Tyler, 2026-12-20), not against "a
+physics engine": what was chosen is in [physics-engine.md](physics-engine.md).
 
 **2026-12-06 — first statement (Tyler).** Given as answers to four questions, after the council on issue #1
 had to assume what the game was. It is a first cut, not yet a set of scenes that can be tested.
@@ -30,7 +30,7 @@ of objects. Its size alone tells us little about the work when the ground gives 
 
 Research comes first (issue #76, Tyler, 2026-12-13). Trace what materials can become and which interactions
 must still work after each change. Test how much work that knowledge can save. The goal leaves the choice
-of transformations and how to store the objects open.
+of transformations open. Where matter is recorded is in [physics-engine.md](physics-engine.md).
 
 ## The scenes
 
@@ -62,18 +62,16 @@ Scene 8 alone carries the scale and the frame rate.
 
 ## What this changes
 
-- The council on issue #1 (20261206-202009) backed AVBD on the assumption that fluids do not lead. They do,
-  so its result answers a narrower question than the one now asked. AVBD's paper covers rigid bodies,
-  joints and soft bodies, and no fluid.
-- With all four as headlines, the question is no longer one solver family. It is which family carries
-  solids, which carries fluids and granular material, and how the two act on each other.
+- With all four as headlines, no one solver family carries everything. MPM carries bulk material and soft
+  step carries rigid bodies, cloth and soft blocks; how the two meet is in
+  [physics-engine.md](physics-engine.md).
 - Destructible terrain rules out a ground that is baked once as a static mesh. Its representation has to
   change while the simulation runs, and every family has to collide with it as it does.
 - Tunnels and overhangs rule out a heightfield, which holds one height per point of the map. The ground
-  is a volume. Which volume — voxels, a signed distance field, particles — is not chosen.
-- The choice in issue #1 is not only among published families: a new design is a candidate. It has no
-  paper to be checked against, so the design principles carry more of the weight: an independent CPU
-  reference first, then speed by measurement.
+  is a volume. It is recorded in the world grid.
+- No shipped game was found that is built on this basis as a whole (`docs/research/2026-12-20-physics-basis.md`),
+  so the design principles carry more of the weight: an independent CPU reference first, then speed by
+  measurement.
 - Scene 8 needs a character: a body the player steers, standing on ground that can be dug from under it,
   which digs and breaks what it reaches.
 
@@ -81,8 +79,6 @@ Scene 8 alone carries the scale and the frame rate.
 
 - How far the world acts on the character in scene 8: whether water carries it and debris knocks it.
 - How a run of scene 8 is timed when it is played by hand and not scripted.
-- The terrain's representation, how fine it breaks, and whether what breaks off becomes rigid debris,
-  granular material or both.
-- Which headline is built first.
+- How fine the terrain breaks, and whether what breaks off becomes rigid debris, granular material or both.
 - Multiplayer.
 - How Tyler's in-person checks are recorded, as `AGENTS.md` already says.

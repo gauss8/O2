@@ -343,12 +343,31 @@ The solver's own words arrive with its design and are added then.
 - **groups processed** — the distinct collections of objects the simulation examines or updates as
   units during a step. A group adds no objects to either count. Work on the group alone does not
   count its members as individually simulated.
-- **solver family** — a method the physics is built on. Which one carries solids and which carries fluids
-  and granular material is not chosen. A bare "family" means one of these.
+- **solver family** — a method the physics is built on. MPM carries bulk material, and soft step carries rigid
+  bodies, cloth and soft blocks (Tyler, 2026-12-20): see `docs/design/physics-engine.md`. A bare "family"
+  means one of these.
 - **headline** — one of the four kinds of physics the goal leads with, in `docs/design/physics-goal.md`.
 - **scene** — one of the eight fixed set-ups the goal is judged on, in `docs/design/physics-goal.md`. A
   benchmark scene is one timed against a frame-time budget.
-- **terrain** — the ground of the world: a volume that players dig through and break.
+- **terrain** — the ground of the world: a volume that players dig through and break, recorded in the world
+  grid.
+- **world grid** — the one record of terrain and bulk material: a sparse 3D grid of material cells. See
+  `docs/design/physics-engine.md`.
+- **material cell** — one cell of the world grid, holding a material, a temperature and a burn value.
+- **bulk material** — what MPM moves: water, sand, mud, soil and rubble.
+- **check out** — to take bulk material that moves out of the world grid's cells into particles.
+- **write back** — to put bulk material that has settled back into the world grid's cells. A rigid body is
+  never written back.
+- **rigid body** — what soft step moves and what keeps its own record apart from the world grid: a brick, a
+  part of a machine, a piece that broke off whole. Cloth and soft blocks are bodies of the same solver.
+- **MPM** — the material point method, the solver family for bulk material: particles carry the material and
+  transfer to a grid and back.
+- **soft step** — the solver family for rigid bodies, cloth and soft blocks: an impulse solver that substeps
+  with soft constraints, as Box3D's and Rapier's do.
+- **substep** — one of the smaller advances a solver divides a step into. How many a step holds is not chosen.
+- **transfer** — in MPM, the move of mass and momentum from particles to grid nodes, or back.
+- **material law** — in MPM, the rule that gives a material's stress from how it has deformed; each material
+  has its own.
 - **editor** — `crates/editor`, the workspace of #207 on the spike of #170: one Tauri window with a toolbar, an outliner
   and an inspector beside a viewport, and its standalone mode, which runs the viewport with no Tauri. See
   `docs/design/editor.md`.
