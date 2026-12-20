@@ -101,7 +101,8 @@ What a tool does, in its module docstring, its manual:
 - `tools/dispatch.py` — a model run: each CLI's flags, a worker's reads, its copy and its limit, the run
   log, held runs, reads by model run (`--reads`), the reads index (`--index`), the passages index (`--passages`, with `--rebuild`) and the usage report for one issue (`--issue`).
 - `tools/hook.py` — the hook adapter: what each CLI's event becomes in the session log; and in Claude Code the
-  guard on what a worker a lead starts may change. `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` are the wiring.
+  guard on what a worker a lead starts may change, and on every agent's foreground wait by sleeping, in a loop or
+  over 10 seconds (`foreground-sleep`). `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` are the wiring.
 - `tools/gatelog.py` — the gate log, the one log reader, where the logs are kept, and the tally.
 - `tools/idleq.py` — the idle queue and the idle period: plans, limits, the pick, landings, the files it
   keeps.
@@ -126,8 +127,8 @@ What a session or a worker follows:
 
 - `.agents/skills/work-issue/SKILL.md` — the lead's steps for one issue. `build.md` beside it — the rules
   those steps point to: how a named issue starts, a lead's hand-over, the sort before a build and its
-  readers, a builder, a test for a defect, a correction, a worker's fault, the build report and an open
-  question. `handover.md` — the hand-over's slots.
+  readers, a builder, a test for a defect, a correction, a worker's fault, waiting, the build report and an
+  open question. `handover.md` — the hand-over's slots.
 - `.agents/skills/file-issue/SKILL.md` — whether a thing earns an issue, and what each slot says.
 - `.agents/skills/keep-docs/SKILL.md` — what each kind of doc holds, a decisions entry's shape, and the
   hand-over to the `doc-keeper`.

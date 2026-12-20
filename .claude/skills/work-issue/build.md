@@ -159,6 +159,21 @@ Tyler, 2026-12-19. The guard is `tools/hook.py`'s, and its docstring says what e
 - A call the guard refused is in the worker's `Fault:` slot. It is no reason to start the worker again as another
   type: what a worker could not change is the lead's to change.
 
+## Waiting
+
+Tyler, 2026-12-20, issue #301. The guard is `tools/hook.py`'s (`foreground-sleep`), and it holds every agent.
+
+- A lead waits on a worker by ending its turn once the worker is started: a native subagent runs in the
+  background, and its end, by its hand-back, wakes the lead.
+- It waits on a long command by running it with `run_in_background` (in Claude Code) and ending its turn: the
+  command's end wakes it. It waits on a condition by an `until` loop run in the background, or by Monitor for a
+  stream of events.
+- It never waits by sleeping in the foreground: a sleep in a loop, of any length, or sleeps over 10 s in all are
+  refused, for every agent, the main agent among them.
+- A lead's end of turn to wait is no return. It returns to the main agent only by its hand-back
+  (`SubagentHandback`); Claude Code tells the main agent that a lead which stopped with work of its own running
+  is waiting on its own background work.
+
 ## A test for a defect
 
 Issue #243.

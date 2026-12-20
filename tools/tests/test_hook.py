@@ -429,7 +429,7 @@ READS = (
     "echo \"a > b; rm c\" 'd | tee e' # > f",
     "(cd tools && ls) | wc -l; echo `git rev-parse HEAD` >&2; echo ok > /dev/null 2>&1",
     "cat < AGENTS.md; wc -l <<< \"$(cat AGENTS.md)\"; diff <(git ls-files) <(ls)",
-    "until grep -q state: run.log; do sleep 2; done; tail -3 run.log",
+    "until grep -q state: run.log; do grep -c x run.log; done; tail -3 run.log",
     "echo $((1 + 2)); echo ${HOME:-none}; env | grep ^GIT_; env LC_ALL=C sort AGENTS.md | head -1",
 )
 WRITES = (
@@ -810,6 +810,152 @@ class ARefusal(Scratch):
         ):
             hook.main(["gemini", "PreToolUse"])
         self.assertEqual(said.getvalue(), '{"decision": "allow"}')
+
+
+# --- A wait: every agent's foreground sleep, in a loop or over 10 s (Tyler, 2026-12-20, issue #301) -----------------
+
+# The waits of past builds, from the session log: the #209 lead's loop first, then the others, and a retry loop.
+LOOPS = (
+    "cd /repo/local/wt/209 && for i in $(seq 1 17); do sleep 10; done; git status --short | head -30",
+    'until grep -q "^exit " local/focused.log 2>/dev/null; do sleep 5; done; tail -15 local/focused.log',
+    "for i in $(seq 1 32); do [ -f local/out/review.txt ] && break; sleep 5; done",
+    "end=$(( $(date +%s)+150 )); until [ $(date +%s) -ge $end ]; do sleep 5; done; ls",
+    "for i in 1 2 3; do gh pr view 290 && break; sleep 2; done",
+    'until [ "$(sleep 10; cat state.txt)" = done ]; do :; done',
+    'while :; do case "$(cat state)" in\ndone) break ;;\n*) sleep 2 ;;\nesac; done',
+    "(while true; do sleep 1; done)",
+    'while :; do case "$state" in\ndone|failed) break ;; *) sleep 2 ;; esac; done',
+    "for i in 1 2; do command python -c 'import time; time.sleep(2)' -v; done",
+    'for i in 1 2; do python -c "import time; time.sleep($i)"; done',
+)
+# Single sleeps over 10 s, each with the seconds its refusal names.
+LONG = (
+    ("sleep 170; tail -5 out.txt", 170),
+    ('cd /repo/local/wt/207 && python -c "import time; time.sleep(165)"; git status --short', 165),
+    ("sleep 1m", 60),
+    ("sleep 8; cat x; sleep 8", 16),
+    ("sleep 11", 11),
+    ("N=1; sleep 30 $N", 30),
+    ('python -c "import time; n=1; time.sleep(n); time.sleep(30)"', 30),
+    ('python -u -c "import time; time.sleep(15); time.sleep(x)"', 15),
+    ("python -uc 'import time; time.sleep(30)'", 30),
+)
+PS_WAITS = (
+    ("while (-not (Test-Path x)) { Start-Sleep 5 }", "in a loop"),
+    ("while (-not (Test-Path x))\n{\n Start-Sleep 5\n}", "in a loop"),
+    ("do\n{\n Start-Sleep 5\n} until (Test-Path x)", "in a loop"),
+    ("do { Start-Sleep 5; } until (Test-Path x)", "in a loop"),
+    ("1..10 | % { Start-Sleep 1 }", "in a loop"),
+    ("while ($true) { [System.Threading.Thread]::Sleep(1000) }", "in a loop"),
+    ("Start-Sleep -Seconds 20; Get-Date", "20 s, over 10"),
+    ("Start-Sleep -Milliseconds 15000", "15 s, over 10"),
+    ("timeout /t 30", "30 s, over 10"),
+    ("timeout /T 30 /NOBREAK", "30 s, over 10"),
+    ("Start-Sleep -Seconds:30", "30 s, over 10"),
+    ("[System.Threading.Thread]::Sleep(30000)", "30 s, over 10"),
+    ("$samples = foreach ($i in 1..30) { Start-Sleep 2; Get-Date }", "in a loop"),
+    ("1..30 | ForEach-Object -Begin { $n = 0 } -Process { Start-Sleep 2; $n++ }", "in a loop"),
+    ("while (-not (Test-Path ready)) { $null = Start-Sleep 2 }", "in a loop"),
+    ("$samples=foreach ($i in 1..30) { Start-Sleep 2 }", "in a loop"),
+    ("while ($true) { $null=Start-Sleep 2 }", "in a loop"),
+    ("1..30 | ForEach-Object -Begin { if ($true) { $n = 0 } } -Process { Start-Sleep 2 }", "in a loop"),
+    ("1..30 | ForEach-Object { $n = 0 } { Start-Sleep 2 } { $n }", "in a loop"),
+    ("Start-Sleep -Seconds:30 -ErrorAction Stop", "30 s, over 10"),
+    ("[System.Threading.Thread]::Sleep(-1)", "without end"),
+)
+# Nearby lines that are no such wait, each as (tool, command).
+NO_WAITS = (
+    ("Bash", "sleep 10; cat x"),
+    ("Bash", "sleep 1; cat x"),
+    ("PowerShell", "taskkill /IM x.exe | Out-Null; Start-Sleep 8"),
+    ("Bash", "sleep $N; cat x"),
+    ("Bash", "for f in a b; do echo $f; done; sleep 1"),
+    ("Bash", "while read l; do echo $l; done < f"),
+    ("PowerShell", "foreach ($f in ls) { $f.Name }; Start-Sleep 1"),
+    ("PowerShell", "if ($x) { Start-Sleep 1 }"),
+    ("PowerShell", "Get-Date }; Start-Sleep 1"),
+    ("Bash", "timeout 30 ls"),
+    ("Bash", 'echo "left open; sleep 60'),
+    ("Bash", 'case "$x" in\ndone) echo d ;;\nesac; sleep 1'),
+    ("Bash", "for i in 1 2; do command -v sleep; done"),
+    ("Bash", "python -c \"print('time.sleep(30)')\""),
+    ("Bash", 'python tools/example.py -c "sleep(60)"'),
+    ("PowerShell", "1..3 | ForEach-Object -Begin { $n = 0 } -End { $n }; Start-Sleep 1"),
+    ("PowerShell", "[System.Threading.Thread]::Sleep(5000)"),
+    ("PowerShell", "1..3 | ForEach-Object -Process { $_ } -End { Start-Sleep 1 }"),
+    ("PowerShell", "if ($x) { Get-Date } else { Start-Sleep 1 }"),
+    ("Bash", "for i in 1 2; do command -pv sleep; done"),
+)
+# The main agent, a lead, the held types and a type the guard does not hold.
+EVERY = (None, "lead", "reader", "doc-keeper", "builder", "general-purpose")
+
+
+class AWait(unittest.TestCase):
+    def test_a_foreground_sleep_in_a_loop_is_refused_for_every_agent_with_the_way_to_wait(self) -> None:
+        for kind in EVERY:
+            for command in LOOPS:
+                with self.subTest(kind=kind, command=command):
+                    said = shell(kind, command)
+                    self.assertTrue(said.startswith(hook.SLEPT[1] + " Refused: it sleeps in a loop."), said)
+                    self.assertIn("`run_in_background`", said)
+                    self.assertIn('"Waiting" in the work-issue skill\'s build.md', said)
+
+    def test_single_sleeps_over_ten_seconds_are_refused_and_the_line_names_their_sum(self) -> None:
+        for kind in EVERY:
+            for command, seconds in LONG:
+                with self.subTest(kind=kind, command=command):
+                    self.assertTrue(shell(kind, command).endswith(f"Refused: it sleeps {seconds} s, over 10."))
+
+    def test_powershell_waits_are_read_by_its_own_grammar(self) -> None:
+        for kind in (None, "lead", "builder"):
+            for command, why in PS_WAITS:
+                with self.subTest(kind=kind, command=command):
+                    self.assertTrue(shell(kind, command, "PowerShell").endswith(f"Refused: it sleeps {why}."))
+
+    def test_a_call_in_the_background_and_a_watch_go_on(self) -> None:
+        for kind in (None, "lead", "builder"):
+            for command in (*LOOPS, *(line for line, _ in LONG)):
+                with self.subTest(kind=kind, command=command):
+                    background = call(kind, "Bash", {"command": command, "run_in_background": True})
+                    self.assertEqual(asked(background), (None, []))
+                    self.assertEqual(asked(call(kind, "Monitor", {"command": command})), (None, []))
+        # Only `true` is the background: any other value is a foreground call.
+        self.assertTrue(refused(call(None, "Bash", {"command": "sleep 60", "run_in_background": "true"})))
+
+    def test_nearby_lines_go_on_for_the_main_agent_and_a_lead_with_no_record(self) -> None:
+        for kind in (None, "lead"):
+            for name, command in NO_WAITS:
+                with self.subTest(kind=kind, command=command):
+                    self.assertEqual(asked(call(kind, name, {"command": command})), (None, []))
+
+    def test_a_readers_line_that_moves_into_tools_in_a_block_still_reads(self) -> None:
+        reads = call("reader", "PowerShell", {"command": "& { cd tools; python ../tools/look.py list }"})
+        self.assertEqual(refused(reads), "")
+
+    def test_a_held_workers_wait_is_refused_under_the_wait_and_its_other_lines_as_before(self) -> None:
+        self.assertIn("Refused: it sleeps in a loop", shell("reader", LOOPS[0]))
+        self.assertIn("A `reader` changes nothing", shell("reader", "sleep 5; rm x"))
+        self.assertEqual(shell("reader", "sleep 5; cat x"), "")
+
+    def test_it_leaves_a_start_record_under_its_own_rule_and_the_sessions_tally_counts_it(self) -> None:
+        answer, (record,) = asked(call(None, "Bash", {"command": LOOPS[0]}))
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], DENY)
+        kept = {key: record[key] for key in ("kind", "phase", "name", "agent_type", "gate", "rule", "why")}
+        wanted = {"kind": "tool", "phase": "start", "name": "Bash", "agent_type": ""}
+        self.assertEqual(kept, wanted | {"gate": "refused", "rule": "foreground-sleep", "why": "it sleeps in a loop"})
+        with mock.patch.object(gatelog, "entries", return_value=[{"tool": "claude", "session": "s"} | record]):
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                gatelog.sessions()
+        lines = [" ".join(line.split()) for line in said.getvalue().splitlines()]
+        self.assertIn("guard refused: foreground-sleep 1", lines)
+
+    def test_a_wait_the_guard_cannot_judge_goes_on_with_no_record(self) -> None:
+        for given in (None, "sleep 60", {"command": ["sleep", "60"]}, {}):
+            with self.subTest(tool_input=given):
+                self.assertEqual(asked(call(None, "Bash", given)), (None, []))
+        with mock.patch.object(hook, "_split", side_effect=RecursionError("deep")):
+            self.assertEqual(asked(call("lead", "Bash", {"command": "sleep 60"})), (None, []))
+        self.assertNotIn(hook.SLEPT[0], {rule for rule, _ in hook.RULES.values()})
 
 
 class APastBuild(Scratch):
