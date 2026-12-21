@@ -4,8 +4,8 @@
 use std::error::Error;
 
 use o2_engine::{
-    Action, AuthoredState, Body, BodyMetres, BodyToWorld, Input, Invalid, Kilograms, ObjectId,
-    Quat, Removed, Shape, Vec3, WorldMetres, WorldMetresPerSecond,
+    Action, AuthoredState, Body, BodyMetres, BodyToWorld, Input, Invalid, Joint, JointTo,
+    Kilograms, ObjectId, Quat, Removed, Shape, Vec3, WorldMetres, WorldMetresPerSecond,
 };
 
 /// A brick of this name, at rest at `x` along the world's x axis.
@@ -74,6 +74,7 @@ fn removing_tower_falls_ball_leaves_its_bricks_in_order_and_an_empty_script() {
             body: before.body(ball).unwrap().clone(),
             index: 0,
             inputs: before.script().to_vec(),
+            joints: vec![],
         }
     );
     assert_eq!(removed.inputs.len(), 1);
@@ -108,16 +109,78 @@ fn remove_takes_only_the_inputs_that_target_the_object_in_script_order() {
     assert_eq!(state.add(brick("d", 0.0)), Ok(ObjectId(3)));
 }
 
+/// A joint that holds the point `offset` along `a`'s x axis to the point `-offset` along `b`'s.
+fn link(a: ObjectId, b: ObjectId, offset: f32) -> Joint {
+    Joint {
+        a,
+        anchor_a: BodyMetres(Vec3::new(offset, 0.0, 0.0)),
+        to: JointTo::Body {
+            id: b,
+            anchor: BodyMetres(Vec3::new(-offset, 0.0, 0.0)),
+        },
+    }
+}
+
+/// A joint that holds `a` to the world's origin.
+fn pin(a: ObjectId) -> Joint {
+    Joint {
+        a,
+        anchor_a: BodyMetres(Vec3::ZERO),
+        to: JointTo::World(WorldMetres(Vec3::ZERO)),
+    }
+}
+
+#[test]
+fn remove_takes_every_joint_with_an_end_on_the_object_in_list_order() {
+    let (mut state, [a, b, c]) = abc().unwrap();
+    let joints = [
+        pin(a),
+        link(a, b, 0.1),
+        pin(c),
+        link(b, c, 0.2),
+        pin(b),
+        link(c, a, 0.3),
+    ];
+    for joint in joints {
+        state.add_joint(joint).unwrap();
+    }
+    assert_eq!(state.joints(), joints);
+    let before = state.clone();
+
+    // b is the first end of one joint and the far end of another: both go, with its pin.
+    let removed = state.remove(b).unwrap();
+    assert_eq!(removed.joints, [link(a, b, 0.1), link(b, c, 0.2), pin(b)]);
+    assert_eq!(state.joints(), [pin(a), pin(c), link(c, a, 0.3)]);
+    assert_eq!(ids(&state), [a, c]);
+    assert_eq!(state.body(a), before.body(a));
+    assert_eq!(AuthoredState::load(&state.save().unwrap()).unwrap(), state);
+
+    // An object no joint names takes none with it.
+    let d = state.add(brick("d", 0.0)).unwrap();
+    assert!(state.remove(d).unwrap().joints.is_empty());
+    assert_eq!(state.joints().len(), 3);
+
+    // A copy takes no joint of the object it copies.
+    let copy = state.duplicate(a).unwrap();
+    assert_eq!(state.joints(), [pin(a), pin(c), link(c, a, 0.3)]);
+    assert!(state.remove(copy).unwrap().joints.is_empty());
+}
+
 #[test]
 fn remove_of_an_id_not_held_is_refused_and_changes_nothing() {
-    let (mut state, [a, b, _]) = abc().unwrap();
+    let (mut state, [a, b, c]) = abc().unwrap();
     state.add_input(push(0, a)).unwrap();
+    state.add_joint(link(a, b, 0.1)).unwrap();
+    state.add_joint(pin(c)).unwrap();
     let before = state.clone();
     assert_eq!(
         state.remove(ObjectId(3)),
         Err(Invalid::UnknownObject(ObjectId(3)))
     );
     assert_eq!(state, before);
+    assert_eq!(state.objects(), before.objects());
+    assert_eq!(state.script(), before.script());
+    assert_eq!(state.joints(), before.joints());
 
     // An id that was removed names no object from then on.
     state.remove(b).unwrap();

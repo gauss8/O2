@@ -3,6 +3,7 @@
 //! Its design is in `docs/design/editor.md`.
 
 mod file;
+mod scenes;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -13,6 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::units::{BodyMetres, BodyToWorld, Kilograms, Metres, WorldMetres, WorldMetresPerSecond};
 
 pub use file::{LoadError, SaveError};
+pub use scenes::{MAX_SCENE_OBJECTS, SceneError};
+
+/// The most substeps a step of a run may be cut into.
+pub const MAX_SUBSTEPS: u32 = 256;
+
+/// The substeps a step of a run is cut into where no scene sets its own: [`AuthoredState::new`] and
+/// [`AuthoredState::tower_fall`] hold it.
+pub const DEFAULT_SUBSTEPS: u32 = 8;
 
 /// How far a rotation's length may be from 1 and still count as a unit quaternion.
 const UNIT_TOLERANCE: f32 = 1e-4;
@@ -79,6 +88,32 @@ pub struct Input {
     pub target: ObjectId,
     /// What it does.
     pub action: Action,
+}
+
+/// What the far end of a [`Joint`] is held to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointTo {
+    /// A point of another object.
+    Body {
+        /// The object, which must exist and must not be the joint's own [`Joint::a`].
+        id: ObjectId,
+        /// The point, from the object's centre along its own axes.
+        anchor: BodyMetres,
+    },
+    /// A point of the world, which does not move.
+    World(WorldMetres),
+}
+
+/// A ball joint: it holds a point of one object to a point of another object or of the world, and leaves
+/// rotation free. Two objects a joint holds together do not collide with each other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Joint {
+    /// The object it holds, which must exist.
+    pub a: ObjectId,
+    /// The held point of `a`, from its centre along its own axes.
+    pub anchor_a: BodyMetres,
+    /// What that point is held to.
+    pub to: JointTo,
 }
 
 /// A field of a [`Body`] that a refusal names.
@@ -176,6 +211,32 @@ pub enum Invalid {
         /// The target it names.
         target: ObjectId,
     },
+    /// An end of a joint is not an object of the state.
+    JointMissingEnd {
+        /// The joint's place in the list of joints, from 0.
+        index: usize,
+        /// The object the end names.
+        end: ObjectId,
+    },
+    /// Both ends of a joint are one object.
+    JointOneObject {
+        /// The joint's place in the list of joints, from 0.
+        index: usize,
+        /// The object.
+        id: ObjectId,
+    },
+    /// An anchor of a joint holds a NaN or an infinity.
+    JointNotFinite {
+        /// The joint's place in the list of joints, from 0.
+        index: usize,
+        /// The value found.
+        value: f32,
+    },
+    /// The substep count is not from 1 to [`MAX_SUBSTEPS`].
+    SubstepsOutOfRange {
+        /// The count given.
+        substeps: u32,
+    },
 }
 
 impl fmt::Display for Invalid {
@@ -232,6 +293,22 @@ impl fmt::Display for Invalid {
                     "input {index} targets object {target}, which does not exist"
                 )
             }
+            Self::JointMissingEnd { index, end } => {
+                write!(f, "joint {index} holds object {end}, which does not exist")
+            }
+            Self::JointOneObject { index, id } => write!(
+                f,
+                "joint {index} holds object {id} to itself, and a joint's two ends differ"
+            ),
+            Self::JointNotFinite { index, value } => {
+                write!(
+                    f,
+                    "joint {index}: an anchor holds {value}, which is not finite"
+                )
+            }
+            Self::SubstepsOutOfRange { substeps } => {
+                write!(f, "{substeps} substeps is not from 1 to {MAX_SUBSTEPS}")
+            }
         }
     }
 }
@@ -247,9 +324,11 @@ pub struct Removed {
     pub index: usize,
     /// The scripted inputs that targeted the object, in script order.
     pub inputs: Vec<Input>,
+    /// The joints that had an end on the object, in the order of the state's list.
+    pub joints: Vec<Joint>,
 }
 
-/// The starting state of a run: its objects and its scripted inputs.
+/// The starting state of a run: its objects, its scripted inputs, its joints and its substep count.
 ///
 /// It is the one owner of that state, and every value of it is valid: each change is checked, and a refused
 /// change leaves the state as it was. A run is made from it with [`AuthoredState::start`], and no
@@ -261,6 +340,9 @@ pub struct AuthoredState {
     /// Every object's id is below it. [`AuthoredState::add`] and [`AuthoredState::duplicate`] give it to the
     /// object they add, and refuse when it is `u32::MAX`.
     next_id: u32,
+    joints: Vec<Joint>,
+    /// From 1 to [`MAX_SUBSTEPS`].
+    substeps: u32,
 }
 
 impl Default for AuthoredState {
@@ -270,13 +352,15 @@ impl Default for AuthoredState {
 }
 
 impl AuthoredState {
-    /// An empty state: no objects, no inputs.
+    /// An empty state: no objects, no inputs, no joints, and [`DEFAULT_SUBSTEPS`] substeps.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             objects: Vec::new(),
             script: Vec::new(),
             next_id: 0,
+            joints: Vec::new(),
+            substeps: DEFAULT_SUBSTEPS,
         }
     }
 
@@ -290,7 +374,7 @@ impl AuthoredState {
         let id = ObjectId(self.next_id);
         let next_id = self.next_id.checked_add(1).ok_or(Invalid::NoIdLeft)?;
         self.objects.push((id, body));
-        if let Err(refusal) = validate(&self.objects, &self.script, next_id) {
+        if let Err(refusal) = self.check_with(&self.script, &self.joints, next_id) {
             self.objects.pop();
             return Err(refusal);
         }
@@ -307,15 +391,15 @@ impl AuthoredState {
     pub fn set_body(&mut self, id: ObjectId, body: Body) -> Result<(), Invalid> {
         let index = self.index_of(id)?;
         let old = std::mem::replace(&mut self.objects[index].1, body);
-        if let Err(refusal) = validate(&self.objects, &self.script, self.next_id) {
+        if let Err(refusal) = self.check_with(&self.script, &self.joints, self.next_id) {
             self.objects[index].1 = old;
             return Err(refusal);
         }
         Ok(())
     }
 
-    /// Takes one object out of the state, with every scripted input that targets it. The other objects keep
-    /// their order, and the id is never handed out again.
+    /// Takes one object out of the state, with every scripted input that targets it and every joint with an
+    /// end on it. The other objects keep their order, and the id is never handed out again.
     ///
     /// # Errors
     ///
@@ -327,16 +411,22 @@ impl AuthoredState {
             .iter()
             .copied()
             .partition(|input| input.target != id);
+        let (kept_joints, joints): (Vec<Joint>, Vec<Joint>) =
+            self.joints.iter().copied().partition(|joint| {
+                joint.a != id && !matches!(joint.to, JointTo::Body { id: other, .. } if other == id)
+            });
         let (_, body) = self.objects.remove(index);
-        if let Err(refusal) = validate(&self.objects, &kept, self.next_id) {
+        if let Err(refusal) = self.check_with(&kept, &kept_joints, self.next_id) {
             self.objects.insert(index, (id, body));
             return Err(refusal);
         }
         self.script = kept;
+        self.joints = kept_joints;
         Ok(Removed {
             body,
             index,
             inputs,
+            joints,
         })
     }
 
@@ -351,7 +441,7 @@ impl AuthoredState {
         // The state holds the object at `from`, so it has a last place.
         let to = index.min(self.objects.len() - 1);
         self.shift(from, to);
-        if let Err(refusal) = validate(&self.objects, &self.script, self.next_id) {
+        if let Err(refusal) = self.check_with(&self.script, &self.joints, self.next_id) {
             self.shift(to, from);
             return Err(refusal);
         }
@@ -359,7 +449,7 @@ impl AuthoredState {
     }
 
     /// Adds a copy of one object's body, name included, right after the object, and returns the copy's id, one
-    /// never handed out before. No scripted input is copied.
+    /// never handed out before. No scripted input and no joint is copied.
     ///
     /// # Errors
     ///
@@ -371,7 +461,7 @@ impl AuthoredState {
         let next_id = self.next_id.checked_add(1).ok_or(Invalid::NoIdLeft)?;
         let body = self.objects[index].1.clone();
         self.objects.insert(index + 1, (copy, body));
-        if let Err(refusal) = validate(&self.objects, &self.script, next_id) {
+        if let Err(refusal) = self.check_with(&self.script, &self.joints, next_id) {
             self.objects.remove(index + 1);
             return Err(refusal);
         }
@@ -387,10 +477,37 @@ impl AuthoredState {
     /// [`Invalid::InputNotFinite`]. The state is then unchanged.
     pub fn add_input(&mut self, input: Input) -> Result<(), Invalid> {
         self.script.push(input);
-        if let Err(refusal) = validate(&self.objects, &self.script, self.next_id) {
+        if let Err(refusal) = self.check_with(&self.script, &self.joints, self.next_id) {
             self.script.pop();
             return Err(refusal);
         }
+        Ok(())
+    }
+
+    /// Adds a joint after the others in the list of joints.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::JointMissingEnd`] when an end is not an object of the state, [`Invalid::JointOneObject`]
+    /// when both ends are one object, or [`Invalid::JointNotFinite`]. The state is then unchanged.
+    pub fn add_joint(&mut self, joint: Joint) -> Result<(), Invalid> {
+        self.joints.push(joint);
+        if let Err(refusal) = self.check_with(&self.script, &self.joints, self.next_id) {
+            self.joints.pop();
+            return Err(refusal);
+        }
+        Ok(())
+    }
+
+    /// Sets the substeps each step of a run is cut into.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::SubstepsOutOfRange`] when `substeps` is not from 1 to [`MAX_SUBSTEPS`]. The state is then
+    /// unchanged.
+    pub fn set_substeps(&mut self, substeps: u32) -> Result<(), Invalid> {
+        validate_substeps(substeps)?;
+        self.substeps = substeps;
         Ok(())
     }
 
@@ -413,6 +530,23 @@ impl AuthoredState {
     #[must_use]
     pub fn script(&self) -> &[Input] {
         &self.script
+    }
+
+    /// The joints, in the order they were added.
+    #[must_use]
+    pub fn joints(&self) -> &[Joint] {
+        &self.joints
+    }
+
+    /// The substeps each step of a run is cut into, from 1 to [`MAX_SUBSTEPS`].
+    #[must_use]
+    pub const fn substeps(&self) -> u32 {
+        self.substeps
+    }
+
+    /// Checks the state's objects, as they stand, with the script, joints and next id given.
+    fn check_with(&self, script: &[Input], joints: &[Joint], next_id: u32) -> Result<(), Invalid> {
+        validate(&self.objects, script, joints, self.substeps, next_id)
     }
 
     /// The place in the state's order of the object `id` names.
@@ -439,7 +573,7 @@ impl AuthoredState {
     /// and 10 kg, every other row shifted half a brick along +x, the bottom row on the ground. The ball, id 0
     /// and named `ball`, is 0.25 m in radius and 200 kg, resting on the ground in line with the tower's middle
     /// in z, its centre 5 m from the tower's nearest face along -x. The script's one input sets the ball's
-    /// velocity at step 0 to 12 m/s along +x.
+    /// velocity at step 0 to 12 m/s along +x. It has no joint, and [`DEFAULT_SUBSTEPS`] substeps.
     #[must_use]
     pub fn tower_fall() -> Self {
         const ROWS: u8 = 8;
@@ -500,13 +634,21 @@ impl AuthoredState {
             objects,
             script,
             next_id,
+            joints: Vec::new(),
+            substeps: DEFAULT_SUBSTEPS,
         }
     }
 }
 
 /// Checks every rule an [`AuthoredState`] keeps, over the parts of one. Each change and each load goes
 /// through it, so no rule has a second home.
-fn validate(objects: &[(ObjectId, Body)], script: &[Input], next_id: u32) -> Result<(), Invalid> {
+fn validate(
+    objects: &[(ObjectId, Body)],
+    script: &[Input],
+    joints: &[Joint],
+    substeps: u32,
+    next_id: u32,
+) -> Result<(), Invalid> {
     let mut ids = BTreeSet::new();
     for (id, body) in objects {
         if id.0 >= next_id {
@@ -529,7 +671,39 @@ fn validate(objects: &[(ObjectId, Body)], script: &[Input], next_id: u32) -> Res
             });
         }
     }
-    Ok(())
+    for (index, joint) in joints.iter().enumerate() {
+        if !ids.contains(&joint.a) {
+            return Err(Invalid::JointMissingEnd {
+                index,
+                end: joint.a,
+            });
+        }
+        let far = match joint.to {
+            JointTo::Body { id, anchor } => {
+                if !ids.contains(&id) {
+                    return Err(Invalid::JointMissingEnd { index, end: id });
+                }
+                if id == joint.a {
+                    return Err(Invalid::JointOneObject { index, id });
+                }
+                anchor.0
+            }
+            JointTo::World(point) => point.0,
+        };
+        let anchors = [joint.anchor_a.0.to_array(), far.to_array()];
+        if let Some(value) = first_not_finite(anchors.as_flattened()) {
+            return Err(Invalid::JointNotFinite { index, value });
+        }
+    }
+    validate_substeps(substeps)
+}
+
+fn validate_substeps(substeps: u32) -> Result<(), Invalid> {
+    if (1..=MAX_SUBSTEPS).contains(&substeps) {
+        Ok(())
+    } else {
+        Err(Invalid::SubstepsOutOfRange { substeps })
+    }
 }
 
 fn validate_body(id: ObjectId, body: &Body) -> Result<(), Invalid> {
@@ -587,7 +761,13 @@ mod tests {
     fn tower_fall_keeps_every_rule() {
         let state = AuthoredState::tower_fall();
         assert_eq!(
-            validate(&state.objects, &state.script, state.next_id),
+            validate(
+                &state.objects,
+                &state.script,
+                &state.joints,
+                state.substeps,
+                state.next_id
+            ),
             Ok(())
         );
     }

@@ -8,8 +8,9 @@ use std::error::Error;
 use std::time::Duration;
 
 use o2_engine::{
-    Action, AuthoredState, Input, LiveState, MAX_STEPS_PER_FRAME, Metres, ObjectId, Playback,
-    TIME_STEP, Vec3, WorldMetres, WorldMetresPerSecond,
+    Action, AuthoredState, Body, BodyToWorld, GRAVITY, Input, Kilograms, LiveState,
+    MAX_STEPS_PER_FRAME, Metres, ObjectId, Playback, Quat, Shape, TIME_STEP, Vec3, WorldMetres,
+    WorldMetresPerSecond,
 };
 
 /// Where the edit moves Tower fall's ball to: 1.5 m nearer the tower and 0.5 m along +z.
@@ -33,18 +34,23 @@ const STEPS: u64 = 120;
 /// The steps whose state each test compares.
 const SELECTED: [u64; 9] = [0, 1, 9, 10, 11, 29, 30, 31, 120];
 
-/// Which of the ball's two inputs at `TURN` the script holds first.
+/// The inputs the script gives the ball at `TURN`, in the script's order.
 #[derive(Clone, Copy)]
 enum Order {
+    /// `TURN_FIRST`, then `TURN_SECOND`.
     AsWritten,
+    /// `TURN_SECOND`, then `TURN_FIRST`.
     Swapped,
+    /// This one alone.
+    Only(WorldMetresPerSecond),
+    /// None: the ball keeps the velocity the run has given it.
+    Neither,
 }
 
 struct Scene {
     authored: AuthoredState,
     ball: ObjectId,
     top: ObjectId,
-    bottom: ObjectId,
 }
 
 fn named(state: &AuthoredState, name: &str) -> Result<ObjectId, Box<dyn Error>> {
@@ -64,9 +70,9 @@ fn set_velocity(step: u64, target: ObjectId, velocity: WorldMetresPerSecond) -> 
     }
 }
 
-/// Tower fall with its ball moved to `BALL_AT`, and its script extended: at `TURN` the ball is given two
-/// velocities, in `order`, and the top middle brick one; and, added last, at `EARLY` the bottom right brick
-/// one.
+/// Tower fall with its ball moved to `BALL_AT`, and its script extended: at `TURN` the ball is given the
+/// velocities of `order` and, between them, the top middle brick one; and, added last, at `EARLY` the bottom
+/// right brick one. With `Order::Neither` the top middle brick is given none either.
 fn scene(order: Order) -> Result<Scene, Box<dyn Error>> {
     let mut authored = AuthoredState::tower_fall();
     let ball = named(&authored, "ball")?;
@@ -76,22 +82,24 @@ fn scene(order: Order) -> Result<Scene, Box<dyn Error>> {
     body.position = BALL_AT;
     authored.set_body(ball, body)?;
     let (first, second) = match order {
-        Order::AsWritten => (TURN_FIRST, TURN_SECOND),
-        Order::Swapped => (TURN_SECOND, TURN_FIRST),
+        Order::AsWritten => (Some(TURN_FIRST), Some(TURN_SECOND)),
+        Order::Swapped => (Some(TURN_SECOND), Some(TURN_FIRST)),
+        Order::Only(velocity) => (Some(velocity), None),
+        Order::Neither => (None, None),
     };
-    for input in [
-        set_velocity(TURN, ball, first),
-        set_velocity(TURN, top, PUSH),
-        set_velocity(TURN, ball, second),
-        set_velocity(EARLY, bottom, EARLY_PUSH),
-    ] {
+    let inputs = [
+        first.map(|velocity| set_velocity(TURN, ball, velocity)),
+        first.map(|_| set_velocity(TURN, top, PUSH)),
+        second.map(|velocity| set_velocity(TURN, ball, velocity)),
+        Some(set_velocity(EARLY, bottom, EARLY_PUSH)),
+    ];
+    for input in inputs.into_iter().flatten() {
         authored.add_input(input)?;
     }
     Ok(Scene {
         authored,
         ball,
         top,
-        bottom,
     })
 }
 
@@ -162,6 +170,12 @@ fn first_difference(
                 format!("{:?}", got.velocity.0.to_array()),
                 want.velocity == got.velocity,
             ),
+            (
+                "angular velocity",
+                format!("{:?}", want.angular_velocity.0.to_array()),
+                format!("{:?}", got.angular_velocity.0.to_array()),
+                want.angular_velocity == got.angular_velocity,
+            ),
         ];
         if let Some((field, want, got, _)) = fields.into_iter().find(|(.., same)| !same) {
             return Some(format!("{object}, {field}: expected {want}, got {got}"));
@@ -181,6 +195,7 @@ fn first_difference(
             actual.pending()
         ));
     }
+    // What is left of a run's state: its joints, its substep count and its kept impulses.
     (expected != actual).then(|| "the states are unequal in no field named here".to_owned())
 }
 
@@ -288,14 +303,18 @@ fn a_run_paused_before_an_input_holds_until_one_step_applies_it() {
     assert!(playback.is_paused() && playback.is_started());
     assert_eq!(live.pending().len(), held.pending().len() - 3);
     assert!(live.pending().iter().all(|input| input.step > TURN));
-    let ball = live.body(scene.ball).unwrap();
-    assert_eq!(ball.velocity, TURN_SECOND);
-    let ball_before = held.body(scene.ball).unwrap().position.0;
-    assert_eq!(
-        ball.position.0,
-        ball_before + TURN_SECOND.0 * TIME_STEP.as_secs_f32()
-    );
-    assert_eq!(live.body(scene.top).unwrap().velocity, PUSH);
+    // The step applied the inputs before it moved anything: it gives the state of a run whose script has
+    // no input at the turn, with the velocities that stand set by hand before the same step.
+    let unscripted = scene_at_turn(Order::Neither).unwrap();
+    let mut by_hand = unscripted.run.clone();
+    by_hand.body_mut(scene.ball).unwrap().velocity = TURN_SECOND;
+    by_hand.body_mut(scene.top).unwrap().velocity = PUSH;
+    by_hand.step();
+    assert_same(TURN + 1, &by_hand, live, a, "one step from the pause");
+    // And not the state the step gives with no velocity set.
+    let mut untouched = unscripted.run;
+    untouched.step();
+    assert!(untouched != *live, "the inputs at the turn changed nothing");
     assert_same(
         TURN + 1,
         at(&states, TURN + 1),
@@ -394,73 +413,149 @@ fn a_resumed_run_matches_an_uninterrupted_replay_however_its_frames_fall() {
     }
 }
 
-/// How far a checkpoint worked out from the script may be from the run's.
-const CHECKPOINT_TOLERANCE: Metres = Metres(1e-4);
-
-/// Where a body is after `steps` steps, worked out from the script by hand rather than by the engine. It
-/// starts at `start`, at rest; each leg `(from, velocity)` moves it at `velocity` from step `from` until the
-/// next leg's step, 1/60 s a step. It sums in f64 and rounds to f32 once, at the end.
-fn worked_out(start: WorldMetres, legs: &[(u64, WorldMetresPerSecond)], steps: u64) -> WorldMetres {
-    let mut position = start.0.to_array().map(f64::from);
-    for (index, (from, velocity)) in legs.iter().enumerate() {
-        let until = legs
-            .get(index + 1)
-            .map_or(steps, |(next, _)| steps.min(*next));
-        let time = until.saturating_sub(*from) as f64 / 60.0;
-        for (axis, speed) in position.iter_mut().zip(velocity.0.to_array()) {
-            *axis += f64::from(speed) * time;
-        }
-    }
-    WorldMetres(Vec3::from_array(position.map(|axis| axis as f32)))
+/// A scene's run stepped to `TURN`, with the inputs of that step pending.
+struct AtTurn {
+    scene: Scene,
+    run: LiveState,
 }
 
-/// A body's velocity after `steps` steps: that of the last leg begun before the step, as an input applies
-/// before its step's move; at rest before the first.
-fn velocity_after(legs: &[(u64, WorldMetresPerSecond)], steps: u64) -> WorldMetresPerSecond {
-    legs.iter()
-        .rev()
-        .find(|(from, _)| *from < steps)
-        .map_or(WorldMetresPerSecond(Vec3::ZERO), |(_, velocity)| *velocity)
+fn scene_at_turn(order: Order) -> Result<AtTurn, Box<dyn Error>> {
+    let scene = scene(order)?;
+    let mut run = scene.authored.start();
+    for _ in 0..TURN {
+        run.step();
+    }
+    Ok(AtTurn { scene, run })
+}
+
+/// How far a position worked out from the script may be from the run's, in metres: the run sums each
+/// step's move in `f32`, at heights whose last bit is 4e-6 m.
+const CHECKPOINT_TOLERANCE: Metres = Metres(1e-3);
+/// How far a falling speed worked out from the script may be from the run's, in metres per second.
+const SPEED_TOLERANCE: f32 = 1e-3;
+
+/// The start of each ball in flight: far above the ground, and far from each other.
+const FLIGHT_STARTS: [Vec3; 3] = [
+    Vec3::new(-40.0, 60.0, 0.0),
+    Vec3::new(0.0, 50.0, 35.0),
+    Vec3::new(40.0, 45.0, -35.0),
+];
+
+/// Three balls at rest at `FLIGHT_STARTS`, with the script of [`scene`] in its `Order::AsWritten`: the first
+/// ball is given a velocity at step 0 and two at `TURN`, the second one at `TURN`, the third one at `EARLY`.
+fn flight() -> Result<(AuthoredState, [ObjectId; 3]), Box<dyn Error>> {
+    let mut authored = AuthoredState::new();
+    let mut ids = [ObjectId(0); 3];
+    for (id, start) in ids.iter_mut().zip(FLIGHT_STARTS) {
+        *id = authored.add(Body {
+            name: "ball".to_owned(),
+            shape: Shape::Ball {
+                radius: Metres(0.5),
+            },
+            mass: Kilograms(2.0),
+            position: WorldMetres(start),
+            rotation: BodyToWorld(Quat::IDENTITY),
+            velocity: WorldMetresPerSecond(Vec3::ZERO),
+        })?;
+    }
+    let [first, second, third] = ids;
+    for input in [
+        set_velocity(0, first, BALL_SPEED),
+        set_velocity(TURN, first, TURN_FIRST),
+        set_velocity(TURN, second, PUSH),
+        set_velocity(TURN, first, TURN_SECOND),
+        set_velocity(EARLY, third, EARLY_PUSH),
+    ] {
+        authored.add_input(input)?;
+    }
+    Ok((authored, ids))
+}
+
+/// Where a body in free flight is after `steps` steps, and how fast it moves, worked out from the script by
+/// hand rather than by the engine. It starts at `start`, at rest; each leg `(from, velocity)` sets its
+/// velocity before step `from`. Each of a step's `substeps` substeps adds gravity to the velocity and then
+/// moves the body by it. It sums in f64.
+fn worked_out(
+    start: Vec3,
+    legs: &[(u64, WorldMetresPerSecond)],
+    steps: u64,
+    substeps: u32,
+) -> ([f64; 3], [f64; 3]) {
+    let h = f64::from(TIME_STEP.as_secs_f32()) / f64::from(substeps);
+    let fall = f64::from(GRAVITY.0) * h;
+    let mut position = start.to_array().map(f64::from);
+    let mut velocity = [0.0; 3];
+    for step in 0..steps {
+        if let Some((_, set)) = legs.iter().rev().find(|(from, _)| *from == step) {
+            velocity = set.0.to_array().map(f64::from);
+        }
+        for _ in 0..substeps {
+            velocity[1] -= fall;
+            for (axis, speed) in position.iter_mut().zip(velocity) {
+                *axis += speed * h;
+            }
+        }
+    }
+    (position, velocity)
 }
 
 #[test]
 fn the_run_reaches_checkpoints_worked_out_from_the_script() {
-    let scene = scene(Order::AsWritten).unwrap();
-    let a = &scene.authored;
-    let states = replay(a, STEPS);
+    let (a, [first, second, third]) = flight().unwrap();
+    let states = replay(&a, STEPS);
     let bodies = [
-        (scene.ball, vec![(0, BALL_SPEED), (TURN, TURN_SECOND)]),
-        (scene.top, vec![(TURN, PUSH)]),
-        (scene.bottom, vec![(EARLY, EARLY_PUSH)]),
+        (first, vec![(0, BALL_SPEED), (TURN, TURN_SECOND)]),
+        (second, vec![(TURN, PUSH)]),
+        (third, vec![(EARLY, EARLY_PUSH)]),
     ];
 
     for step in SELECTED {
         let live = at(&states, step);
-        for (id, legs) in &bodies {
-            let authored = a.body(*id).unwrap();
-            let name = &authored.name;
+        assert_eq!(live.contact_count(), 0, "step {step}: the balls fly free");
+        for ((id, legs), start) in bodies.iter().zip(FLIGHT_STARTS) {
             let body = live.body(*id).unwrap();
-            let position = worked_out(authored.position, legs, step);
-            let off = (body.position.0 - position.0).abs().max_element();
-            assert!(
-                off <= CHECKPOINT_TOLERANCE.0,
-                "checkpoint step {step}, object {id} ({name:?}), position: worked out {:?}, the run \
-                 has {:?}\nto rerun: {}",
-                position.0.to_array(),
-                body.position.0.to_array(),
-                rerun(a, "none: LiveState::step alone")
+            let (position, velocity) = worked_out(start, legs, step, a.substeps());
+            let rerun = "three balls in free flight; frames none: LiveState::step alone";
+            for axis in 0..3 {
+                let off = (f64::from(body.position.0.to_array()[axis]) - position[axis]).abs();
+                assert!(
+                    off <= f64::from(CHECKPOINT_TOLERANCE.0),
+                    "checkpoint step {step}, object {id}, position: worked out {position:?}, the run \
+                     has {:?}\nto rerun: {rerun}",
+                    body.position.0.to_array(),
+                );
+                let off = (f64::from(body.velocity.0.to_array()[axis]) - velocity[axis]).abs();
+                assert!(
+                    off <= f64::from(SPEED_TOLERANCE),
+                    "checkpoint step {step}, object {id}, velocity: worked out {velocity:?}, the run \
+                     has {:?}\nto rerun: {rerun}",
+                    body.velocity.0.to_array(),
+                );
+            }
+            // Gravity pulls along y alone, so across it a velocity is the one last set, to the bit.
+            let set = legs
+                .iter()
+                .rev()
+                .find(|(from, _)| *from < step)
+                .map_or(Vec3::ZERO, |(_, velocity)| velocity.0);
+            assert_eq!(
+                body.velocity.0.x.to_bits(),
+                set.x.to_bits(),
+                "step {step}, object {id}"
             );
-            let velocity = velocity_after(legs, step);
-            assert!(
-                body.velocity == velocity,
-                "checkpoint step {step}, object {id} ({name:?}), velocity: worked out {:?}, the run \
-                 has {:?}\nto rerun: {}",
-                velocity.0.to_array(),
-                body.velocity.0.to_array(),
-                rerun(a, "none: LiveState::step alone")
+            assert_eq!(
+                body.velocity.0.z.to_bits(),
+                set.z.to_bits(),
+                "step {step}, object {id}"
             );
         }
     }
+    // Each ball has fallen, so gravity is part of what the checkpoints hold.
+    let fallen = FLIGHT_STARTS[1].y - at(&states, TURN).body(second).unwrap().position.0.y;
+    assert!(
+        fallen > 1.0,
+        "the second ball has fallen {fallen} m by the turn"
+    );
 }
 
 #[test]
@@ -528,13 +623,12 @@ fn reset_restores_the_edited_start_and_a_replay_reproduces_the_run() {
             "a third of a time step each, after reset",
         );
     }
-    assert_eq!(
-        again[SELECTED.iter().position(|s| *s == TURN + 1).unwrap()]
-            .body(scene.ball)
-            .unwrap()
-            .velocity,
-        TURN_SECOND
-    );
+    // The replay applied the turn's inputs again: without them the run is another by the step after.
+    let unscripted = scene_at_turn(Order::Neither).unwrap();
+    let after_turn = SELECTED.iter().position(|s| *s == TURN + 1).unwrap();
+    let mut untouched = unscripted.run;
+    untouched.step();
+    assert!(untouched != again[after_turn]);
 
     let mut body = a.body(scene.ball).unwrap().clone();
     body.position.0.z -= 1.0;
@@ -554,13 +648,14 @@ fn reset_restores_the_edited_start_and_a_replay_reproduces_the_run() {
 
 #[test]
 fn inputs_of_one_step_apply_in_script_order() {
-    let mut velocities = Vec::new();
-    for order in [Order::AsWritten, Order::Swapped] {
-        let scene = scene(order).unwrap();
-        let mut run = scene.authored.start();
-        for _ in 0..TURN {
-            run.step();
-        }
+    // Of two inputs on one target the later stands: the step gives the state it gives when the script
+    // holds the later one alone.
+    let mut after = Vec::new();
+    for (order, first, later) in [
+        (Order::AsWritten, TURN_FIRST, TURN_SECOND),
+        (Order::Swapped, TURN_SECOND, TURN_FIRST),
+    ] {
+        let AtTurn { scene, mut run } = scene_at_turn(order).unwrap();
         let on_ball: Vec<WorldMetresPerSecond> = run
             .pending()
             .iter()
@@ -570,15 +665,20 @@ fn inputs_of_one_step_apply_in_script_order() {
                 velocity
             })
             .collect();
+        assert_eq!(on_ball, [first, later]);
         run.step();
-        velocities.push((on_ball, run.body(scene.ball).unwrap().velocity));
+
+        let mut later_alone = scene_at_turn(Order::Only(later)).unwrap().run;
+        later_alone.step();
+        assert_same(TURN + 1, &later_alone, &run, &scene.authored, "none");
+        let mut first_alone = scene_at_turn(Order::Only(first)).unwrap().run;
+        first_alone.step();
+        assert!(first_alone != run, "the earlier input stands");
+        after.push(run);
     }
-    assert_eq!(
-        velocities,
-        [
-            (vec![TURN_FIRST, TURN_SECOND], TURN_SECOND),
-            (vec![TURN_SECOND, TURN_FIRST], TURN_FIRST),
-        ]
+    assert!(
+        after[0] != after[1],
+        "the order of the two inputs changes nothing"
     );
 }
 

@@ -74,3 +74,12 @@ invalid_codeblock_attributes = "deny"
 bare_urls = "deny"
 # A lone backtick turns the rest of the paragraph into code, or code into prose.
 unescaped_backticks = "deny"
+
+# The engine's step is the simulation's hot loop, and its tests step whole scenes through seconds of simulated
+# time. So the engine and its math crate are built optimised in dev and test builds too, where a debug build
+# of the editor also steps them. Debug assertions and overflow checks stay on in those builds.
+[profile.dev.package.o2-engine]
+opt-level = 3
+
+[profile.dev.package.glam]
+opt-level = 3

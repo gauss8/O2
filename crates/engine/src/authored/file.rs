@@ -12,11 +12,13 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{Action, AuthoredState, Body, Input, Invalid, ObjectId, Shape, validate};
+use super::{
+    Action, AuthoredState, Body, Input, Invalid, Joint, JointTo, ObjectId, Shape, validate,
+};
 use crate::units::{BodyMetres, BodyToWorld, Kilograms, Metres, WorldMetres, WorldMetresPerSecond};
 
 /// The one format this build reads and writes.
-const FORMAT: u64 = 1;
+const FORMAT: u64 = 2;
 
 /// Why [`AuthoredState::save`] failed.
 #[derive(Debug)]
@@ -143,8 +145,10 @@ struct Probe {
 struct WireFile {
     format: u64,
     next_id: u32,
+    substeps: u32,
     objects: Vec<Keyed<WireObject>>,
     script: Vec<Keyed<WireInput>>,
+    joints: Vec<Keyed<WireJoint>>,
 }
 
 /// One object entry: its id beside its body's fields, flat, since serde's `flatten` does not work together
@@ -193,6 +197,28 @@ enum WireAction {
     SetVelocity(Vec3),
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireJoint {
+    a: u32,
+    anchor_a: Vec3,
+    to: WireJointTo,
+}
+
+/// The body variant holds a struct, as [`WireShape`]'s do, so that its fields are read through [`Keyed`].
+#[derive(Serialize, Deserialize)]
+enum WireJointTo {
+    Body(Keyed<WireJointBody>),
+    World(Vec3),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireJointBody {
+    id: u32,
+    anchor: Vec3,
+}
+
 impl AuthoredState {
     /// The state as the text of its file: pretty JSON, the same text for the same state.
     ///
@@ -205,6 +231,7 @@ impl AuthoredState {
         let file = WireFile {
             format: FORMAT,
             next_id: self.next_id,
+            substeps: self.substeps,
             objects: self
                 .objects
                 .iter()
@@ -215,6 +242,11 @@ impl AuthoredState {
                 .iter()
                 .map(|input| Keyed(wire_input(input)))
                 .collect(),
+            joints: self
+                .joints
+                .iter()
+                .map(|joint| Keyed(wire_joint(joint)))
+                .collect(),
         };
         serde_json::to_string_pretty(&file).map_err(SaveError)
     }
@@ -224,7 +256,7 @@ impl AuthoredState {
     /// # Errors
     ///
     /// [`LoadError::Shape`] when the text is not JSON or does not fit the file's shape,
-    /// [`LoadError::Format`] when its format is not 1, and [`LoadError::Invalid`] when the state breaks a rule.
+    /// [`LoadError::Format`] when its format is not 2, and [`LoadError::Invalid`] when the state breaks a rule.
     pub fn load(text: &str) -> Result<Self, LoadError> {
         let Keyed(probe): Keyed<Probe> = serde_json::from_str(text)?;
         if probe.format != FORMAT {
@@ -235,11 +267,15 @@ impl AuthoredState {
         let Keyed(file): Keyed<WireFile> = serde_json::from_str(text)?;
         let objects: Vec<(ObjectId, Body)> = file.objects.into_iter().map(body_of).collect();
         let script: Vec<Input> = file.script.into_iter().map(input_of).collect();
-        validate(&objects, &script, file.next_id).map_err(LoadError::Invalid)?;
+        let joints: Vec<Joint> = file.joints.into_iter().map(joint_of).collect();
+        validate(&objects, &script, &joints, file.substeps, file.next_id)
+            .map_err(LoadError::Invalid)?;
         Ok(Self {
             objects,
             script,
             next_id: file.next_id,
+            joints,
+            substeps: file.substeps,
         })
     }
 }
@@ -299,5 +335,33 @@ fn input_of(Keyed(input): Keyed<WireInput>) -> Input {
         step: input.step,
         target: ObjectId(input.target),
         action,
+    }
+}
+
+fn wire_joint(joint: &Joint) -> WireJoint {
+    WireJoint {
+        a: joint.a.0,
+        anchor_a: joint.anchor_a.0,
+        to: match joint.to {
+            JointTo::Body { id, anchor } => WireJointTo::Body(Keyed(WireJointBody {
+                id: id.0,
+                anchor: anchor.0,
+            })),
+            JointTo::World(point) => WireJointTo::World(point.0),
+        },
+    }
+}
+
+fn joint_of(Keyed(joint): Keyed<WireJoint>) -> Joint {
+    Joint {
+        a: ObjectId(joint.a),
+        anchor_a: BodyMetres(joint.anchor_a),
+        to: match joint.to {
+            WireJointTo::Body(Keyed(WireJointBody { id, anchor })) => JointTo::Body {
+                id: ObjectId(id),
+                anchor: BodyMetres(anchor),
+            },
+            WireJointTo::World(point) => JointTo::World(WorldMetres(point)),
+        },
     }
 }

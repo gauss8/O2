@@ -262,20 +262,27 @@ reproduce the same experiment.
   of their own, not as a recipe: 8 rows of 3 bricks, each 0.8 x 0.5 x 0.4 m and 10 kg, every other row shifted half a
   brick along +x, the bottom row on the ground, which is the plane y = 0; a 0.25 m, 200 kg ball (id 0, named `ball`)
   resting on the ground 5 m from the tower's nearest face; and one input that sets the ball's velocity at step 0 to
-  12 m/s along +x. The authored state holds no run settings (time step, step count) yet.
+  12 m/s along +x. The authored state holds one run setting, `substeps` (below), and no time step or step count.
 - **Built (#209): remove, place, duplicate.** `AuthoredState::remove(id)` takes an object out with every scripted input
   that targets it, and returns `Removed`: the body, the place it had and the inputs taken, in script order; the next id
   stays, so an id is never reused. `place(id, index)` moves an object to `index` in the order, the others keeping their
   relative order; an index past the last is the last. `duplicate(id)` copies the body, name included, under a new id
   right after the original; no scripted input is copied. A rename is `set_body` with the name changed. A refusal
   (`UnknownObject`, or `NoIdLeft` for `duplicate`) returns an `Invalid` and leaves the state as it was. `ObjectId` is
-  written and read by serde as its bare number; the file format stays 1.
+  written and read by serde as its bare number.
+- **Built (#345): joints and the substep count.** `AuthoredState::add_joint` adds a ball joint, and `joints()` lists
+  them in order. A joint is refused, as an `Invalid` value that names its place in the list, when an end names an
+  object the state does not hold (`JointMissingEnd`), when both ends are one object (`JointOneObject`), or when an
+  anchor is not finite (`JointNotFinite`). `set_substeps` refuses a count outside 1 to 256 (`SubstepsOutOfRange`).
+  `remove(id)` also takes out every joint with an end on the object, and `Removed` holds them, in list order.
+  `duplicate` copies no joint. Load refuses format 1 as it refuses any other format.
 - **Built (#199): the live state.** `LiveState` (`crates/engine/src/live.rs`) holds one body for each object of the
   authored state, under the same id and in the same order. `AuthoredState::start()` makes a run. The live state is never
   edited, only made from the authored state, and it owns its bodies: a change to one run reaches neither another run nor
-  the authored state. Its contacts are not yet built.
-- **Built (#199): the file.** The authored state is saved as JSON with a `format` number, now 1
-  (`crates/engine/src/authored/file.rs`). Load refuses another format (`LoadError::Format`); a file of the wrong shape,
+  the authored state. A run also owns its joints, substep count, kept impulses and thread count, and each body has an
+  angular velocity; its contacts are found each step (`rigid-solver.md`, built by #345).
+- **Built (#199): the file.** The authored state is saved as JSON with a `format` number, now 2, which adds
+  `substeps` and `joints` (#345; `crates/engine/src/authored/file.rs`). Load refuses another format (`LoadError::Format`); a file of the wrong shape,
   which is not JSON, has an unknown field or gives fields by position, with its line and column (`LoadError::Shape`); and
   a file that breaks a rule (`LoadError::Invalid`). Saved text loads back bit for bit.
 - **Built (#199): Reset's start.** `LiveState::reset(&authored)` makes the live state again from the authored state it is
@@ -299,22 +306,28 @@ reproduce the same experiment.
   many frames were drawn on the way.
 - **Built (#201): what a step does.** The state at step k is the state after k steps, before step k's inputs apply;
   step 0 is the start. A step applies its pending inputs in the order they were added to the script, so of two on one
-  target the later stands; then it moves each body by its velocity times `TIME_STEP`, leaving its rotation as it is; then
-  it counts the step. Until a solver is built (issue #202 is the first), that is the whole motion: no gravity, forces, contact or
-  rotation change, so the ball crosses the tower without touching it. A run's equality compares its bodies, step count
-  and pending inputs, and nothing about frames or time. No run setting holds `TIME_STEP`; the authored state holds no run
-  settings yet.
+  target the later stands; then it advances every body by one step of the rigid solver (`rigid-solver.md`, built by
+  #345): gravity, contact, joints and rotation; then it counts the step. A run's equality compares its bodies, step
+  count, pending inputs, joints, substep count and kept impulses, and nothing about frames or time. No run setting
+  holds `TIME_STEP`; the authored state holds `substeps` and no time step or step count.
 - **Built (#201): the headless runner.** `o2-run`, a binary package of its own (`crates/run`, Built #278; Ruled,
   2026-12-19), takes the engine by path and writes Tower fall's authored state
-  as `tower-fall`, and runs a saved authored state, from a file or from stdin (`-`), for N steps, writing one JSON line
-  for each step K in a report list: `{"step":K,"bodies":[{"id","name","position","rotation","velocity"},...]}`, bodies in
-  the file's order. It reports each body's full state, not a resting position or a checksum. A bad argument, a file it
+  as `tower-fall`, and writes the scenes `tower [--courses N] [--per-course N]`, `chain [--count N]` and `stack [--count N]`
+  (#345). It runs a saved authored state, from a file or from stdin (`-`), for N steps, writing one JSON line
+  for each step K in a report list: `{"step":K,"bodies":[{"id","name","position","rotation","velocity","angular_velocity"},...]}`, bodies in
+  the file's order. `run` takes `--threads T`, from 1 to 256, 1 where it is not given, and its lines are the same for
+  every T. `time FILE --steps N [--threads T]` runs N steps, 1 or more, and writes one JSON line:
+  `{"bodies","substeps","threads","steps","median_ms","p99_ms","max_ms","max_contacts"}`, the median, 99th percentile
+  and largest time of one step in milliseconds, and the most contact points a step had. `o2-run` reads the clock for
+  `time`; the engine reads none. The report of a run gives each body's full state, not a resting position or a checksum.
+  A bad argument, a file it
   cannot read or load, or a report step past N writes a line to stderr and nothing to stdout, and exits 2; a failure to
   write its output exits 1. From the repository root: `cargo run -p o2-run -- tower-fall > local/scene.json`,
   then `cargo run -p o2-run -- run local/scene.json --steps 120 --report 0,60,120`. `o2-run --version`,
   alone, prints `o2-run <build version>` and exits 0; with another argument it is a usage failure with exit 2
   (`docs/design/release.md`, section 2). `crates/run/tests/headless.rs` holds that an edited Tower fall run by `o2-run`
   matches it stepped in process, bit for bit, and that what `o2-run` cannot run it refuses, with nothing on stdout.
+  It also holds the three scenes, the same lines for 1, 4 and 256 threads, `time`'s line and each refusal's exit code (#345).
 - What the editor and the headless runner share: the authored-state file, the code that makes live state from it, and
   the stepping code, with a fixed time step and a step count in place of the clock. The headless runner is that code
   with no window. The editor is the same code with a viewport and an inspector over it. A run is repeatable when
@@ -335,8 +348,8 @@ reproduce the same experiment.
   (section 5); Play, Pause, Step and Reset over a stepping interface any solver can sit behind, built under #201 on the
   engine side; the headless runner, built under #201, and its repeatability check; the editor shell (Tauri, the viewport,
   the inspector) and its frame statistics; the camera and input.
-- What waits on the solvers' builds, issue #202 first: the live state's layout (what a body, a particle or a grain is), the contacts, and the stepping's
-  forces and contact. The stepping built under #201 moves each body in a straight line at its velocity, for now.
+- What waits on the solvers' builds: bulk material waits on issue #202 first, for the live state's layout of
+  particles and grains. The rigid solver's contacts and forces are built (#345; `rigid-solver.md`).
 - What the spike means for #46 (the GPU floor), to be weighed when #46 is designed: the GPU owner (`o2-gpu`, built under #324, section 2) owns the window it
   draws to; one thread owns the window, the device and the scene's state; a resize recreates the swapchain behind a
   wait for the device, a stall the timings will show; and whether the card offers `VK_EXT_swapchain_maintenance1`
