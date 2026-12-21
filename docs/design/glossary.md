@@ -364,7 +364,9 @@ The solver's own words arrive with its design and are added then.
   transfer to a grid and back.
 - **soft step** — the solver family for rigid bodies, cloth and soft blocks: an impulse solver that substeps
   with soft constraints, as Box3D's and Rapier's do.
-- **substep** — one of the smaller advances a solver divides a step into. How many a step holds is not chosen.
+- **substep** — one of the smaller advances a solver divides a step into. For rigid bodies it is the authored state's
+  `substeps`, a run setting from 1 to 256 that each scene sets (`docs/design/rigid-solver.md`). For MPM how many a
+  step holds is not chosen (issue #202).
 - **transfer** — in MPM, the move of mass and momentum from particles to grid nodes, or back.
 - **material law** — in MPM, the rule that gives a material's stress from how it has deformed; each material
   has its own.
@@ -388,15 +390,17 @@ The solver's own words arrive with its design and are added then.
 - **render thread** — the thread that owns the viewport's window, its Vulkan objects, the scene and its selection, and
   the viewport's input.
 - **authored state** — what the editor edits and a file holds: the scene's objects, each with its id and body, and its
-  script of inputs. The live state is made from it. It holds no run settings yet. `AuthoredState` in the engine crate.
+  script of inputs, and its joints. The live state is made from it. It holds one run setting, `substeps`, and no time
+  step or step count. `AuthoredState` in the engine crate.
   See `docs/design/editor.md`, section 5.
 - **authored order** — the order `AuthoredState::objects()` gives the scene's objects: the outliner lists them in it, the
   viewport draws them in it, and the arrow keys step through it. `AuthoredState::place` moves an object within it.
 - **numbered change** — an edit of the editor's scene that carries a number from one counter: an add, a duplicate, a
   delete, a rename, a move or an edit of one field. The scene makes it only when its number is above the last one it
   noted, and answers each with one `scene` event.
-- **live state** — what the simulation makes from the authored state: every body's position, velocity and contacts.
-  It is never edited, only made again on Reset. `LiveState` in the engine crate.
+- **live state** — what the simulation makes from the authored state: every body's position, velocity and angular
+  velocity, and a run's joints, substep count, kept impulses and thread count (`docs/design/rigid-solver.md`). It is
+  never edited, only made again on Reset. `LiveState` in the engine crate.
 - **playback** — how one run is played: Play, Pause, Step and Reset, and what a frame does to the run. `Playback` in the
   engine crate, which makes no run until Play or Step.
 - **pending input** — a scripted input of a run that no step has applied yet. Reset makes every input of the script
@@ -406,3 +410,17 @@ The solver's own words arrive with its design and are added then.
 - **coordinate frame** — the axes that a value's numbers are taken along: a body's own axes, or the world's, whose +y is
   up. Written in full: the word "frame" alone means one rendered image. The unit types that name each are in
   `crates/engine/src/units.rs`.
+- **ball joint** — a joint that holds a point of one body to a point of another body, or to a point of the world, and
+  leaves rotation free. `Joint` in the engine crate. See `docs/design/rigid-solver.md`.
+- **kept impulse** — the summed impulse of one contact point, or of one joint, over the last step. It starts the next
+  step's solve for that point or joint. See `docs/design/rigid-solver.md`.
+- **contact point** — one point where two bodies, or a body and the ground, touch in a step, with its normal, its
+  separation and its feature id.
+- **manifold** — the contact points of one pair of bodies in one step: at most four.
+- **feature id** — the id of the feature of a shape, such as a face, an edge or a corner, that a contact point lies
+  on. It stays the same from step to step while the same features touch, so a kept impulse finds its point again.
+- **soft constraint** — a constraint given a frequency and a damping ratio, so that it gives under error instead of
+  holding it at once. The solver's constraints are soft, as Box2D v3's are.
+- **broad phase** — the step that finds which pairs of bodies may touch, from the boxes the bodies may reach in the
+  step, by a sort and sweep along one axis.
+- **narrow phase** — the step that makes each candidate pair's manifold, from the bodies' true shapes.

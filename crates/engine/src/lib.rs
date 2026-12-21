@@ -1,7 +1,8 @@
 //! The O2 engine: the crate a game links against.
 //!
 //! It holds the authored state, which an editor edits and a file keeps, the live state a run makes from it,
-//! and the playback that steps a run as frames are drawn. Their design is in `docs/design/editor.md`.
+//! and the playback that steps a run as frames are drawn. Their design is in `docs/design/editor.md`. A
+//! step moves a run's bodies by the rigid solver, whose design is in `docs/design/rigid-solver.md`.
 //!
 //! Edit Tower fall's ball, save the state, load it again and start a run from it:
 //!
@@ -36,16 +37,21 @@
 mod authored;
 mod live;
 mod playback;
+mod rigid;
 mod units;
 
 pub use authored::{
-    Action, AuthoredState, Body, Field, Input, Invalid, LoadError, ObjectId, Removed, SaveError,
-    Shape,
+    Action, AuthoredState, Body, DEFAULT_SUBSTEPS, Field, Input, Invalid, Joint, JointTo,
+    LoadError, MAX_SCENE_OBJECTS, MAX_SUBSTEPS, ObjectId, Removed, SaveError, SceneError, Shape,
 };
 pub use glam::{Quat, Vec3};
 pub use live::{LiveBody, LiveState, TIME_STEP};
 pub use playback::{MAX_STEPS_PER_FRAME, Playback};
-pub use units::{BodyMetres, BodyToWorld, Kilograms, Metres, WorldMetres, WorldMetresPerSecond};
+pub use rigid::{GRAVITY, MAX_THREADS};
+pub use units::{
+    BodyMetres, BodyToWorld, Kilograms, Metres, MetresPerSecondSquared, WorldMetres,
+    WorldMetresPerSecond, WorldRadiansPerSecond,
+};
 
 /// The engine's version, as set in the workspace manifest.
 #[must_use]

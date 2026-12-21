@@ -38,3 +38,14 @@ pub struct WorldMetresPerSecond(pub Vec3);
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyToWorld(pub Quat);
+
+/// An angular velocity in radians per second: a turn about the vector's direction, by the right-hand rule,
+/// in the world's coordinate frame that [`WorldMetres`] is in.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldRadiansPerSecond(pub Vec3);
+
+/// An acceleration's size, in metres per second squared.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MetresPerSecondSquared(pub f32);
