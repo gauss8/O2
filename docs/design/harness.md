@@ -111,7 +111,8 @@ What a tool does, in its module docstring, its manual:
 - `tools/gatelog.py` — the gate log, the one log reader, where the logs are kept, and the tally.
 - `tools/idleq.py` — the idle queue and the idle period: plans, limits, the pick, landings, the files it
   keeps.
-- `tools/doctor.py` — what it looks at before work starts, and what its lines mean.
+- `tools/doctor.py` — what it looks at before work starts, and what its lines mean; the parallel view
+  (`--parallel`), its blocks and shared paths, and the parallel cache it keeps (`o2-parallel.sqlite`).
 - `tools/issue.py` — filing an issue from a draft, and the open and ready views.
   `.github/ISSUE_TEMPLATE/to-do.md` owns an issue's slots.
 - `tools/look.py`, `tools/names.py` — a worker's lookup, its `cite` verb and the passages index that `cite` reads, its `crate` verb that reads the source of a crate `Cargo.lock` pins, the name lookup and the names folder.
@@ -159,7 +160,8 @@ What was ruled, studied and planned:
   `2026-12-18-harness-cut.md`, `2026-12-19-reads-index.md`, the reads index's cost by a scan and through it
   (#270), `2026-12-20-issue-index.md`, the usage report's cost by a scan and through the issue index (#313), and
   `2026-12-19-passage-lookup.md`, the `cite` verb beside `about` and `find` on ten questions, and its
-  cost (#271). `2026-12-18-harness-cut.md` holds what this file held on that day that no owner does: what each build
+  cost (#271). `2026-12-21-parallel-view.md`, the parallel view's cost through its cache and by a direct read
+  (#318). `2026-12-18-harness-cut.md` holds what this file held on that day that no owner does: what each build
   tried, measured and saw; the plans and their reasons, among them the audit toolset, the slow tier, the two
   axes of tier and vendor, the build order as it stood and the crates the layout assumes; and "Not checked" as
   it stood.

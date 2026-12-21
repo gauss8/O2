@@ -246,6 +246,19 @@ words. The `doc-keeper` keeps this file, from what the lead hands it.
 - **worktree field** — `worktree` or `target_worktree`: the two fields of a session log record that name a
   worktree. `worktree` names the one that holds the session's working folder; `target_worktree` names the one
   that holds the path a tool call is aimed at, when there is one.
+- **parallel view** — `python tools/doctor.py --parallel`, which the main agent runs on demand: for each worktree git
+  lists, its issue, its branch, its agents and their state, GitHub's blockers of its issue, its claims and its touched
+  paths, then each shared path. It shows and decides nothing, and exits 0. `--parallel --no-fetch` reaches no network
+  and shows GitHub's cached answers with their age. Doctor's ordinary run does not show it (Tyler, 2026-12-21).
+- **touched path** — a path that differs in a worktree from where its HEAD left `origin/main`: committed, staged, not
+  staged, or not tracked and not ignored. The parallel view reads them from git on every run.
+- **shared path** — a path touched in two worktrees. The parallel view calls the pair's edits disjoint only when both
+  left `origin/main` at one commit and their line ranges neither overlap nor touch.
+- **parallel cache** — `o2-parallel.sqlite`, the SQLite file beside the logs that the parallel view alone writes: how far
+  it read each session log file, what those lines say of each agent and worktree, and each issue's last answer from
+  GitHub. A cache that may be deleted at any time; git, the session log and GitHub are the record.
+- **claim** — what the ownership store of issue #106 is planned to keep. A plan: until it is built, the parallel view's
+  claims read `none recorded`, and a `local/wt/NN` worktree counts as issue NN's while git lists it (Tyler, 2026-12-21).
 - **target folder** — the `target/` that cargo builds one checkout or worktree into. Each worktree has its own.
 - **compiler cache** — sccache, which the root `.cargo/config.toml` sets to wrap every rustc call (`rustc-wrapper`).
   It keeps compiled output in one local cache that every checkout on the machine shares.
