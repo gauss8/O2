@@ -23,7 +23,7 @@ const TURN: u64 = 30;
 const TURN_FIRST: WorldMetresPerSecond = WorldMetresPerSecond(Vec3::new(0.0, 0.0, 5.0));
 /// The ball's second input at `TURN`, which stands.
 const TURN_SECOND: WorldMetresPerSecond = WorldMetresPerSecond(Vec3::new(2.0, 3.0, -1.0));
-/// The velocity the script gives the top middle brick at `TURN`.
+/// The velocity the script gives the top row's left whole brick at `TURN`.
 const PUSH: WorldMetresPerSecond = WorldMetresPerSecond(Vec3::new(0.0, 0.0, -1.5));
 /// The step of the input added last to the script, though it applies before the `TURN` inputs.
 const EARLY: u64 = 10;
@@ -71,8 +71,8 @@ fn set_velocity(step: u64, target: ObjectId, velocity: WorldMetresPerSecond) -> 
 }
 
 /// Tower fall with its ball moved to `BALL_AT`, and its script extended: at `TURN` the ball is given the
-/// velocities of `order` and, between them, the top middle brick one; and, added last, at `EARLY` the bottom
-/// right brick one. With `Order::Neither` the top middle brick is given none either.
+/// velocities of `order` and, between them, the top row's left whole brick one; and, added last, at `EARLY`
+/// the bottom right brick one. With `Order::Neither` the top row's left whole brick is given none either.
 fn scene(order: Order) -> Result<Scene, Box<dyn Error>> {
     let mut authored = AuthoredState::tower_fall();
     let ball = named(&authored, "ball")?;

@@ -24,10 +24,10 @@ const ORIGIN_VIEW: Camera = Camera {
     center: World { x: 0.0, y: 0.0 },
     pixels_per_unit: START_ZOOM,
 };
-/// The view Tower fall starts with: the middle of the box around its objects, x from -6.45 to 1.6 and y
+/// The view Tower fall starts with: the middle of the box around its objects, x from -6.45 to 1.2 and y
 /// from 0 to 4, at a zoom that puts each object whole on a surface of 800 by 600 pixels.
 const TOWER_FALL_VIEW: Camera = Camera {
-    center: World { x: -2.425, y: 2.0 },
+    center: World { x: -2.625, y: 2.0 },
     pixels_per_unit: 80.0,
 };
 /// The zoom's bounds, in physical pixels per world unit.
@@ -47,7 +47,8 @@ const MAX_EXTENT: f32 = 1e6;
 const OUTLINE_WIDTH: f64 = 2.0;
 /// The selection outline's colour.
 const HIGHLIGHT: Srgb = Srgb([1.0, 1.0, 1.0]);
-/// A new brick's half extents, half of Tower fall's 0.8 x 0.5 x 0.4 m, and its mass, Tower fall's 10 kg.
+/// A new brick's half extents, half of Tower fall's whole brick, 0.8 x 0.5 x 0.4 m, and its mass, that
+/// brick's 10 kg.
 const NEW_BRICK_HALF: Vec3 = Vec3::new(0.4, 0.25, 0.2);
 const NEW_BRICK_MASS: f32 = 10.0;
 /// A new ball: Tower fall's, 0.25 m in radius and 200 kg.
@@ -1716,7 +1717,7 @@ mod tests {
         let scene = Scene::start(Start::TowerFall);
         assert_eq!(scene.authored, AuthoredState::tower_fall());
         assert_eq!(scene.selected, None);
-        assert_eq!(scene.outline().objects.len(), 25);
+        assert_eq!(scene.outline().objects.len(), 29);
         let view = scene.view(VIEW);
         let (mut low, mut high) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
         for (id, body) in scene.authored.objects() {
@@ -1742,10 +1743,10 @@ mod tests {
             assert!(whole.width > 0 && whole.height > 0, "{id}");
             assert_eq!(edges.clip(VIEW), Some(whole), "{id}");
         }
-        assert_eq!(scene.drawn(VIEW).count(), 25);
+        assert_eq!(scene.drawn(VIEW).count(), 29);
         // The camera looks at the middle of the box around the objects.
         assert!(
-            close(low.0, -6.45) && close(high.0, 1.6),
+            close(low.0, -6.45) && close(high.0, 1.2),
             "{low:?} {high:?}"
         );
         assert!(close(low.1, 0.0) && close(high.1, 4.0), "{low:?} {high:?}");

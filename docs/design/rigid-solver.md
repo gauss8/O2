@@ -124,7 +124,7 @@ The tests in `crates/engine/tests/rigid_scenes.rs` hold these numbers. They are 
 [physics-goal.md](physics-goal.md) looks for (Tyler, 2026-12-20); the look is judged in person.
 
 - Two bodies at rest, or a body and the ground, overlap no deeper than 5 mm: 1 % of a brick's height. In the fallen
-  pile, and for bodies in motion, the limit is 10 mm.
+  pile the limit is 10 mm. For bodies in motion the limit is also 10 mm, but no test holds it yet (issue #350).
 - A body that should be still drifts no more than 2 mm between two steps of a check.
 - A brick of the standing tower is within 20 mm of its authored place: about one pixel when the 20 m tower fills a
   view 1080 pixels high.
@@ -140,6 +140,16 @@ it the heavy cube falls to the ground; free fall matches gravity alone; a reset 
 stay finite; a ball that passes another without touching leaves it as it was; cubes that close corner to corner
 meet; a ball struck inside a step meets the ball beyond it; a ball landing at a slant leaves rolling.
 
+Tower fall (`tower_fall()`, `crates/engine/tests/rigid_scenes.rs`) holds these, in words: with its ball removed, every
+brick stays within 20 mm of its authored place at every step, and within 2 mm of its place at step 30 from step 30 to
+600. Struck by its ball, by step 60 a brick of rows 0 to 2 has moved more than 0.1 m; at every step no brick's lowest
+corner is below -10 mm; every 10 steps no brick is faster than 25 m/s and no brick's centre is above 4.5 m; from step
+600 to 1500 every brick is under 0.05 m/s and within 10 mm of its place at step 600, and every 10 steps from step 600,
+and at the last step, no two bricks overlap deeper than 10 mm. Measured on the scene as built, headless at 8 substeps
+over 1500 steps: highest brick centre 4.09 m; every brick under 0.05 m/s from step 279; lowest corner -4.68 mm; deepest
+overlap once at rest 0.20 mm. While the bricks fall, two overlap by up to 18 mm at the steps the test checks, every 10th, and 19 mm over every
+step, between steps 74 and 145; this is not held (see Not built).
+
 ## Not built
 
 - Sleeping and islands. Rolling resistance: a ball on the flat ground rolls on for ever.
@@ -152,5 +162,6 @@ meet; a ball struck inside a step meets the ball beyond it; a ball landing at a 
   one point where the same pair taken in the other order keeps two.
 - Threads in the solve. Joints other than the ball joint. Shapes other than ball and brick. Results that match
   across machines.
-- Tower fall as `tower_fall()` authors it does not stand under the solver. With its ball removed, its top right
-  brick, `brick r7 c2`, is 97 mm from its place after 60 steps, and on the ground by step 600. Issue #347.
+- Bodies in motion are not held within 10 mm of each other. Tower fall's bricks, falling, overlap by up to 19 mm,
+  between steps 74 and 145 (at 16 substeps 66 mm, at 32 substeps 40 mm); the 40-course ring tower of #345 reaches
+  155 mm in motion. No test holds the 10 mm limit for bodies in motion. Issue #350.
