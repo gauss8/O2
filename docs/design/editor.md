@@ -9,13 +9,13 @@ run on the target card) or **Proposed** (the lead's proposals; nothing decided).
 
 `crates/editor`, package `o2-editor`, a binary: the workspace of #207, built on the spike of #170. One Tauri window
 holds a toolbar, an outliner and an inspector, all React and TypeScript, with a native Vulkan viewport between the
-outliner and the inspector. The content is the engine's authored state of section 5, which the editor edits: Tower fall (25 objects, a brick
-tower and a ball) when it starts, or no object with `--empty`. The viewport draws the front view: an object's rectangle is its
+outliner and the inspector. The content is the engine's authored state of section 5, which the editor edits: Tower fall (29 objects, 28 bricks in
+a tower and a ball) when it starts, or no object with `--empty`. The viewport draws the front view: an object's rectangle is its
 x and y position and its x and y size (a brick's half extents doubled, a ball's diameter both ways); rotation is not
 drawn. An object's hue is not authored: it follows from its id (137.507764 degrees times the id, modulo 360), so a copy
-and its original differ. At start the camera is at (-2.425, 2.0) at 80 pixels a metre, so each of Tower fall's objects is
+and its original differ. At start the camera is at (-2.625, 2.0) at 80 pixels a metre, so each of Tower fall's objects is
 whole on an 800 by 600 surface; with `--empty` it is at the origin at 100 pixels a metre. A new brick is 0.8 x 0.5 x
-0.4 m and 10 kg and a new ball 0.25 m in radius and 200 kg, as Tower fall's are, named `brick` and `ball`, at rest where
+0.4 m and 10 kg and a new ball 0.25 m in radius and 200 kg, matching Tower fall's whole brick and its ball, named `brick` and `ball`, at rest where
 the camera looks. The scene keeps no copy of an object, and it keeps #170's optional scripted circular motion, which
 moves every object together. Rust owns the scene,
 its selection and the viewport's input, and the viewport is drawn by Vulkan into its own window, through the GPU owner (`o2-gpu`) and the renderer (`o2-renderer`), with the Win32 calls in the platform owner (`o2-platform`), as section 2 says: no frame passes
@@ -259,10 +259,15 @@ reproduce the same experiment.
   an `ObjectId` and a body (name, shape, mass, position, rotation, velocity), and a script of inputs, each a step, a target
   object and an action (so far `SetVelocity`). Every change is checked against every rule the state keeps, and a refused
   change is an `Invalid` value that leaves the state as it was. `AuthoredState::tower_fall()` builds Tower fall as objects
-  of their own, not as a recipe: 8 rows of 3 bricks, each 0.8 x 0.5 x 0.4 m and 10 kg, every other row shifted half a
-  brick along +x, the bottom row on the ground, which is the plane y = 0; a 0.25 m, 200 kg ball (id 0, named `ball`)
-  resting on the ground 5 m from the tower's nearest face; and one input that sets the ball's velocity at step 0 to
-  12 m/s along +x. The authored state holds one run setting, `substeps` (below), and no time step or step count.
+  of their own, not as a recipe: 8 rows, row r centred at y = 0.25 + 0.5 r, the bottom row on the ground, which is the
+  plane y = 0, every row spanning x from -1.2 to 1.2 m with both ends flush. Rows 0, 2, 4 and 6 hold 3 whole bricks,
+  each 0.8 x 0.5 x 0.4 m and 10 kg, at x = -0.8, 0 and 0.8. Rows 1, 3, 5 and 7 hold a half brick, 0.4 x 0.5 x 0.4 m
+  and 5 kg, at x = -1.0 and again at x = 1.0, with whole bricks at x = -0.4 and 0.4 between them, so each such row's
+  end bricks sit over the bricks below. The bricks are ids 1 to 28, row by row, named `brick r{row} c{column}`, the
+  column counted from 0 along +x in its own row. A 0.25 m, 200 kg ball (id 0, named `ball`) rests on the ground, its
+  centre 5 m from the tower's nearest face at x = -1.2; one input sets its velocity at step 0 to 12 m/s along +x.
+  Tower fall holds 29 objects and runs at 8 substeps. The authored state holds one run setting, `substeps` (below),
+  and no time step or step count.
 - **Built (#209): remove, place, duplicate.** `AuthoredState::remove(id)` takes an object out with every scripted input
   that targets it, and returns `Removed`: the body, the place it had and the inputs taken, in script order; the next id
   stays, so an id is never reused. `place(id, index)` moves an object to `index` in the order, the others keeping their

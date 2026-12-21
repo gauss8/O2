@@ -569,24 +569,35 @@ impl AuthoredState {
     /// Tower fall, the first scene of `docs/design/physics-goal.md`: a brick tower standing on the ground and
     /// a heavy ball at rest beside it, whose scripted input sets its velocity toward the tower's base.
     ///
-    /// The ground is the plane y = 0. The tower is 8 rows of 3 bricks laid along x, each 0.8 x 0.5 x 0.4 m
-    /// and 10 kg, every other row shifted half a brick along +x, the bottom row on the ground. The ball, id 0
-    /// and named `ball`, is 0.25 m in radius and 200 kg, resting on the ground in line with the tower's middle
-    /// in z, its centre 5 m from the tower's nearest face along -x. The script's one input sets the ball's
-    /// velocity at step 0 to 12 m/s along +x. It has no joint, and [`DEFAULT_SUBSTEPS`] substeps.
+    /// The ground is the plane y = 0. The tower is 8 rows laid along x from -1.2 to 1.2 m, the bottom row on
+    /// the ground, of whole bricks 0.8 x 0.5 x 0.4 m and 10 kg and half bricks 0.4 x 0.5 x 0.4 m and 5 kg.
+    /// Rows 0, 2, 4 and 6 are 3 whole bricks; rows 1, 3, 5 and 7 are a half brick at each end and 2 whole
+    /// bricks between, so every brick's centre lies over the row under it. A brick is named
+    /// `brick r{row} c{column}`, its column counted from 0 along +x in its own row. The ball, id 0 and named
+    /// `ball`, is 0.25 m in radius and 200 kg, resting on the ground in line with the tower's middle in z, its
+    /// centre 5 m from the tower's nearest face along -x. The bricks follow it, row by row from the bottom and
+    /// each row from -x to +x, with ids from 1. The script's one input sets the ball's velocity at step 0 to
+    /// 12 m/s along +x. It has no joint, and [`DEFAULT_SUBSTEPS`] substeps.
     #[must_use]
     pub fn tower_fall() -> Self {
         const ROWS: u8 = 8;
-        const COLUMNS: u8 = 3;
         const BRICK_HALF: Vec3 = Vec3::new(0.4, 0.25, 0.2);
+        const HALF_BRICK_HALF: Vec3 = Vec3::new(0.2, 0.25, 0.2);
         const BRICK_MASS: f32 = 10.0;
+        const HALF_BRICK_MASS: f32 = 5.0;
         const BALL_RADIUS: f32 = 0.25;
         const BALL_MASS: f32 = 200.0;
         const GAP: f32 = 5.0;
         const BALL_SPEED: f32 = 12.0;
 
+        // Each row's bricks from -x to +x: the centre's x in whole brick lengths, the half extents and the
+        // mass. Both kinds of row span -1.5 to 1.5 brick lengths.
+        let whole = (BRICK_HALF, BRICK_MASS);
+        let half = (HALF_BRICK_HALF, HALF_BRICK_MASS);
+        let even_row = [(-1.0, whole), (0.0, whole), (1.0, whole)];
+        let odd_row = [(-1.25, half), (-0.5, whole), (0.5, whole), (1.25, half)];
+
         let brick_width = 2.0 * BRICK_HALF.x;
-        // The middle brick of an unshifted row sits at x = 0, so that row spans -1.5 to 1.5 bricks.
         let nearest_face = -1.5 * brick_width;
 
         let ball = ObjectId(0);
@@ -605,18 +616,18 @@ impl AuthoredState {
         )];
         let mut next_id = 1;
         for row in 0..ROWS {
-            let shift = if row % 2 == 1 { BRICK_HALF.x } else { 0.0 };
+            let bricks: &[(f32, (Vec3, f32))] = if row % 2 == 1 { &odd_row } else { &even_row };
             let y = BRICK_HALF.y * (2.0 * f32::from(row) + 1.0);
-            for column in 0..COLUMNS {
-                let x = (f32::from(column) - 1.0) * brick_width + shift;
+            for (column, &(centre, (half_extents, mass))) in bricks.iter().enumerate() {
+                let x = centre * brick_width;
                 objects.push((
                     ObjectId(next_id),
                     Body {
                         name: format!("brick r{row} c{column}"),
                         shape: Shape::Brick {
-                            half_extents: BodyMetres(BRICK_HALF),
+                            half_extents: BodyMetres(half_extents),
                         },
-                        mass: Kilograms(BRICK_MASS),
+                        mass: Kilograms(mass),
                         position: WorldMetres(Vec3::new(x, y, 0.0)),
                         rotation: BodyToWorld(Quat::IDENTITY),
                         velocity: WorldMetresPerSecond(Vec3::ZERO),

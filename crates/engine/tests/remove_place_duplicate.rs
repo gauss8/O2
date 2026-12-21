@@ -80,12 +80,12 @@ fn removing_tower_falls_ball_leaves_its_bricks_in_order_and_an_empty_script() {
     assert_eq!(removed.inputs.len(), 1);
 
     assert_eq!(state.body(ball), None);
-    assert_eq!(state.objects().len(), 24);
+    assert_eq!(state.objects().len(), 28);
     assert_eq!(state.objects(), &before.objects()[1..]);
     assert!(state.script().is_empty());
 
-    // The next id stayed at 25, so the ball's id is not handed out again.
-    assert_eq!(state.add(brick("new", 0.0)), Ok(ObjectId(25)));
+    // The next id stayed at 29, so the ball's id is not handed out again.
+    assert_eq!(state.add(brick("new", 0.0)), Ok(ObjectId(29)));
     assert_eq!(AuthoredState::load(&state.save().unwrap()).unwrap(), state);
 }
 
@@ -245,8 +245,8 @@ fn place_changes_the_order_alone() {
     assert_eq!(state.body(ball), before.body(ball));
     assert_eq!(state.script(), before.script());
     // The next id is as it was.
-    assert_eq!(state.add(brick("new", 0.0)), Ok(ObjectId(25)));
-    state.remove(ObjectId(25)).unwrap();
+    assert_eq!(state.add(brick("new", 0.0)), Ok(ObjectId(29)));
+    state.remove(ObjectId(29)).unwrap();
     assert_eq!(AuthoredState::load(&state.save().unwrap()).unwrap(), state);
 }
 
@@ -299,7 +299,7 @@ fn duplicating_tower_falls_ball_copies_no_scripted_input() {
     let before = state.clone();
     let ball = ObjectId(0);
     let copy = state.duplicate(ball).unwrap();
-    assert_eq!(copy, ObjectId(25));
+    assert_eq!(copy, ObjectId(29));
     assert_eq!(
         state.objects()[1],
         (copy, before.body(ball).unwrap().clone())

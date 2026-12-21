@@ -39,7 +39,7 @@ fn an_edit_survives_save_and_load() {
         .iter()
         .filter(|(_, body)| body.name.starts_with("brick"))
         .collect();
-    assert_eq!(bricks.len(), 24);
+    assert_eq!(bricks.len(), 28);
     for (id, brick) in bricks {
         assert_eq!(loaded.body(*id), Some(brick));
     }
@@ -148,15 +148,57 @@ fn tower_fall_stands_on_the_ground_with_nothing_overlapping() {
             Shape::Ball { .. } => None,
         })
         .collect();
-    assert_eq!(bricks.len(), 24);
-    for row in 0..8 {
-        for column in 0..3 {
-            let name = format!("brick r{row} c{column}");
+    assert_eq!(bricks.len(), 28);
+    // Each row's bricks, from the bottom: 3 on an even row, 4 on an odd one.
+    let rows: Vec<Vec<(Vec3, Vec3)>> = (0..8)
+        .map(|row| {
+            let columns = if row % 2 == 0 { 3 } else { 4 };
+            (0..columns)
+                .map(|column| {
+                    let name = format!("brick r{row} c{column}");
+                    let (_, body) =
+                        named(&state, &name).unwrap_or_else(|| panic!("{name} is missing"));
+                    let Shape::Brick { half_extents } = body.shape else {
+                        panic!("{name} is not a brick")
+                    };
+                    (body.position.0, half_extents.0)
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), bricks.len());
+
+    // Each brick rests on the row under it, the bottom row on the ground, and its centre is well inside that
+    // row's span along x, so the row holds it up.
+    let mut under_top = 0.0;
+    let mut under_span = None;
+    for (row, laid) in rows.iter().enumerate() {
+        for (column, (centre, half)) in laid.iter().enumerate() {
+            let base = centre.y - half.y;
             assert!(
-                state.objects().iter().any(|(_, body)| body.name == name),
-                "{name} is missing"
+                (base - under_top).abs() <= TOUCH,
+                "brick r{row} c{column} has its base at y = {base}, and the row under it its top at {under_top}"
             );
+            if let Some((left, right)) = under_span {
+                assert!(
+                    centre.x >= left + 0.1 && centre.x <= right - 0.1,
+                    "brick r{row} c{column} has its centre at x = {}, not 0.1 m inside {left} to {right}",
+                    centre.x
+                );
+            }
         }
+        under_top = laid
+            .iter()
+            .map(|(centre, half)| centre.y + half.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        under_span = Some((
+            laid.iter()
+                .map(|(centre, half)| centre.x - half.x)
+                .fold(f32::INFINITY, f32::min),
+            laid.iter()
+                .map(|(centre, half)| centre.x + half.x)
+                .fold(f32::NEG_INFINITY, f32::max),
+        ));
     }
 
     let lowest = bricks
@@ -187,7 +229,7 @@ fn tower_fall_stands_on_the_ground_with_nothing_overlapping() {
         .map(|(centre, half)| centre.x - half.x)
         .fold(f32::INFINITY, f32::min);
     assert!((nearest_face - ball_centre.x - 5.0).abs() <= TOUCH);
-    let middle_z = bricks.iter().map(|(centre, _)| centre.z).sum::<f32>() / 24.0;
+    let middle_z = bricks.iter().map(|(centre, _)| centre.z).sum::<f32>() / 28.0;
     assert!((ball_centre.z - middle_z).abs() <= TOUCH);
 
     for (i, (centre_a, half_a)) in bricks.iter().enumerate() {
