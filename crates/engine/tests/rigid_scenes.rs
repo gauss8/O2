@@ -1,11 +1,13 @@
 //! The three scenes of the rigid solver, held to stated tolerances: a brick tower that stands still and,
 //! struck, comes to rest; a chain that holds a load a thousand times a link's mass; a heavy block that settles
-//! on light ones. Each response goes when its contact cannot occur, a replay reproduces a run, and the
-//! thread count changes no state. Then the cases of fast bodies: two that pass without touching, cubes that
-//! close corner to corner, a body struck within a step, and a ball that lands at a slant.
+//! on light ones. Tower fall, the scene the editor opens, likewise stands still and, struck, comes to rest.
+//! Each response goes when its contact cannot occur, a replay reproduces a run, and the thread count changes
+//! no state. Then the cases of fast bodies: two that pass without touching, cubes that close corner to
+//! corner, a body struck within a step, and a ball that lands at a slant.
 //!
-//! Every measure here is worked out from the bodies' positions and rotations by this file's own code, never
-//! by the solver's collision. The one thing read from the solver is a run's count of contact points.
+//! Every measure here is worked out from the bodies' positions, rotations and velocities by this file's own
+//! code, never by the solver's collision. The one thing read from the solver is a run's count of contact
+//! points.
 
 use std::num::NonZeroUsize;
 
@@ -37,6 +39,19 @@ const SETTLED_AT: u64 = 30;
 const RESTS_FROM: u64 = 1380;
 /// The last step of the struck tower's run.
 const PILE_STEPS: u64 = 1500;
+
+/// The steps Tower fall with its ball removed is run for.
+const TOWER_FALL_STANDS_FOR: u64 = 600;
+/// The step by which Tower fall's ball has struck the tower's lowest rows.
+const TOWER_FALL_STRUCK_BY: u64 = 60;
+/// The step Tower fall's pile rests from. The step its bricks were measured at rest from is in
+/// `docs/design/rigid-solver.md`.
+const TOWER_FALL_RESTS_FROM: u64 = 600;
+/// The last step of struck Tower fall's run.
+const TOWER_FALL_STEPS: u64 = 1500;
+/// No centre of a brick of Tower fall rises higher: the tower's top, 4 m, and a brick's height. The highest
+/// measured is in `docs/design/rigid-solver.md`.
+const TOWER_FALL_TOP: f32 = 4.5;
 
 fn named(state: &AuthoredState, name: &str) -> Option<ObjectId> {
     state
@@ -253,7 +268,8 @@ fn the_struck_tower_breaks_and_its_pile_comes_to_rest() {
     for (index, &first) in bricks.iter().enumerate() {
         for &second in &bricks[index + 1..] {
             let (a, b) = (&run.bodies()[first].1, &run.bodies()[second].1);
-            // Two bricks whose centres are farther apart than two diagonals cannot touch.
+            // Two bricks whose centres are 2 m or more apart cannot touch: a brick's half diagonal is about
+            // 0.51 m.
             if a.position.0.distance(b.position.0) < 2.0 {
                 let depth = overlap(a, b);
                 assert!(
@@ -284,6 +300,147 @@ fn with_no_ball_the_tower_does_not_fall() {
             assert_still(&run, &settled, &bricks);
         }
     }
+}
+
+/// The name of the object at `place` in the state's order.
+fn name_at(state: &AuthoredState, place: usize) -> &str {
+    &state.objects()[place].1.name
+}
+
+/// Checks that no two of `bricks` overlap deeper than `PILE`.
+fn assert_apart(state: &AuthoredState, run: &LiveState, bricks: &[usize]) {
+    let step = run.step_count();
+    for (index, &first) in bricks.iter().enumerate() {
+        for &second in &bricks[index + 1..] {
+            let (a, b) = (&run.bodies()[first].1, &run.bodies()[second].1);
+            // Two bricks whose centres are 2 m or more apart cannot touch: a brick's half diagonal is about
+            // 0.51 m.
+            if a.position.0.distance(b.position.0) < 2.0 {
+                let depth = overlap(a, b);
+                assert!(
+                    depth <= PILE,
+                    "step {step}: {} and {} overlap by {depth} m",
+                    name_at(state, first),
+                    name_at(state, second)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn with_no_ball_tower_fall_stands_still() {
+    let mut state = AuthoredState::tower_fall();
+    let ball = named(&state, "ball").unwrap();
+    let removed = state.remove(ball).unwrap();
+    assert_eq!(removed.inputs.len(), 1, "the throw goes with the ball");
+    assert!(state.script().is_empty());
+    let bricks = places(&state, "brick ");
+    let authored = positions(&state.start());
+    let mut run = state.start();
+    let mut settled = Vec::new();
+    while run.step_count() < TOWER_FALL_STANDS_FOR {
+        run.step();
+        let step = run.step_count();
+        let at = positions(&run);
+        if step == SETTLED_AT {
+            settled = at.clone();
+        }
+        for &brick in &bricks {
+            let off = at[brick].distance(authored[brick]);
+            assert!(
+                off <= STAND,
+                "step {step}: {} is {off} m from its authored place",
+                name_at(&state, brick)
+            );
+            if step >= SETTLED_AT {
+                let drift = at[brick].distance(settled[brick]);
+                assert!(
+                    drift <= STILL,
+                    "step {step}: {} is {drift} m from its place at step {SETTLED_AT}",
+                    name_at(&state, brick)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn struck_by_its_ball_tower_falls_bricks_come_to_rest() {
+    let state = AuthoredState::tower_fall();
+    let bricks = places(&state, "brick ");
+    let low_bricks: Vec<usize> = ["brick r0 ", "brick r1 ", "brick r2 "]
+        .iter()
+        .flat_map(|row| places(&state, row))
+        .collect();
+    let authored = positions(&state.start());
+    let mut run = state.start();
+    let mut rested = Vec::new();
+    while run.step_count() < TOWER_FALL_STEPS {
+        run.step();
+        let step = run.step_count();
+        let at = positions(&run);
+        if step == TOWER_FALL_STRUCK_BY {
+            let farthest = low_bricks
+                .iter()
+                .map(|&brick| at[brick].distance(authored[brick]))
+                .fold(0.0, f32::max);
+            assert!(
+                farthest > 0.1,
+                "by step {TOWER_FALL_STRUCK_BY} no brick of rows 0 to 2 has moved more than {farthest} m"
+            );
+        }
+        for &brick in &bricks {
+            let body = &run.bodies()[brick].1;
+            let (lowest, _) = height_span(body);
+            assert!(
+                lowest >= -PILE,
+                "step {step}: {} reaches {lowest} m",
+                name_at(&state, brick)
+            );
+        }
+        if step.is_multiple_of(10) {
+            for &brick in &bricks {
+                let body = &run.bodies()[brick].1;
+                let speed = body.velocity.0.length();
+                assert!(
+                    speed <= 25.0,
+                    "step {step}: {} moves at {speed} m/s",
+                    name_at(&state, brick)
+                );
+                let height = body.position.0.y;
+                assert!(
+                    height <= TOWER_FALL_TOP,
+                    "step {step}: the centre of {} is at {height} m",
+                    name_at(&state, brick)
+                );
+            }
+            // From the rest step on: while the tower falls, two bricks were measured 18 mm into each other.
+            if step >= TOWER_FALL_RESTS_FROM {
+                assert_apart(&state, &run, &bricks);
+            }
+        }
+        if step == TOWER_FALL_RESTS_FROM {
+            rested = at.clone();
+        }
+        if step >= TOWER_FALL_RESTS_FROM {
+            for &brick in &bricks {
+                let speed = run.bodies()[brick].1.velocity.0.length();
+                assert!(
+                    speed < REST_SPEED,
+                    "step {step}: {} moves at {speed} m/s",
+                    name_at(&state, brick)
+                );
+                let off = at[brick].distance(rested[brick]);
+                assert!(
+                    off <= PILE,
+                    "step {step}: {} is {off} m from its place at step {TOWER_FALL_RESTS_FROM}",
+                    name_at(&state, brick)
+                );
+            }
+        }
+    }
+    assert_apart(&state, &run, &bricks);
 }
 
 /// The world point of each end of `joint` in `run`, whose bodies are `state`'s objects in order.

@@ -942,8 +942,8 @@ mod tests {
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0]["selected"], json!(0));
         }
-        // Tower fall holds ids 0 to 24.
-        assert!(told.ask(Request::Select(Some(ObjectId(25)))).is_empty());
+        // Tower fall holds ids 0 to 28.
+        assert!(told.ask(Request::Select(Some(ObjectId(29)))).is_empty());
         assert_eq!(told.scene.outline(), {
             let mut expected = Scene::start(Start::TowerFall);
             expected.select(Some(ball)).unwrap();
