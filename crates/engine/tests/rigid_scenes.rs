@@ -2,17 +2,19 @@
 //! struck, comes to rest; a chain that holds a load a thousand times a link's mass; a heavy block that settles
 //! on light ones. Each response goes when its contact cannot occur, a replay reproduces a run, and the
 //! thread count changes no state. Then the cases of fast bodies: two that pass without touching, cubes that
-//! close corner to corner, a body struck within a step, and a ball that lands at a slant.
+//! close corner to corner, a body struck within a step, a ball that lands at a slant, bodies that pass
+//! each other or meet at 12 and 24 m/s, and rows of balls driven into each other.
 //!
-//! Every measure here is worked out from the bodies' positions and rotations by this file's own code, never
-//! by the solver's collision. The one thing read from the solver is a run's count of contact points.
+//! Every overlap and distance here is worked out from the bodies' positions and rotations by this file's
+//! own code, never by the solver's collision. Besides positions and rotations, the tests read the bodies'
+//! velocities and angular velocities, and a run's count of contact points.
 
 use std::num::NonZeroUsize;
 
 use o2_engine::{
     Action, AuthoredState, Body, BodyMetres, BodyToWorld, GRAVITY, Input, Invalid, Joint, JointTo,
     Kilograms, LiveBody, LiveState, Metres, ObjectId, Quat, SceneError, Shape, TIME_STEP, Vec3,
-    WorldMetres, WorldMetresPerSecond,
+    WorldMetres, WorldMetresPerSecond, WorldRadiansPerSecond,
 };
 
 /// Two bodies at rest, or a body and the ground, overlap no deeper: 1 % of a brick's height.
@@ -28,6 +30,8 @@ const JOINT: f32 = 0.005;
 const STAND: f32 = 0.02;
 /// How deep two bricks of the fallen pile may overlap, and how far one may move once the pile rests.
 const PILE: f32 = 0.01;
+/// How deep two bodies in motion may overlap at a single substep. From two substeps up, `PILE` holds.
+const SINGLE_SUBSTEP_PILE: f32 = 0.02;
 
 /// The step the tower's ball is thrown at.
 const THROWN_AT: u64 = 120;
@@ -816,7 +820,8 @@ fn a_body_whose_mass_is_zero_moves_at_its_velocity_alone_and_pushes_what_it_meet
     assert_eq!(positions(&run), positions(&run_with_nan()));
     // The same body with its mass left alone is slowed by what it pushes.
     let run = assert_finite_and_replayed(&state, |_| {});
-    assert!(run.body(mover).unwrap().velocity.0 != SPEED);
+    let slowed = run.body(mover).unwrap().velocity.0.x;
+    assert!(slowed < SPEED.x, "the body moves at {slowed} m/s along x");
 }
 
 #[test]
@@ -905,7 +910,8 @@ fn a_ball_that_passes_another_without_touching_leaves_it_as_it_was() {
         );
     }
 
-    // Thrown at the first ball's centre from 0.2 m off, it strikes, and neither ends deep in the other.
+    // Thrown at the first ball's centre with 0.2 m between their surfaces, it strikes, and neither ends deep
+    // in the other.
     let (state, still, thrown) =
         two_balls(Vec3::new(0.0, 5.0, 0.0), Vec3::new(1.2, 5.0, 0.0), THROW).unwrap();
     let mut run = state.start();
@@ -1004,8 +1010,8 @@ fn cubes_that_close_corner_to_corner_meet_and_do_not_pass_into_each_other() {
     );
 }
 
-/// Three balls in the air in a row along x, the first thrown at the second, which it touches, at 12 m/s at
-/// step 0: after each of ten steps, how deep any two of them overlap at the most.
+/// Three balls in the air in a row along x, the first touching the second and thrown at it at 12 m/s at step
+/// 0, the third at `third_at`: the run, and the three balls in that order.
 fn struck_row(third_at: f32) -> Result<(LiveState, [ObjectId; 3]), Invalid> {
     let mut state = AuthoredState::new();
     let first = state.add(ball_at(Vec3::new(0.0, 5.0, 0.0)))?;
@@ -1132,4 +1138,389 @@ fn a_slab_struck_down_inside_a_step_does_not_pass_into_the_ground() {
         swung > 5.0,
         "the slab was not struck: it turned at {swung} rad/s at the most"
     );
+}
+
+/// A cube of 1 m and 1 kg at rest at `position`, turned by `turn`.
+fn cube_at(position: Vec3, turn: Quat) -> Body {
+    Body {
+        name: "cube".to_owned(),
+        shape: Shape::Brick {
+            half_extents: BodyMetres(Vec3::splat(0.5)),
+        },
+        mass: Kilograms(1.0),
+        position: WorldMetres(position),
+        rotation: BodyToWorld(turn),
+        velocity: WorldMetresPerSecond(Vec3::ZERO),
+    }
+}
+
+/// How deep two bodies of `run` overlap: two balls by the distance between their centres, two bricks by
+/// their separating axes. A ball and a brick have no measure here.
+fn depth(run: &LiveState, a: ObjectId, b: ObjectId) -> Option<f32> {
+    let (first, second) = (run.body(a)?, run.body(b)?);
+    match (first.shape, second.shape) {
+        (Shape::Ball { radius: ra }, Shape::Ball { radius: rb }) => {
+            Some((ra.0 + rb.0 - first.position.0.distance(second.position.0)).max(0.0))
+        }
+        (Shape::Brick { .. }, Shape::Brick { .. }) => Some(overlap(first, second)),
+        _ => None,
+    }
+}
+
+/// `still` at rest and `thrown` given `velocity` at step 0, at 8 substeps: the state and the two bodies.
+fn thrown_past(
+    still: Body,
+    thrown: Body,
+    velocity: Vec3,
+) -> Result<(AuthoredState, ObjectId, ObjectId), Invalid> {
+    let mut state = AuthoredState::new();
+    let still = state.add(still)?;
+    let thrown = state.add(thrown)?;
+    state.add_input(Input {
+        step: 0,
+        target: thrown,
+        action: Action::SetVelocity(WorldMetresPerSecond(velocity)),
+    })?;
+    state.set_substeps(8)?;
+    Ok((state, still, thrown))
+}
+
+/// The cases of a body thrown along -x past one at rest at (0, 5, 0), their surfaces `clear` apart across
+/// the path: balls of 0.5 m from x = 0.2 and 0.4 m, cubes of 1 m apart on x and z, and a cube turned 0.3
+/// rad about y whose nearest corner is `clear` from the still cube's face, each at 12 and 24 m/s.
+fn passing_cases(clear: f32) -> Vec<(String, Body, Body, Vec3)> {
+    let turned = Quat::from_rotation_y(0.3);
+    // The turned cube's reach along z from its centre.
+    let reach = 0.5 * (0.3_f32.cos() + 0.3_f32.sin());
+    let mut cases = Vec::new();
+    for speed in [12.0, 24.0] {
+        let throw = Vec3::new(-speed, 0.0, 0.0);
+        for x in [0.2, 0.4] {
+            cases.push((
+                format!("balls from x = {x} at {speed} m/s, {clear} m clear"),
+                ball_at(Vec3::new(0.0, 5.0, 0.0)),
+                ball_at(Vec3::new(x, 5.0, 1.0 + clear)),
+                throw,
+            ));
+        }
+        cases.push((
+            format!("cubes at {speed} m/s, {clear} m clear"),
+            cube_at(Vec3::new(0.0, 5.0, 0.0), Quat::IDENTITY),
+            cube_at(Vec3::new(1.05, 5.0, 1.0 + clear), Quat::IDENTITY),
+            throw,
+        ));
+        cases.push((
+            format!("a turned cube at {speed} m/s, {clear} m clear"),
+            cube_at(Vec3::new(0.0, 5.0, 0.0), Quat::IDENTITY),
+            cube_at(Vec3::new(1.2, 5.0, 0.5 + reach + clear), turned),
+            throw,
+        ));
+    }
+    cases
+}
+
+#[test]
+fn bodies_that_stay_apart_exchange_nothing() {
+    let mut cases = passing_cases(0.01);
+    cases.retain(|(name, ..)| !name.starts_with("cubes"));
+    cases.extend(
+        passing_cases(0.001)
+            .into_iter()
+            .filter(|(name, ..)| name.starts_with("balls")),
+    );
+    cases.extend(
+        passing_cases(0.05)
+            .into_iter()
+            .filter(|(name, ..)| name.starts_with("cubes")),
+    );
+    for clear in [0.002, 0.003] {
+        cases.extend(
+            passing_cases(clear)
+                .into_iter()
+                .filter(|(name, ..)| !name.starts_with("balls")),
+        );
+    }
+    let mut failed = Vec::new();
+    for (name, still, thrown, throw) in cases {
+        let (state, still, thrown) = thrown_past(still, thrown, throw).unwrap();
+        let mut run = state.start();
+        for step in 1..=10 {
+            run.step();
+            let (_, falling) = free_fall(step, 8);
+            let gravity = Vec3::new(0.0, -falling as f32, 0.0);
+            let passed = run.body(still).unwrap();
+            let off = (passed.velocity.0 - gravity).abs().max_element();
+            let turning = passed.angular_velocity.0.abs().max_element();
+            let passing = run.body(thrown).unwrap().velocity.0;
+            if off > 1e-4 || turning > 1e-4 {
+                failed.push(format!(
+                    "{name}, step {step}: the body passed by moves at {} and turns at {}",
+                    passed.velocity.0, passed.angular_velocity.0
+                ));
+            } else if (passing.x - throw.x).abs() > 1e-4 || passing.z.abs() > 1e-4 {
+                failed.push(format!(
+                    "{name}, step {step}: the passing body moves at {passing}"
+                ));
+            } else {
+                continue;
+            }
+            break;
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn bodies_moved_into_each_others_paths_meet() {
+    // Moved 20 mm across the path, the balls' and the turned cube's paths overlap by 10 mm; the cubes, moved
+    // 70 mm, by 20 mm.
+    let mut cases = passing_cases(-0.01);
+    cases.retain(|(name, ..)| !name.starts_with("cubes"));
+    cases.extend(
+        passing_cases(-0.02)
+            .into_iter()
+            .filter(|(name, ..)| name.starts_with("cubes")),
+    );
+    let mut failed = Vec::new();
+    for (name, still, thrown, throw) in cases {
+        let (state, still, thrown) = thrown_past(still, thrown, throw).unwrap();
+        let mut run = state.start();
+        let mut deepest = 0.0_f32;
+        for _ in 1..=10 {
+            run.step();
+            deepest = deepest.max(depth(&run, still, thrown).unwrap());
+        }
+        let struck = run.body(still).unwrap().velocity.0;
+        if deepest > PILE || struck.x >= -1e-3 {
+            failed.push(format!(
+                "{name}: the bodies overlap by {deepest} m at the most, and the struck one moves at {struck}"
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn a_pair_that_touches_later_in_the_step_is_not_stopped_before_it() {
+    // At 24 m/s the 0.3 m gap closes 12.5 ms into the first step.
+    let (state, still, thrown) = thrown_past(
+        cube_at(Vec3::new(0.0, 5.0, 0.0), Quat::IDENTITY),
+        cube_at(Vec3::new(1.3, 5.0, 0.0), Quat::IDENTITY),
+        Vec3::new(-24.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let mut run = state.start();
+    run.step();
+    let (first, second) = (run.body(still).unwrap(), run.body(thrown).unwrap());
+    let gap = second.position.0.x - first.position.0.x - 1.0;
+    assert!(gap < 0.01, "the facing faces are {gap} m apart");
+    let deep = overlap(first, second);
+    assert!(deep <= PILE, "the cubes overlap by {deep} m");
+    assert!(
+        first.velocity.0.x < 0.0,
+        "the struck cube moves at {}",
+        first.velocity.0
+    );
+}
+
+/// Balls of 0.5 m and 1 kg, each at its place and moving at its velocity, at `substeps`: the run and the
+/// balls, in the row's order.
+fn moving_row(row: &[(Vec3, Vec3)], substeps: u32) -> Result<(LiveState, Vec<ObjectId>), Invalid> {
+    let mut state = AuthoredState::new();
+    let mut balls = Vec::new();
+    for &(at, velocity) in row {
+        let mut ball = ball_at(at);
+        ball.velocity = WorldMetresPerSecond(velocity);
+        balls.push(state.add(ball)?);
+    }
+    state.set_substeps(substeps)?;
+    Ok((state.start(), balls))
+}
+
+#[test]
+fn no_pair_in_motion_overlaps_deeper_than_the_limit() {
+    let along = |x: f32, speed: f32| (Vec3::new(x, 5.0, 0.0), Vec3::new(speed, 0.0, 0.0));
+    // Six balls in a row, each `gap` from the next, the first thrown at the second.
+    let six = |gap: f32| -> Vec<(Vec3, Vec3)> {
+        (0..6)
+            .map(|index| {
+                along(
+                    index as f32 * (1.0 + gap),
+                    if index == 0 { 12.0 } else { 0.0 },
+                )
+            })
+            .collect()
+    };
+    let driven = vec![along(0.0, 0.0), along(1.002, 0.0), along(-1.0, 12.0)];
+    let glancing = vec![
+        (Vec3::new(0.0, 5.0, 0.0), Vec3::ZERO),
+        (Vec3::new(0.5, 5.0, 0.98), Vec3::new(-24.0, 0.0, 0.0)),
+    ];
+    let runs = [
+        (
+            "a ball slowed by the one ahead",
+            vec![along(-1.02, 12.0), along(0.0, 12.0), along(1.0, 0.0)],
+            8,
+        ),
+        ("a ball driven into one it is 2 mm from", driven.clone(), 1),
+        ("a ball driven into one it is 2 mm from", driven.clone(), 2),
+        ("a ball driven into one it is 2 mm from", driven, 8),
+        ("a ball glancing off another at 24 m/s", glancing.clone(), 1),
+        ("a ball glancing off another at 24 m/s", glancing, 8),
+        ("six balls, touching", six(0.0), 8),
+        ("six balls, 10 mm apart", six(0.01), 8),
+    ];
+    let mut failed = Vec::new();
+    for (name, row, substeps) in runs {
+        let limit = if substeps == 1 {
+            SINGLE_SUBSTEP_PILE
+        } else {
+            PILE
+        };
+        let (mut run, balls) = moving_row(&row, substeps).unwrap();
+        let mut deepest = (0.0_f32, 0);
+        for step in 1..=20 {
+            run.step();
+            for (index, &a) in balls.iter().enumerate() {
+                for &b in &balls[index + 1..] {
+                    let deep = depth(&run, a, b).unwrap();
+                    if deep > deepest.0 {
+                        deepest = (deep, step);
+                    }
+                }
+            }
+        }
+        if deepest.0 > limit {
+            failed.push(format!(
+                "{name}, {substeps} substeps: two balls overlap by {} m after step {}",
+                deepest.0, deepest.1
+            ));
+        }
+        let thrown: f32 = row.iter().map(|(_, velocity)| velocity.x).sum();
+        let summed: f32 = balls
+            .iter()
+            .map(|&ball| run.body(ball).unwrap().velocity.0.x)
+            .sum();
+        if (summed - thrown).abs() > 0.01 * thrown.abs() {
+            failed.push(format!(
+                "{name}, {substeps} substeps: the row's momentum along x is {summed} kg m/s of {thrown}"
+            ));
+        }
+        // The ball farthest along the throw has been driven on along it.
+        let way = thrown.signum();
+        let last = row
+            .iter()
+            .enumerate()
+            .max_by(|a, b| (a.1.0.x * way).total_cmp(&(b.1.0.x * way)))
+            .map(|(index, _)| balls[index])
+            .unwrap();
+        let ahead = run.body(last).unwrap().velocity.0.x * way;
+        if ahead <= 0.0 {
+            failed.push(format!(
+                "{name}, {substeps} substeps: the farthest ball moves at {ahead} m/s along the throw"
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A ball of `radius` at `position` moving at `velocity`, of `mass`.
+fn ball_of(radius: f32, mass: f32, position: Vec3, velocity: Vec3) -> Body {
+    let mut ball = ball_at(position);
+    ball.shape = Shape::Ball {
+        radius: Metres(radius),
+    };
+    ball.mass = Kilograms(mass);
+    ball.velocity = WorldMetresPerSecond(velocity);
+    ball
+}
+
+#[test]
+fn a_ball_that_is_never_reached_takes_nothing() {
+    // The first ball lands as it runs at the second, and the ground's friction slows it short of it.
+    let mut state = AuthoredState::new();
+    let runner = state
+        .add(ball_of(
+            0.5,
+            1.0,
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(12.0, -6.0, 0.0),
+        ))
+        .unwrap();
+    let ahead = state
+        .add(ball_of(0.25, 1.0, Vec3::new(0.91, 0.5, 0.0), Vec3::ZERO))
+        .unwrap();
+    state.set_substeps(1).unwrap();
+    let mut run = state.start();
+    run.step();
+    let (first, second) = (run.body(runner).unwrap(), run.body(ahead).unwrap());
+    let gap = first.position.0.distance(second.position.0) - 0.75;
+    assert!(
+        gap > 0.0,
+        "the first ball reached the second: {gap} m apart"
+    );
+    let pushed = second.velocity.0;
+    assert!(
+        pushed.x.abs() <= 1e-4 && pushed.z.abs() <= 1e-4,
+        "the ball never reached moves at {pushed}"
+    );
+}
+
+#[test]
+fn a_ball_behind_a_held_contact_does_not_drive_through_it() {
+    // A heavy ball runs into the back of the first as the first lands and runs at the second.
+    let mut state = AuthoredState::new();
+    let middle = state
+        .add(ball_of(
+            0.5,
+            1.0,
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(12.0, -6.0, 0.0),
+        ))
+        .unwrap();
+    let front = state
+        .add(ball_of(0.25, 1.0, Vec3::new(0.91, 0.5, 0.0), Vec3::ZERO))
+        .unwrap();
+    let back = state
+        .add(ball_of(
+            0.25,
+            1000.0,
+            Vec3::new(-0.756, 0.5, 0.0),
+            Vec3::new(12.0, 0.0, 0.0),
+        ))
+        .unwrap();
+    state.set_substeps(1).unwrap();
+    let mut run = state.start();
+    for step in 1..=10 {
+        run.step();
+        for (a, b, radii) in [(middle, front, 0.75), (middle, back, 0.75)] {
+            let apart = run
+                .body(a)
+                .unwrap()
+                .position
+                .0
+                .distance(run.body(b).unwrap().position.0);
+            let deep = (radii - apart).max(0.0);
+            assert!(
+                deep <= SINGLE_SUBSTEP_PILE,
+                "step {step}: two balls overlap by {deep} m"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_ball_spinning_too_fast_to_reach_still_rests_on_the_ground() {
+    let mut state = AuthoredState::new();
+    let ball = state.add(ball_at(Vec3::new(0.0, 0.5, 0.0))).unwrap();
+    let mut run = state.start();
+    run.body_mut(ball).unwrap().angular_velocity = WorldRadiansPerSecond(Vec3::new(2e19, 0.0, 0.0));
+    for step in 1..=10 {
+        run.step();
+        let height = run.body(ball).unwrap().position.0.y;
+        assert!(
+            (height - 0.5).abs() <= SINK,
+            "step {step}: the ball is at y = {height}"
+        );
+    }
 }

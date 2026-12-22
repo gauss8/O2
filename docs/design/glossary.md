@@ -424,3 +424,11 @@ The solver's own words arrive with its design and are added then.
 - **broad phase** — the step that finds which pairs of bodies may touch, from the boxes the bodies may reach in the
   step, by a sort and sweep along one axis.
 - **narrow phase** — the step that makes each candidate pair's manifold, from the bodies' true shapes.
+- **way** — where a body goes over a step, from its velocity and its spin. The recorded way is the one the solver
+  last set down for the body.
+- **look-ahead** — the part of a step over which the narrow phase tests a pair, each body moving in a straight line
+  by its velocity.
+- **struck body** — a body whose way over a step leaves its box, or differs from its recorded way by more than the
+  margin, so that it is collided again within the substep. See `docs/design/rigid-solver.md`.
+- **renewed contact** — a contact collided again within a substep: what it applied in that substep is taken back,
+  and it starts from its carried impulses, applied along its new normal. See `docs/design/rigid-solver.md`.
