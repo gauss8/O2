@@ -19,7 +19,7 @@ chatgpt = "high"
 gemini = "medium"
 
 [claude] # claude -p --model NAME --effort EFFORT
-opus = "claude-opus-5-5"
+opus = "claude-opus-5-6"
 mythos = "claude-mythos-5-2"
 sonnet = "claude-sonnet-5-5"
 haiku = "claude-haiku-5-5"
