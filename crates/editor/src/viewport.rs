@@ -10,7 +10,6 @@ use std::fmt;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use o2_engine::ObjectId;
 use o2_gpu::{Begun, Gpu, GpuError, GpuOptions, Started};
 use o2_platform::{Parent, PlatformError, ViewportWindow};
 use o2_renderer::{Extent, PixelRect, RenderError, Renderer};
@@ -26,7 +25,7 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::WindowId;
 
 use crate::input::{FocusPoll, Held, Input, KeyAction, Stroke};
-use crate::scene::{Change, EditNumber, Outline, Pixel, Refused, Scene, Start, Toward};
+use crate::scene::{Change, EditNumber, Outline, Pixel, Refused, Scene, Start};
 use crate::stats::{self, Clock, Stats};
 
 /// Physical pixels the view moves each frame while a W, A, S or D key is held.
@@ -53,11 +52,7 @@ pub(crate) enum Message {
 /// What the panels ask of the scene.
 #[derive(Debug)]
 pub(crate) enum Request {
-    /// Select this object, or nothing.
-    Select(Option<ObjectId>),
-    /// Move the selection one object along the authored order.
-    MoveSelection(Toward),
-    /// Make this change to the authored state, once; the change's number.
+    /// Make this change to the authored state or the selection, once; the change's number.
     Change(Change, EditNumber),
     /// Turn the scripted motion on where it is off, and off where it is on.
     ToggleAnimate,
@@ -69,9 +64,9 @@ pub(crate) enum Request {
 /// A failed hand-over of the keyboard is the implementation's to report; the viewport acts on whether the
 /// panels took it.
 pub(crate) trait Panels {
-    /// The scene's outline and selection: on request, after every selection request the scene accepts
-    /// (changed or not), once after every numbered change, made or refused, after a click that changes the
-    /// selection, and after the scripted motion is toggled.
+    /// The scene's outline and selection: on request, once after every numbered change, one of the selection
+    /// included, made or refused, after a click that changes the selection, and after the scripted motion is
+    /// toggled.
     ///
     /// # Errors
     ///
@@ -214,27 +209,18 @@ struct Viewport {
     failure: Option<ViewportError>,
 }
 
-/// Hands the scene one request of the panels, and sends them the outline that answers it. A selection the
-/// scene refuses is dropped with a line on stderr and no outline. Every other request is answered with one
-/// outline: a selection the scene accepts, changed or not, so the panels can recover a `scene` event they
-/// missed by asking again; a step of the selection; a numbered change, whether the scene made it, the
-/// authored state refused it or its number was not new, so the panels learn the last number noted; and a
-/// toggle of the scripted motion, whose `animate` is all the panels' toggle shows.
+/// Hands the scene one request of the panels, and sends them the one outline that answers it: for a numbered
+/// change, of the authored state or the selection, whether it was made, was refused or its number was not
+/// new, so the panels learn the last number noted; and for a toggle of the scripted motion, whose `animate`
+/// is all the panels' toggle shows. A change that is not made also gets a line on stderr.
 fn answer(request: Request, scene: &mut Scene, panels: &mut dyn Panels, behind: &mut Behind) {
     match request {
-        Request::Select(id) => {
-            if let Err(error) = scene.select(id) {
-                stats::complain(format_args!("dropping a selection: {error}"));
-                return;
-            }
-        }
-        Request::MoveSelection(toward) => {
-            scene.move_selection(toward);
-        }
         Request::Change(change, number) => {
+            let selects_only = change.selects_only();
             if let Err(refused) = scene.change(change, number) {
                 let what = match refused {
                     Refused::NotNew { .. } => "dropping a change",
+                    Refused::Invalid(_) if selects_only => "dropping a selection",
                     Refused::Invalid(_) => "a change was refused",
                 };
                 stats::complain(format_args!("{what}: {refused}"));
@@ -535,9 +521,9 @@ impl Viewport {
 
     fn mouse(&mut self, event_loop: &ActiveEventLoop, button: MouseButton, state: ElementState) {
         if state == ElementState::Pressed {
-            // The panels' requests made before this press apply first, so selections apply in the order they
-            // were made; and a loss of the keyboard since the last frame is seen before the press asks
-            // whether the viewport had it.
+            // The panels' requests that reached this thread before this press apply first, so selections
+            // apply in the order they reach it; and a loss of the keyboard since the last frame is seen
+            // before the press asks whether the viewport had it.
             if !self.drain() {
                 self.stop(event_loop);
                 return;
@@ -933,29 +919,62 @@ mod tests {
         assert_eq!(told.panels.outlines.len(), 5);
     }
 
-    #[test]
-    fn a_selection_is_answered_with_one_outline_unless_the_scene_refuses_it() {
-        let mut told = Told::new(Start::TowerFall);
-        let ball = ObjectId(0);
-        for _ in 0..2 {
-            let sent = told.ask(Request::Select(Some(ball)));
-            assert_eq!(sent.len(), 1);
-            assert_eq!(sent[0]["selected"], json!(0));
-        }
-        // Tower fall holds ids 0 to 28.
-        assert!(told.ask(Request::Select(Some(ObjectId(29)))).is_empty());
-        assert_eq!(told.scene.outline(), {
-            let mut expected = Scene::start(Start::TowerFall);
-            expected.select(Some(ball)).unwrap();
-            expected.outline()
-        });
+    /// `outline` as it is once the scene has noted `number` and nothing else in it has changed.
+    fn noting(outline: &Value, number: u64) -> Value {
+        let mut noted = outline.clone();
+        noted["applied"] = json!(number);
+        noted
+    }
 
-        let stepped = told.ask(Request::MoveSelection(Toward::Next));
-        assert_eq!(stepped.len(), 1);
-        assert_eq!(stepped[0]["selected"], json!(1));
-        let cleared = told.ask(Request::Select(None));
-        assert_eq!(cleared.len(), 1);
-        assert_eq!(cleared[0]["selected"], Value::Null);
+    #[test]
+    fn a_selection_request_is_answered_with_one_outline_that_carries_its_number() {
+        // Tower fall holds ids 0 to 28.
+        let (first, last) = (ObjectId(0), ObjectId(28));
+        let mut told = Told::new(Start::TowerFall);
+        let mut expected = told.change(Change::Select(Some(first)), 1);
+        assert_eq!(expected["selected"], json!(0));
+        assert_eq!(expected["applied"], json!(1));
+
+        // The object already selected, and a step past the first.
+        let again = told.change(Change::Select(Some(first)), 2);
+        assert_eq!(again, noting(&expected, 2));
+        let at_first = told.change(Change::Step(Toward::Previous), 3);
+        assert_eq!(at_first, noting(&expected, 3));
+
+        let stepped = told.change(Change::Step(Toward::Next), 4);
+        expected["selected"] = json!(1);
+        assert_eq!(stepped, noting(&expected, 4));
+
+        // A step past the last.
+        let to_last = told.change(Change::Select(Some(last)), 5);
+        expected["selected"] = json!(28);
+        assert_eq!(to_last, noting(&expected, 5));
+        let at_last = told.change(Change::Step(Toward::Next), 6);
+        assert_eq!(at_last, noting(&expected, 6));
+
+        let cleared = told.change(Change::Select(None), 7);
+        expected["selected"] = Value::Null;
+        assert_eq!(cleared, noting(&expected, 7));
+    }
+
+    #[test]
+    fn a_selection_the_scene_refuses_is_answered_with_one_outline_that_carries_its_number() {
+        let mut told = Told::new(Start::TowerFall);
+        told.change(Change::Select(Some(ObjectId(3))), 1);
+        told.change(Change::Delete(ObjectId(40)), 2);
+        let before = told.ask(Request::ToggleAnimate).remove(0);
+        assert_eq!(before["selected"], json!(3));
+        assert_eq!(before["animate"], json!(true));
+        assert_eq!(before["refused"], json!("no object has id 40"));
+
+        // Tower fall holds ids 0 to 28.
+        let refused = told.change(Change::Select(Some(ObjectId(29))), 3);
+        assert_eq!(refused, noting(&before, 3));
+    }
+
+    #[test]
+    fn a_toggle_of_the_motion_is_answered_with_one_outline() {
+        let mut told = Told::new(Start::TowerFall);
         let toggled = told.ask(Request::ToggleAnimate);
         assert_eq!(toggled.len(), 1);
         assert_eq!(toggled[0]["animate"], json!(true));
@@ -964,11 +983,79 @@ mod tests {
     #[test]
     fn a_step_of_the_selection_in_an_empty_scene_is_answered_with_one_outline_of_no_selection() {
         let mut told = Told::new(Start::Empty);
-        for toward in [Toward::Next, Toward::Previous] {
-            let sent = told.ask(Request::MoveSelection(toward));
-            assert_eq!(sent.len(), 1);
-            assert_eq!(sent[0]["selected"], Value::Null);
-            assert_eq!(sent[0]["objects"], json!([]));
+        for (toward, number) in [(Toward::Next, 1), (Toward::Previous, 2)] {
+            let sent = told.change(Change::Step(toward), number);
+            assert_eq!(sent["selected"], Value::Null);
+            assert_eq!(sent["objects"], json!([]));
+            assert_eq!(sent["applied"], json!(number));
+        }
+    }
+
+    #[test]
+    fn a_selection_request_whose_number_is_not_new_is_answered_with_one_outline_as_before() {
+        let mut told = Told::new(Start::TowerFall);
+        told.change(Change::Select(Some(ObjectId(3))), 4);
+        let before = told.change(Change::Step(Toward::Next), 5);
+        assert_eq!(before["selected"], json!(4));
+
+        // The same step again, and a selection sent before it.
+        assert_eq!(told.change(Change::Step(Toward::Next), 5), before);
+        let late = told.change(Change::Select(Some(ObjectId(0))), 3);
+        assert_eq!(late, before);
+
+        let next = told.change(Change::Step(Toward::Next), 6);
+        assert_eq!(next["selected"], json!(5));
+        assert_eq!(next["applied"], json!(6));
+    }
+
+    #[test]
+    fn selections_and_changes_take_effect_in_the_order_of_their_numbers() {
+        let a = ObjectId(3);
+        // Tower fall holds ids 0 to 28, so an added object is 29.
+        let mut told = Told::new(Start::TowerFall);
+        told.change(Change::Select(Some(a)), 1);
+        let added = told.change(Change::Add(Kind::Brick), 2);
+        assert_eq!(added["selected"], json!(29));
+
+        let mut told = Told::new(Start::TowerFall);
+        told.change(Change::Add(Kind::Brick), 1);
+        let selected = told.change(Change::Select(Some(a)), 2);
+        assert_eq!(selected["selected"], json!(3));
+    }
+
+    #[test]
+    fn a_delete_of_the_object_a_steps_outline_shows_leaves_the_one_selected_before_it() {
+        let mut told = Told::new(Start::TowerFall);
+        let before = told.change(Change::Select(Some(ObjectId(3))), 1);
+        let stepped = told.change(Change::Step(Toward::Next), 2);
+        let shown: ObjectId = serde_json::from_value(stepped["selected"].clone()).unwrap();
+        assert_eq!(shown, ObjectId(4));
+
+        let deleted = told.change(Change::Delete(shown), 3);
+        let mut kept = listed(&before);
+        kept.retain(|(id, _)| *id != 4);
+        assert_eq!(listed(&deleted), kept);
+        assert!(kept.iter().any(|(id, _)| *id == 3));
+        assert_eq!(deleted["selected"], Value::Null);
+    }
+
+    #[test]
+    fn a_refused_change_leaves_its_reason_in_the_outlines_until_a_change_is_made() {
+        let gone = ObjectId(40);
+        for refused in [Change::Delete(gone), Change::Duplicate(gone)] {
+            let mut told = Told::new(Start::TowerFall);
+            let mut expected = told.change(Change::Select(Some(ObjectId(3))), 1);
+            assert_eq!(expected["refused"], Value::Null);
+
+            let sent = told.change(refused, 2);
+            expected["refused"] = json!("no object has id 40");
+            assert_eq!(sent, noting(&expected, 2));
+            // An outline sent again, as after a missed one, still holds it.
+            send_scene(&told.scene, &mut told.panels, &mut told.behind);
+            assert_eq!(told.panels.outlines.last(), Some(&sent));
+
+            let made = told.change(Change::Rename(ObjectId(3), "keystone".to_owned()), 3);
+            assert_eq!(made["refused"], Value::Null);
         }
     }
 

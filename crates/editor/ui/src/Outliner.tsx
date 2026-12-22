@@ -13,6 +13,11 @@ interface OutlinerProps {
   onStep: (step: -1 | 1) => void;
   /** Sends one numbered change to the scene: its command, and the command's arguments but the number. */
   onChange: (command: string, args: Record<string, unknown>) => void;
+  /**
+   * Whether the scene has answered every change sent so far, in this same `outline`. While it has not, the
+   * scene's selection may be another object than the one shown. Asked when a control is used, not at render.
+   */
+  sceneAnswered: () => boolean;
   /** Whether the outliner's panel is shown: a collapsed panel keeps the outliner mounted, hidden. */
   shown: boolean;
 }
@@ -30,12 +35,16 @@ const optionId = (id: ObjectId): string => `outliner-object-${id}`;
  * the four that act on the selection while nothing is selected. Nothing here changes the list: each control
  * asks Rust, and the list is what the next `scene` event says.
  *
+ * The four, Delete, F2 and a rename's Enter do nothing while the scene has yet to answer a change: the press
+ * is dropped, and a rename's field stays open with its text. The buttons are not disabled meanwhile, since a
+ * disabled button loses the keyboard.
+ *
  * The listbox takes the keyboard as one stop. ArrowUp and ArrowDown ask Rust to move the selection, so two
  * presses before the next event move two rows; Delete deletes the selection; F2, or a double click on a row,
  * opens that row's name in a field. While the field is open its keys stop at it: Enter sends the name, unless
  * it is empty or unchanged, and Escape or leaving the field keeps the old one.
  */
-export function Outliner({ outline, onSelect, onStep, onChange, shown }: OutlinerProps) {
+export function Outliner({ outline, onSelect, onStep, onChange, sceneAnswered, shown }: OutlinerProps) {
   const [renaming, setRenaming] = useState<Renaming | null>(null);
   const list = useRef<HTMLUListElement | null>(null);
   const controls = useRef<HTMLDivElement | null>(null);
@@ -59,7 +68,7 @@ export function Outliner({ outline, onSelect, onStep, onChange, shown }: Outline
   const onSelected =
     (command: string, args: Record<string, unknown> = {}) =>
     (): void => {
-      if (selected !== null) {
+      if (selected !== null && sceneAnswered()) {
         onChange(command, { id: selected, ...args });
       }
     };
@@ -80,6 +89,9 @@ export function Outliner({ outline, onSelect, onStep, onChange, shown }: Outline
       close();
     } else if (event.key === "Enter" && open !== null && renamed !== undefined) {
       if (open.text !== "" && open.text !== renamed.name) {
+        if (!sceneAnswered()) {
+          return;
+        }
         onChange("rename_object", { id: open.id, name: open.text });
       }
       close();
@@ -91,10 +103,14 @@ export function Outliner({ outline, onSelect, onStep, onChange, shown }: Outline
       onStep(event.key === "ArrowUp" ? -1 : 1);
     } else if (event.key === "Delete" && selected !== null) {
       event.preventDefault();
-      onChange("delete_object", { id: selected });
+      if (sceneAnswered()) {
+        onChange("delete_object", { id: selected });
+      }
     } else if (event.key === "F2" && selected !== null) {
       event.preventDefault();
-      rename(selected);
+      if (sceneAnswered()) {
+        rename(selected);
+      }
     }
   };
 
@@ -141,6 +157,8 @@ export function Outliner({ outline, onSelect, onStep, onChange, shown }: Outline
               aria-selected={object.id === selected}
               className={object.id === selected ? "selected" : undefined}
               onClick={() => onSelect(object.id)}
+              // Not held for the scene's answer: it names the row under the pointer, and its own two clicks
+              // have just sent two selections.
               onDoubleClick={() => rename(object.id)}
             >
               <span

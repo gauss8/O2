@@ -101,16 +101,6 @@ fn of_hue(hue: f32) -> Srgb {
     Srgb([r + floor, g + floor, b + floor])
 }
 
-/// An object the scene does not hold, named in a selection.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct UnknownObject(ObjectId);
-
-impl fmt::Display for UnknownObject {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the scene holds no object {}", self.0)
-    }
-}
-
 /// Which shape an object has, as the panels name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -227,9 +217,14 @@ impl Toward {
     }
 }
 
-/// A change to the authored state that the panels ask for.
+/// What the panels ask of the scene under a number: a change to the authored state, or a request for the
+/// selection alone, `Select` or `Step`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Change {
+    /// Select this object, or nothing.
+    Select(Option<ObjectId>),
+    /// Move the selection one object along the authored order; at either end it stays.
+    Step(Toward),
     /// Add a new object of this kind where the camera looks, and select it.
     Add(Kind),
     /// Add a copy of this object right after it, and select the copy.
@@ -244,6 +239,21 @@ pub(crate) enum Change {
     Edit(ObjectId, Edit),
 }
 
+impl Change {
+    /// Whether this asks for the selection alone, and so is no change to the authored state.
+    pub(crate) fn selects_only(&self) -> bool {
+        match self {
+            Self::Select(_) | Self::Step(_) => true,
+            Self::Add(_)
+            | Self::Duplicate(_)
+            | Self::Delete(_)
+            | Self::Rename(..)
+            | Self::Move(..)
+            | Self::Edit(..) => false,
+        }
+    }
+}
+
 /// Why the scene did not make a change.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Refused {
@@ -255,8 +265,8 @@ pub(crate) enum Refused {
         /// The last number the scene noted.
         noted: EditNumber,
     },
-    /// The authored state refused the change and is as it was, the selection too; the change's number is
-    /// noted.
+    /// The change names an object the scene does not hold, or breaks a rule of the authored state. The
+    /// authored state and the selection are as they were; the change's number is noted.
     Invalid(Invalid),
 }
 
@@ -343,13 +353,15 @@ pub(crate) struct ObjectOutline {
 }
 
 /// What the panels are told of the scene: every object in the authored order, the selection, whether the
-/// scripted motion is on, and the number of the last change noted, made or refused.
+/// scripted motion is on, the number of the last change noted, made or refused, and why the last change to
+/// the authored state was refused, `None` where it was made.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Outline {
     objects: Vec<ObjectOutline>,
     selected: Option<ObjectId>,
     animate: bool,
     applied: EditNumber,
+    refused: Option<String>,
 }
 
 /// A point in world units, in f64 for projecting: +x right, +y up.
@@ -470,6 +482,9 @@ pub(crate) struct Scene {
     camera: Camera,
     /// The number of the last change noted, made or refused.
     noted: EditNumber,
+    /// Why the last change to the authored state was refused; `None` where it was made, and before the
+    /// first. A request for the selection leaves it, and so does a change whose number is not new.
+    refused: Option<Invalid>,
     /// Each object of the last frame shown and its rectangle there, in draw order, `None` for one that
     /// showed no pixel; a click picks among these. Empty before the first frame is shown. Its storage is
     /// reused from frame to frame, and has room for every object before a frame is shown: `showing` and
@@ -496,6 +511,7 @@ impl Scene {
             frame: 0,
             camera,
             noted: EditNumber::default(),
+            refused: None,
             shown,
         }
     }
@@ -557,6 +573,7 @@ impl Scene {
             selected: self.selected,
             animate: self.animate,
             applied: self.noted,
+            refused: self.refused.as_ref().map(Invalid::to_string),
         }
     }
 
@@ -564,12 +581,10 @@ impl Scene {
     ///
     /// # Errors
     ///
-    /// When the scene holds no object `id`; the selection is then left as it was.
-    pub(crate) fn select(&mut self, id: Option<ObjectId>) -> Result<bool, UnknownObject> {
-        if let Some(id) = id
-            && self.authored.body(id).is_none()
-        {
-            return Err(UnknownObject(id));
+    /// [`Invalid::UnknownObject`] when the scene holds no object `id`; the selection is then left as it was.
+    fn select(&mut self, id: Option<ObjectId>) -> Result<bool, Invalid> {
+        if let Some(id) = id {
+            self.body(id)?;
         }
         Ok(self.set_selected(id))
     }
@@ -577,7 +592,7 @@ impl Scene {
     /// Moves the selection one object along the authored order. From no selection, `Next` selects the first
     /// object and `Previous` the last; at either end the selection stays, and in a scene of no object it
     /// stays none. `true` where the selection changed.
-    pub(crate) fn move_selection(&mut self, toward: Toward) -> bool {
+    fn move_selection(&mut self, toward: Toward) -> bool {
         let objects = self.authored.objects();
         let Some(last) = objects.len().checked_sub(1) else {
             return false;
@@ -593,14 +608,15 @@ impl Scene {
         self.set_selected(Some(id))
     }
 
-    /// Makes one change to the authored state, once: only where `number` is above the last number noted,
-    /// which `number` then becomes, whether the authored state takes the change or refuses it.
+    /// Makes one change, once: only where `number` is above the last number noted, which `number` then
+    /// becomes, whether the change is made or refused. The outline gives the reason of a refused change to the
+    /// authored state until the next one that is made.
     ///
     /// # Errors
     ///
     /// [`Refused::NotNew`] where `number` is not above the last noted: nothing is changed or noted.
-    /// [`Refused::Invalid`] where the authored state refuses, as it does a change that names an object it
-    /// does not hold: the authored state and the selection are then as they were.
+    /// [`Refused::Invalid`] where the change names an object the scene does not hold or the authored state
+    /// refuses it: the authored state and the selection are then as they were.
     pub(crate) fn change(&mut self, change: Change, number: EditNumber) -> Result<(), Refused> {
         if number <= self.noted {
             return Err(Refused::NotNew {
@@ -609,12 +625,24 @@ impl Scene {
             });
         }
         self.noted = number;
-        self.make(change).map_err(Refused::Invalid)
+        let selects_only = change.selects_only();
+        let made = self.make(change);
+        if !selects_only {
+            self.refused = made.as_ref().err().cloned();
+        }
+        made.map_err(Refused::Invalid)
     }
 
-    /// Makes `change`, and moves the selection as the change asks: onto a new object, and off one taken out.
+    /// Makes `change`, and moves the selection as the change asks: where it names, onto a new object, and off
+    /// one taken out.
     fn make(&mut self, change: Change) -> Result<(), Invalid> {
         match change {
+            Change::Select(id) => {
+                self.select(id)?;
+            }
+            Change::Step(toward) => {
+                self.move_selection(toward);
+            }
             Change::Add(kind) => {
                 let body = self.new_body(kind);
                 let id = self.authored.add(body)?;
@@ -846,8 +874,8 @@ mod tests {
 
     use super::{
         Camera, Change, Edit, EditError, EditNumber, Extent, Field, Front, HIGHLIGHT, Kind,
-        MAX_EXTENT, ORBIT_FRAMES, ORIGIN_VIEW, Pixel, PixelRect, Quad, Refused, Scene, Srgb, Start,
-        TOWER_FALL_VIEW, Toward, UnknownObject, World, contains, edges, hue_of, of_hue,
+        MAX_EXTENT, ORBIT_FRAMES, ORIGIN_VIEW, Outline, Pixel, PixelRect, Quad, Refused, Scene,
+        Srgb, Start, TOWER_FALL_VIEW, Toward, World, contains, edges, hue_of, of_hue,
     };
 
     const VIEW: Extent = Extent {
@@ -1302,14 +1330,117 @@ mod tests {
         scene.select(Some(PLANK)).unwrap();
         let before = scene.outline();
         let unknown = ObjectId(4);
-        assert_eq!(scene.select(Some(unknown)), Err(UnknownObject(unknown)));
+        assert_eq!(
+            scene.select(Some(unknown)),
+            Err(Invalid::UnknownObject(unknown))
+        );
         assert_eq!(scene.outline(), before);
         assert_eq!(scene.selected, Some(PLANK));
 
         // An object taken out is unknown from then on, and its id is not handed out again.
         change(&mut scene, Change::Delete(CRATE)).unwrap();
-        assert_eq!(scene.select(Some(CRATE)), Err(UnknownObject(CRATE)));
+        assert_eq!(
+            scene.select(Some(CRATE)),
+            Err(Invalid::UnknownObject(CRATE))
+        );
         assert_eq!(scene.selected, Some(PLANK));
+    }
+
+    #[test]
+    fn a_refused_selection_request_notes_its_number_and_changes_nothing_else() {
+        let mut scene = sample();
+        change(&mut scene, Change::Select(Some(PLANK))).unwrap();
+        change(&mut scene, Change::Delete(ObjectId(9))).unwrap_err();
+        scene.toggle_animate();
+        let before = scene.outline();
+        assert_eq!(before.selected, Some(PLANK));
+        assert_eq!(before.refused.as_deref(), Some("no object has id 9"));
+
+        let unknown = ObjectId(4);
+        assert_eq!(
+            scene.change(Change::Select(Some(unknown)), EditNumber(3)),
+            Err(Refused::Invalid(Invalid::UnknownObject(unknown)))
+        );
+        let applied = EditNumber(3);
+        assert_eq!(scene.outline(), Outline { applied, ..before });
+    }
+
+    #[test]
+    fn a_selection_request_is_made_once_and_only_under_a_rising_number() {
+        let mut scene = sample();
+        let number = EditNumber;
+        assert_eq!(scene.change(Change::Select(Some(FLOOR)), number(4)), Ok(()));
+        assert_eq!(scene.change(Change::Step(Toward::Next), number(5)), Ok(()));
+        assert_eq!(scene.selected, Some(CRATE));
+
+        // The same step again, and a selection sent before it.
+        let before = scene.outline();
+        for (late, at) in [
+            (Change::Step(Toward::Next), number(5)),
+            (Change::Select(Some(BALL)), number(3)),
+        ] {
+            assert_eq!(
+                scene.change(late.clone(), at),
+                Err(Refused::NotNew {
+                    number: at,
+                    noted: number(5)
+                }),
+                "{late:?}"
+            );
+            assert_eq!(scene.outline(), before, "{late:?}");
+        }
+
+        assert_eq!(scene.change(Change::Step(Toward::Next), number(6)), Ok(()));
+        assert_eq!(scene.selected, Some(PLANK));
+        assert_eq!(scene.outline().applied, number(6));
+    }
+
+    #[test]
+    fn a_refusal_stays_in_the_outline_until_a_change_to_the_authored_state_is_made() {
+        let gone = ObjectId(4);
+        let reason = Some("no object has id 4".to_owned());
+        for refused in [Change::Delete(gone), Change::Duplicate(gone)] {
+            let mut scene = sample();
+            change(&mut scene, Change::Select(Some(PLANK))).unwrap();
+            scene.showed(VIEW);
+            let before = scene.outline();
+            assert_eq!(before.refused, None);
+
+            let number = EditNumber(2);
+            assert_eq!(
+                scene.change(refused.clone(), number),
+                Err(Refused::Invalid(Invalid::UnknownObject(gone)))
+            );
+            let expected = Outline {
+                applied: number,
+                refused: reason.clone(),
+                ..before
+            };
+            assert_eq!(scene.outline(), expected, "{refused:?}");
+
+            // Nothing but a change to the authored state, under a new number, touches it.
+            change(&mut scene, Change::Select(Some(FLOOR))).unwrap();
+            assert_eq!(scene.outline().refused, reason);
+            change(&mut scene, Change::Select(Some(ObjectId(7)))).unwrap_err();
+            assert_eq!(scene.outline().refused, reason);
+            change(&mut scene, Change::Step(Toward::Next)).unwrap();
+            assert_eq!(scene.outline().refused, reason);
+            scene.change(Change::Add(Kind::Ball), number).unwrap_err();
+            assert_eq!(scene.outline().refused, reason);
+            scene.toggle_animate();
+            assert_eq!(scene.outline().refused, reason);
+            assert!(scene.click(Pixel { x: 0, y: 0 }, true));
+            assert_eq!(scene.outline().refused, reason);
+
+            // A later refusal replaces it, and a change that is made clears it.
+            change(&mut scene, Change::Rename(ObjectId(8), "box".to_owned())).unwrap_err();
+            assert_eq!(
+                scene.outline().refused.as_deref(),
+                Some("no object has id 8")
+            );
+            change(&mut scene, Change::Delete(CRATE)).unwrap();
+            assert_eq!(scene.outline().refused, None);
+        }
     }
 
     #[test]
@@ -1394,6 +1525,7 @@ mod tests {
             "selected": 1,
             "animate": false,
             "applied": 1,
+            "refused": null,
         });
         assert_eq!(written, expected);
         assert_eq!(
