@@ -1,6 +1,8 @@
 //! Generated cases for what `Scene::drawn` yields over surfaces and object rectangles of many sizes and
-//! places: every rectangle it returns lies inside the surface, and an object's rectangle is its pixels'
-//! intersection with the surface, worked out here in whole pixels apart from the scene's projection. Every
+//! places: every rectangle it returns lies inside the surface, and the rectangle of an object that is not turned
+//! is its pixels' intersection with the surface, worked out here in whole pixels apart from the scene's
+//! projection. Over bricks turned every way, the pixels drawn are those inside the brick's outline, tested here
+//! against each pair of the outline's parallel edges, and a pick names the brick whose colour a pixel shows. Every
 //! run draws the same cases from a fixed seed, count and generator, and writes nothing to disk.
 //! `PROPTEST_RNG_SEED` and `PROPTEST_CASES` replace the seed and count for the properties, to replay a run.
 //! `config()`, which every property is built from, refuses an environment that would check no case or draw
@@ -17,10 +19,13 @@ use proptest::test_runner::{RngAlgorithm, RngSeed, TestRunner, contextualize_con
 
 use o2_engine::{
     AuthoredState, Body, BodyMetres, BodyToWorld, Kilograms, ObjectId, Quat, Shape, Vec3,
-    WorldMetres, WorldMetresPerSecond,
+    WorldDegrees, WorldMetres, WorldMetresPerSecond,
 };
 
-use super::{Change, Edit, EditNumber, Extent, Field, ORIGIN_VIEW, PixelRect, START_ZOOM, Scene};
+use super::{
+    Change, Edit, EditNumber, Extent, Field, ORIGIN_VIEW, Pixel, PixelRect, START_ZOOM, Scene,
+    hue_of, of_hue,
+};
 
 /// The seed every property's cases are drawn from. `PROPTEST_RNG_SEED` overrides it for a run of the
 /// properties below.
@@ -33,6 +38,11 @@ const CASES: u32 = 512;
 const BOUND: i64 = 1 << 14;
 /// The longest generated surface side, in pixels.
 const MAX_SIDE: i64 = 4096;
+/// The longest side of a surface whose every pixel is checked, in pixels.
+const MAX_SMALL_SIDE: u32 = 48;
+/// How near an edge of a turned brick's outline a point is taken to be on neither side of it, in pixels: well
+/// over the f32 rounding of the outline worked out here, and well under a pixel.
+const EDGE_SLACK: f64 = 1e-3;
 /// The objects of a generated scene.
 const OBJECTS: usize = 4;
 
@@ -358,7 +368,7 @@ fn place(scene: &mut Scene, index: usize, rect: Rect, extent: Extent) {
         (Field::Width, rect.x.length() as f64 / zoom),
         (Field::Height, rect.y.length() as f64 / zoom),
     ] {
-        let edit = Edit::new(field, value as f32).unwrap();
+        let edit = Edit::parse(field, &value.to_string()).unwrap();
         // The scene makes a change once, under a number above the last it noted.
         let number = EditNumber(scene.noted.0 + 1);
         scene
@@ -383,6 +393,125 @@ fn placed(extent: Extent, rects: [Rect; OBJECTS], selected: Option<usize>) -> Sc
     }
     scene.select(selected.map(id_at)).unwrap();
     scene
+}
+
+/// A generated brick turned some way: its centre and its size along each of its own axes in metres, and its
+/// angles in tenths of a degree.
+#[derive(Clone, Copy, Debug)]
+struct Turned {
+    center: (f32, f32),
+    size: [f32; 3],
+    tenths: [i16; 3],
+}
+
+impl Turned {
+    fn body(self) -> Body {
+        let [x, y, z] = self.tenths.map(|tenths| f32::from(tenths) / 10.0);
+        Body {
+            name: "turned".to_owned(),
+            shape: Shape::Brick {
+                half_extents: BodyMetres(Vec3::from_array(self.size) / 2.0),
+            },
+            mass: Kilograms(1.0),
+            position: WorldMetres(Vec3::new(self.center.0, self.center.1, 0.0)),
+            rotation: BodyToWorld::from_degrees(WorldDegrees { x, y, z }),
+            velocity: WorldMetresPerSecond(Vec3::ZERO),
+        }
+    }
+
+    /// The part of the row through `pixel`'s middle, from half a pixel left of the middle to half a pixel right,
+    /// that lies in the brick's outline: its two ends as offsets from the middle, the first past the second
+    /// where no part does. The outline is where the slabs between its pairs of parallel edges meet, each slab
+    /// taken `slack` pixels wider on both sides.
+    fn part_inside(self, pixel: Pixel, extent: Extent, slack: f64) -> (f64, f64) {
+        let zoom = f64::from(START_ZOOM);
+        let turn = self.body().rotation.0;
+        let half = Vec3::from_array(self.size) / 2.0;
+        // The half axes seen along -z, on a surface whose +y is down.
+        let axes = [Vec3::X * half, Vec3::Y * half, Vec3::Z * half].map(|axis| {
+            let axis = turn * axis;
+            (f64::from(axis.x) * zoom, -f64::from(axis.y) * zoom)
+        });
+        let center = (
+            f64::from(extent.width) / 2.0 + f64::from(self.center.0) * zoom,
+            f64::from(extent.height) / 2.0 - f64::from(self.center.1) * zoom,
+        );
+        let from_center = (
+            f64::from(pixel.x) + 0.5 - center.0,
+            f64::from(pixel.y) + 0.5 - center.1,
+        );
+        let (mut start, mut end) = (-0.5_f64, 0.5_f64);
+        for (x, y) in axes {
+            let length = x.hypot(y);
+            if length < EDGE_SLACK {
+                // Seen end on, it gives the outline no edge to speak of.
+                continue;
+            }
+            let across = |point: (f64, f64)| (x * point.1 - y * point.0) / length;
+            let reach = axes.iter().map(|axis| across(*axis).abs()).sum::<f64>() + slack;
+            let (middle, each_pixel) = (across(from_center), -y / length);
+            if each_pixel.abs() < 1e-12 {
+                if middle.abs() > reach {
+                    return (0.5, -0.5);
+                }
+                continue;
+            }
+            let near = (-reach - middle) / each_pixel;
+            let far = (reach - middle) / each_pixel;
+            start = start.max(near.min(far));
+            end = end.min(near.max(far));
+        }
+        (start, end)
+    }
+}
+
+/// A turned brick up to 0.6 m a side, centred within 0.3 m of the middle of the surface each way.
+fn turned() -> impl Strategy<Value = Turned> {
+    let side = || prop_oneof![4 => 0.05_f32..0.6, 1 => 0.01_f32..0.02];
+    let tenths = |most: i16| {
+        prop_oneof![
+            5 => -most..=most,
+            1 => Just(0_i16),
+            1 => Just(900_i16),
+            1 => Just(most),
+        ]
+    };
+    (
+        (-0.3_f32..0.3, -0.3_f32..0.3),
+        (side(), side(), side()),
+        (tenths(900), tenths(1800), tenths(1800)),
+    )
+        .prop_map(|(center, (width, height, depth), (x, y, z))| Turned {
+            center,
+            size: [width, height, depth],
+            tenths: [x, y, z],
+        })
+}
+
+/// A surface small enough to check at every pixel.
+fn small_surface() -> impl Strategy<Value = Extent> {
+    (1..=MAX_SMALL_SIDE, 1..=MAX_SMALL_SIDE).prop_map(|(width, height)| Extent { width, height })
+}
+
+/// A scene of these bricks in this order, their ids counted from 0, nothing selected.
+fn of_turned(bricks: &[Turned]) -> Scene {
+    let mut authored = AuthoredState::new();
+    for brick in bricks {
+        authored.add(brick.body()).unwrap();
+    }
+    Scene::showing(authored, ORIGIN_VIEW)
+}
+
+/// Every pixel of a surface of `extent`.
+fn every_pixel(extent: Extent) -> impl Iterator<Item = Pixel> {
+    let side = |length: u32| i32::try_from(length).unwrap();
+    let (width, height) = (side(extent.width), side(extent.height));
+    (0..height).flat_map(move |y| (0..width).map(move |x| Pixel { x, y }))
+}
+
+fn has(rect: PixelRect, pixel: Pixel) -> bool {
+    let Rect { x, y } = Rect::of(rect);
+    (x.start..x.end).contains(&i64::from(pixel.x)) && (y.start..y.end).contains(&i64::from(pixel.y))
 }
 
 /// The rectangle covering pixels `x` by `y`.
@@ -451,6 +580,71 @@ proptest! {
             Class::Hidden | Class::NoSurface => prop_assert!(drawn.is_empty()),
         }
     }
+
+    #[test]
+    fn a_turned_brick_fills_the_pixels_inside_its_outline_and_no_others(
+        (extent, brick) in (small_surface(), turned())
+    ) {
+        let scene = of_turned(&[brick]);
+        let rects: Vec<PixelRect> = scene.drawn(extent).map(|quad| quad.rect).collect();
+        prop_assert!(rects.len() <= extent.height as usize);
+        for rect in &rects {
+            let pixels = Rect::of(*rect);
+            prop_assert!(pixels.area() > 0 && pixels.on(extent) == Some(pixels), "{:?}", rect);
+        }
+        for pixel in every_pixel(extent) {
+            let filled = rects.iter().filter(|rect| has(**rect, pixel)).count();
+            prop_assert!(filled <= 1, "{:?} is filled {} times", pixel, filled);
+            let (start, end) = brick.part_inside(pixel, extent, -EDGE_SLACK);
+            if start <= -0.5 && end >= 0.5 {
+                prop_assert_eq!(filled, 1, "{:?} is inside", pixel);
+            }
+            let (start, end) = brick.part_inside(pixel, extent, EDGE_SLACK);
+            if start > end {
+                prop_assert_eq!(filled, 0, "{:?} is outside", pixel);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pick_names_the_turned_brick_whose_colour_shows_at_every_pixel(
+        (extent, a, b, c) in (small_surface(), turned(), turned(), turned())
+    ) {
+        let mut scene = of_turned(&[a, b, c]);
+        let quads: Vec<_> = scene.drawn(extent).collect();
+        scene.showed(extent);
+        for pixel in every_pixel(extent) {
+            // The last clear of a pixel is the one that shows.
+            let shows = quads.iter().rev().find(|quad| has(quad.rect, pixel));
+            let picked = scene.pick(pixel).map(|id| of_hue(hue_of(id)));
+            prop_assert_eq!(picked, shows.map(|quad| quad.color), "{:?}", pixel);
+        }
+    }
+}
+
+/// The generated turned bricks have pixels well inside their outlines, pixels well outside them, and outlines
+/// that take more than one rectangle, so the properties over them check something.
+#[test]
+fn the_turned_bricks_drawn_meet_their_surfaces() {
+    let seen = RefCell::new((0_u32, 0_u32, 0_u32));
+    TestRunner::new(config())
+        .run(&(small_surface(), turned()), |(extent, brick)| {
+            let mut seen = seen.borrow_mut();
+            for pixel in every_pixel(extent) {
+                let (start, end) = brick.part_inside(pixel, extent, -EDGE_SLACK);
+                seen.0 += u32::from(start <= -0.5 && end >= 0.5);
+                let (start, end) = brick.part_inside(pixel, extent, EDGE_SLACK);
+                seen.1 += u32::from(start > end);
+            }
+            seen.2 += u32::from(of_turned(&[brick]).drawn(extent).count() > 1);
+            Ok(())
+        })
+        .unwrap();
+    let (inside, outside, tilted) = seen.into_inner();
+    assert!(
+        inside > 10_000 && outside > 10_000 && tilted > 100,
+        "{inside} pixels inside, {outside} outside, {tilted} bricks of more than one rectangle"
+    );
 }
 
 /// An object whose pixels start at the corner of a surface with no columns draws nothing. The four

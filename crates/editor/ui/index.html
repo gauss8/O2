@@ -193,22 +193,38 @@
         margin: 0 0 12px;
         font-size: 13px;
       }
+      .error {
+        color: #ff8a80;
+        margin-top: 8px;
+        white-space: pre-wrap;
+      }
+      .fields fieldset {
+        min-width: 0;
+        margin: 0 0 12px;
+        padding: 0;
+        border: 0;
+      }
+      .fields legend {
+        margin-bottom: 6px;
+        padding: 0;
+        color: #9a9a9a;
+      }
+      .field {
+        margin-bottom: 8px;
+      }
+      .field .error {
+        margin-top: 4px;
+      }
       .row {
         display: grid;
         grid-template-columns: 56px 1fr;
         align-items: center;
         gap: 8px;
-        margin-bottom: 8px;
       }
       .row input {
         width: 100%;
         min-width: 0;
         box-sizing: border-box;
-      }
-      .error {
-        color: #ff8a80;
-        margin-top: 8px;
-        white-space: pre-wrap;
       }
       .quiet {
         color: #9a9a9a;

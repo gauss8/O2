@@ -200,6 +200,19 @@ impl Inbox {
     fn change(&self, change: Change, number: EditNumber) -> Result<(), String> {
         self.send(Message::Scene(Request::Change(change, number)))
     }
+
+    /// Sends the edit that `text`, as typed into `field` of object `id`, asks for. Text the field refuses is
+    /// sent nowhere, so the scene never sees its number.
+    fn edit(
+        &self,
+        id: ObjectId,
+        field: Field,
+        text: &str,
+        number: EditNumber,
+    ) -> Result<(), String> {
+        let edit = Edit::parse(field, text).map_err(|error| error.to_string())?;
+        self.change(Change::Edit(id, edit), number)
+    }
 }
 
 /// The neighbour a `step` names: -1 for the previous in the authored order, +1 for the next.
@@ -264,18 +277,18 @@ fn move_object(
     inbox.change(Change::Move(id, toward(step)?), number)
 }
 
-/// Sets one authored field of object `id`: its position's `x` or `y`, or its `width` or `height`, in metres.
-/// An unknown field is refused as Tauri reads the arguments.
+/// Sets one authored field of object `id`, by its name in `Field`, to the number `text` holds, in the field's
+/// unit. Text that is not a number the field takes is refused with the reason and the field's range; an unknown
+/// field is refused as Tauri reads the arguments.
 #[tauri::command]
 fn set_field(
     inbox: State<'_, Inbox>,
     id: ObjectId,
     field: Field,
-    value: f32,
+    text: String,
     number: EditNumber,
 ) -> Result<(), String> {
-    let edit = Edit::new(field, value).map_err(|error| error.to_string())?;
-    inbox.change(Change::Edit(id, edit), number)
+    inbox.edit(id, field, &text, number)
 }
 
 /// Asks the render thread for the scene's outline and whether the viewport has the keyboard, which come back
@@ -464,14 +477,18 @@ fn editor(options: GpuOptions, scene: Start) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::mpsc;
 
+    use o2_engine::ObjectId;
     use o2_gpu::{GpuOptions, PresentMode};
     use o2_renderer::Extent;
 
     use super::{
-        Args, Command, STANDALONE_SIZE, USAGE, context, parse, present_mode, start_line, toward,
+        Args, Command, Inbox, STANDALONE_SIZE, USAGE, context, parse, present_mode, start_line,
+        toward,
     };
-    use crate::scene::{Start, Toward};
+    use crate::scene::{Change, Edit, EditNumber, Field, Start, Toward};
+    use crate::viewport::{Message, Request};
 
     fn command(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(str::to_owned))
@@ -611,6 +628,28 @@ mod tests {
         for step in [0, 2, -2, i32::MIN] {
             assert_eq!(toward(step), Err("the step must be -1 or 1".to_owned()));
         }
+    }
+
+    #[test]
+    fn a_fields_text_is_sent_as_its_edit_and_refused_text_sends_nothing() {
+        let (sender, inbox) = mpsc::channel();
+        let panels = Inbox(sender);
+        let ball = ObjectId(0);
+        let number: EditNumber = serde_json::from_value(serde_json::json!(4)).unwrap();
+        for text in ["", "abc", "NaN", "1e39", "90.5"] {
+            let refused = panels.edit(ball, Field::RotationX, text, number);
+            let reason = refused.unwrap_err();
+            assert!(reason.contains("-90 to 90 degrees"), "{text}: {reason}");
+            assert!(inbox.try_recv().is_err(), "{text}");
+        }
+        panels
+            .edit(ball, Field::RotationX, " -45.5", number)
+            .unwrap();
+        let Ok(Message::Scene(Request::Change(sent, under))) = inbox.try_recv() else {
+            panic!("the edit was not sent")
+        };
+        let edit = Edit::parse(Field::RotationX, "-45.5").unwrap();
+        assert_eq!((sent, under), (Change::Edit(ball, edit), number));
     }
 
     #[test]

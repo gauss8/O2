@@ -148,8 +148,8 @@ impl fmt::Display for Field {
 
 /// Why an [`AuthoredState`] refused a change or a file.
 ///
-/// [`Invalid::UnknownObject`] and [`Invalid::NoIdLeft`] refuse a change the state cannot make. Each other
-/// variant is a rule every state keeps, which the change or the file breaks.
+/// [`Invalid::UnknownObject`], [`Invalid::NoLaunch`] and [`Invalid::NoIdLeft`] refuse a change the state cannot
+/// make. Each other variant is a rule every state keeps, which the change or the file breaks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Invalid {
     /// A field of an object holds a NaN or an infinity.
@@ -192,6 +192,8 @@ pub enum Invalid {
     },
     /// The id names no object.
     UnknownObject(ObjectId),
+    /// The object has no launch to set: no input sets its velocity at step 0.
+    NoLaunch(ObjectId),
     /// Two objects share the id.
     RepeatedId(ObjectId),
     /// An object's id is not below the state's next id.
@@ -275,6 +277,10 @@ impl fmt::Display for Invalid {
                 )
             }
             Self::UnknownObject(id) => write!(f, "no object has id {id}"),
+            Self::NoLaunch(id) => write!(
+                f,
+                "object {id} has no launch: no input sets its velocity at step 0"
+            ),
             Self::RepeatedId(id) => {
                 write!(f, "two objects have id {id}, and an id names one object")
             }
@@ -484,6 +490,29 @@ impl AuthoredState {
         Ok(())
     }
 
+    /// Sets the launch of one object, in the input [`AuthoredState::launch`] reads. No other input changes, and
+    /// none is added.
+    ///
+    /// # Errors
+    ///
+    /// [`Invalid::UnknownObject`] when `id` names no object, [`Invalid::NoLaunch`] when the object has no launch,
+    /// or [`Invalid::InputNotFinite`]. The state is then unchanged.
+    pub fn set_launch(
+        &mut self,
+        id: ObjectId,
+        velocity: WorldMetresPerSecond,
+    ) -> Result<(), Invalid> {
+        self.index_of(id)?;
+        let index = self.launch_index(id).ok_or(Invalid::NoLaunch(id))?;
+        let launch = Action::SetVelocity(velocity);
+        let old = std::mem::replace(&mut self.script[index].action, launch);
+        if let Err(refusal) = self.check_with(&self.script, &self.joints, self.next_id) {
+            self.script[index].action = old;
+            return Err(refusal);
+        }
+        Ok(())
+    }
+
     /// Adds a joint after the others in the list of joints.
     ///
     /// # Errors
@@ -532,6 +561,15 @@ impl AuthoredState {
         &self.script
     }
 
+    /// The launch of the object `id` names: the velocity the script sets it to at step 0, by the last input that
+    /// does, since a later input of a step stands over an earlier one. `None` where no input does, or no object
+    /// has the id.
+    #[must_use]
+    pub fn launch(&self, id: ObjectId) -> Option<WorldMetresPerSecond> {
+        let Action::SetVelocity(velocity) = self.script[self.launch_index(id)?].action;
+        Some(velocity)
+    }
+
     /// The joints, in the order they were added.
     #[must_use]
     pub fn joints(&self) -> &[Joint] {
@@ -547,6 +585,13 @@ impl AuthoredState {
     /// Checks the state's objects, as they stand, with the script, joints and next id given.
     fn check_with(&self, script: &[Input], joints: &[Joint], next_id: u32) -> Result<(), Invalid> {
         validate(&self.objects, script, joints, self.substeps, next_id)
+    }
+
+    /// The place in the script of the input that gives the object `id` names its launch.
+    fn launch_index(&self, id: ObjectId) -> Option<usize> {
+        self.script.iter().rposition(|input| {
+            input.step == 0 && input.target == id && matches!(input.action, Action::SetVelocity(_))
+        })
     }
 
     /// The place in the state's order of the object `id` names.

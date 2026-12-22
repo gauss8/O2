@@ -3,7 +3,9 @@
 
 use std::error::Error;
 
-use o2_engine::{Action, AuthoredState, Body, ObjectId, Shape, Vec3, WorldMetresPerSecond};
+use o2_engine::{
+    Action, AuthoredState, Body, Input, Invalid, ObjectId, Shape, Vec3, WorldMetresPerSecond,
+};
 
 fn named(state: &AuthoredState, name: &str) -> Option<(ObjectId, Body)> {
     state
@@ -246,4 +248,105 @@ fn tower_fall_stands_on_the_ground_with_nothing_overlapping() {
             "the ball overlaps the brick at {centre_a}"
         );
     }
+}
+
+fn velocity(x: f32, y: f32, z: f32) -> WorldMetresPerSecond {
+    WorldMetresPerSecond(Vec3::new(x, y, z))
+}
+
+fn input(step: u64, target: ObjectId, velocity: WorldMetresPerSecond) -> Input {
+    Input {
+        step,
+        target,
+        action: Action::SetVelocity(velocity),
+    }
+}
+
+#[test]
+fn a_launch_is_the_last_velocity_set_at_step_0_and_setting_it_changes_that_input_alone() {
+    let mut state = AuthoredState::tower_fall();
+    let (ball, brick) = (ObjectId(0), ObjectId(1));
+    assert_eq!(state.launch(ball), Some(velocity(12.0, 0.0, 0.0)));
+    assert_eq!(state.launch(brick), None);
+    assert_eq!(state.launch(ObjectId(29)), None);
+
+    for added in [
+        input(0, ball, velocity(5.0, 1.0, 0.0)),
+        input(1, ball, velocity(7.0, 0.0, 0.0)),
+        input(0, brick, velocity(0.0, 3.0, 0.0)),
+    ] {
+        state.add_input(added).unwrap();
+    }
+    assert_eq!(state.launch(ball), Some(velocity(5.0, 1.0, 0.0)));
+    assert_eq!(state.launch(brick), Some(velocity(0.0, 3.0, 0.0)));
+
+    let before = state.clone();
+    let set = velocity(-3.0, 0.0, 8.5);
+    state.set_launch(ball, set).unwrap();
+    assert_eq!(state.launch(ball), Some(set));
+    let expected = [
+        before.script()[0],
+        input(0, ball, set),
+        before.script()[2],
+        before.script()[3],
+    ];
+    assert_eq!(state.script(), expected);
+    assert_eq!(state.objects(), before.objects());
+    // The edit is the only difference, so setting the launch back gives the state as it was.
+    state.set_launch(ball, velocity(5.0, 1.0, 0.0)).unwrap();
+    assert_eq!(state, before);
+}
+
+#[test]
+fn a_run_started_after_a_launch_is_set_moves_the_ball_at_the_new_velocity() {
+    let ball = ObjectId(0);
+    let mut state = AuthoredState::new();
+    let (_, mut body) = named(&AuthoredState::tower_fall(), "ball").unwrap();
+    // Well above the ground, so nothing but gravity acts on it.
+    body.position.0.y = 100.0;
+    let from = body.position.0;
+    assert_eq!(state.add(body), Ok(ball));
+    state
+        .add_input(input(0, ball, velocity(12.0, 0.0, 0.0)))
+        .unwrap();
+    let old = state.start();
+    state.set_launch(ball, velocity(0.0, 0.0, -30.0)).unwrap();
+
+    let moved = |mut run: o2_engine::LiveState| {
+        run.step();
+        run.body(ball).unwrap().position.0 - from
+    };
+    let (old, new) = (moved(old), moved(state.start()));
+    // One step is 1/60 s: 0.2 m at 12 m/s and 0.5 m at 30 m/s.
+    assert!((old.x - 0.2).abs() < 1e-4 && old.z.abs() < 1e-6, "{old}");
+    assert!((new.z + 0.5).abs() < 1e-4 && new.x.abs() < 1e-6, "{new}");
+}
+
+#[test]
+fn a_refused_launch_leaves_the_state_as_it_was() {
+    let mut state = AuthoredState::tower_fall();
+    let (ball, brick, gone) = (ObjectId(0), ObjectId(1), ObjectId(29));
+    // The brick is set moving at step 1, which is no launch.
+    state
+        .add_input(input(1, brick, velocity(1.0, 0.0, 0.0)))
+        .unwrap();
+    let before = state.clone();
+    let set = velocity(1.0, 2.0, 3.0);
+    assert_eq!(state.set_launch(brick, set), Err(Invalid::NoLaunch(brick)));
+    assert_eq!(state, before);
+    assert_eq!(
+        state.set_launch(gone, set),
+        Err(Invalid::UnknownObject(gone))
+    );
+    assert_eq!(state, before);
+    assert_eq!(
+        state.set_launch(ball, velocity(0.0, f32::INFINITY, 0.0)),
+        Err(Invalid::InputNotFinite {
+            index: 0,
+            value: f32::INFINITY
+        })
+    );
+    assert_eq!(state, before);
+    assert_eq!(state.set_launch(ball, set), Ok(()));
+    assert_ne!(state, before);
 }

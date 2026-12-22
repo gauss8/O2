@@ -909,7 +909,7 @@ mod tests {
         assert_eq!(refused["applied"], json!(2));
 
         // The next number is made.
-        let x = Edit::new(Field::X, 1.5).unwrap();
+        let x = Edit::parse(Field::X, "1.5").unwrap();
         let edited = told.change(Change::Edit(ObjectId(0), x), 3);
         assert_eq!(edited["objects"][0]["x"], json!(1.5));
         assert_eq!(edited["applied"], json!(3));
