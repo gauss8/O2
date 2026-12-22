@@ -23,14 +23,15 @@ pub const GRAVITY: MetresPerSecondSquared = MetresPerSecondSquared(9.81);
 
 /// The friction coefficient of every pair of bodies, and of a body and the ground.
 const FRICTION: f32 = 0.6;
-/// How far apart two surfaces at rest may be and still get a contact point, in metres. A pair that closes
-/// on each other adds the distance it can close in one step.
+/// How near two surfaces must come within a step to get a contact, in metres: at rest, how far apart they
+/// may be and still get one. It is also how far a body's way over the rest of a step may change, at any
+/// point of the body, before it is collided again.
 const MARGIN: f32 = 0.004;
 /// Two surfaces no farther apart than this count as touching, in metres: past it, a contact point takes no
 /// new impulse once the step's last move is made, so bodies that have not met leave a step as they came.
 const TOUCH: f32 = 0.0001;
-/// How many times in a substep the bodies struck in it are looked for.
-const STRUCK_ROUNDS: u32 = 4;
+/// The most times in a substep the bodies struck in it are looked for.
+const STRUCK_ROUNDS: u32 = 16;
 /// How deep two surfaces may overlap before the solver pushes them apart, in metres.
 const ALLOWED_OVERLAP: f32 = 0.0;
 /// The fastest an overlap is pushed apart, in metres per second.
@@ -145,12 +146,13 @@ enum Form {
     Brick {
         half: Vec3,
     },
-    /// A body with a value that is not finite, a size not above zero or a rotation of no length: nothing
-    /// meets it.
+    /// A body whose position, velocity, angular velocity or rotation is not finite, whose size is not finite
+    /// and above zero, or whose rotation has no length: nothing meets it.
     Ghost,
 }
 
 /// One body as the collision sees it: at the start of a step, or where it is when it is struck within one.
+/// Over the time the collision looks ahead, it moves in a straight line by its drift.
 #[derive(Clone, Copy, Debug)]
 struct Collider {
     centre: Vec3,
@@ -178,10 +180,7 @@ fn swept(
         Form::Brick { half } => turn.abs() * half,
         Form::Ghost => Vec3::NAN,
     };
-    let spin = match form {
-        Form::Brick { half } => angular.length() * half.length() * time,
-        Form::Ball { .. } | Form::Ghost => 0.0,
-    };
+    let spin = farthest(form).map_or(0.0, |reach| angular.length() * reach * time);
     let drift = velocity * time;
     let reach = Vec3::splat(margin + drift.length() + spin);
     let collider = Collider {
@@ -196,6 +195,17 @@ fn swept(
         max: centre + extent + reach,
     };
     (collider, aabb)
+}
+
+/// How far a brick's farthest point is from its centre, which its spin moves; `None` for a ball, whose
+/// surface the collision sees the same however it is turned, so that its spin moves nothing, and for a
+/// ghost. A ball's spin is never multiplied by a reach of zero: a spin past the largest `f32` would make
+/// that product not a number.
+fn farthest(form: Form) -> Option<f32> {
+    match form {
+        Form::Brick { half } => Some(half.length()),
+        Form::Ball { .. } | Form::Ghost => None,
+    }
 }
 
 /// A box along the world's axes.
@@ -217,9 +227,12 @@ pub(crate) struct Scratch {
     bodies: Vec<solve::Body>,
     contacts: Vec<solve::Contact>,
     joints: Vec<solve::JointRow>,
-    /// Whether each body has left the box it was given, in one pass of [`meet_struck`].
-    struck: Vec<bool>,
-    /// The contacts one pass of [`meet_struck`] makes.
+    /// How each body is struck, in one round of [`meet_struck`].
+    struck: Vec<Struck>,
+    /// Each body's velocity and angular velocity when its pairs were last collided, or when it was last
+    /// struck.
+    ways: Vec<(Vec3, Vec3)>,
+    /// The contacts one round of [`meet_struck`] makes for pairs that had none.
     fresh: Vec<solve::Contact>,
 }
 
@@ -281,6 +294,7 @@ fn read_bodies(bodies: &[(ObjectId, LiveBody)], dt: f32, scratch: &mut Scratch) 
     scratch.bodies.clear();
     scratch.colliders.clear();
     scratch.boxes.clear();
+    scratch.ways.clear();
     for (_, body) in bodies {
         let (form, inv_inertia) = form_and_inertia(body.shape, body.mass.0);
         let length = body.rotation.0.length();
@@ -336,6 +350,9 @@ fn read_bodies(bodies: &[(ObjectId, LiveBody)], dt: f32, scratch: &mut Scratch) 
         );
         scratch.colliders.push(collider);
         scratch.boxes.push(aabb);
+        scratch
+            .ways
+            .push((body.velocity.0, body.angular_velocity.0));
     }
     scratch.bodies.push(solve::Body::WORLD);
 }
@@ -359,13 +376,32 @@ fn swept_now(
     )
 }
 
-/// Gives a contact to each pair that a body struck within the step now heads for, and solves it once.
+/// How a body is struck in one round of [`meet_struck`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Struck {
+    /// Its way is as it was recorded, and within its box.
+    Not,
+    /// Its way is within its box, and may differ from the recorded way by more than [`MARGIN`] at some point
+    /// of the body: an upper bound on that difference is above it.
+    Changed,
+    /// Its way has left its box.
+    Left,
+}
+
+/// Collides again the pairs of each body whose way has changed within the step, and solves every contact
+/// of such a body once more in the pass before the move.
 ///
-/// A body's box was grown for the way it moved when the step began. A body whose way over the `time`
-/// seconds left of the step now leaves that box is struck: its box is grown to hold the new way, the boxes
-/// are paired again, and each of its pairs is collided where the two bodies now are. A pair with no contact
-/// gets one; a pair with one gets the points it lacks, as [`solve::add_points`] gives them. It returns
-/// whether it made a contact, which may in turn strike a body.
+/// A body is struck where its way over the `time` seconds left of the step leaves the box it was given, which
+/// is then grown to hold the way, the boxes paired again; or where an upper bound on how far any point of the
+/// body moves otherwise than by its recorded way, the change of velocity times the time left plus the
+/// change of spin times the time left times the body's farthest reach, is above [`MARGIN`]. A ball's spin
+/// is not counted: no surface the collision sees moves with it. A struck body's way is recorded anew.
+///
+/// Each pair of a struck body that holds no contact is collided where the two bodies now are, and gets a
+/// contact if it meets. A pair that holds one is collided again where a body of it left its box, or where
+/// no point of the contact is within [`TOUCH`]; it then takes the new manifold whole, as [`solve::renew`]
+/// makes it, and a contact renewed to no points is removed. Then each contact that holds a struck body is
+/// solved, in the pairs' order. It returns whether a body was struck: the solve may strike another in turn.
 fn meet_struck(
     joints: &Joints,
     time: f32,
@@ -374,35 +410,65 @@ fn meet_struck(
     scratch: &mut Scratch,
 ) -> bool {
     scratch.struck.clear();
-    scratch.struck.resize(scratch.colliders.len(), false);
+    scratch.struck.resize(scratch.colliders.len(), Struck::Not);
     let mut any = false;
+    let mut grown = false;
     for index in 0..scratch.colliders.len() {
         let (_, way) = swept_now(&scratch.colliders, &scratch.bodies, index, time, 0.0);
-        let held = &mut scratch.boxes[index];
         // A ghost's way is not finite, and it meets nothing.
-        let finite = way.min.is_finite() && way.max.is_finite();
-        if !finite || (held.min.cmple(way.min).all() && way.max.cmple(held.max).all()) {
+        if !(way.min.is_finite() && way.max.is_finite()) {
             continue;
         }
-        held.min = held.min.min(way.min - MARGIN);
-        held.max = held.max.max(way.max + MARGIN);
-        scratch.struck[index] = true;
+        let body = &scratch.bodies[index];
+        let held = &mut scratch.boxes[index];
+        let (velocity, angular) = scratch.ways[index];
+        let change = (body.velocity - velocity).length() * time
+            + farthest(scratch.colliders[index].form).map_or(0.0, |reach| {
+                (body.angular - angular).length() * reach * time
+            });
+        scratch.struck[index] = if !(held.min.cmple(way.min).all() && way.max.cmple(held.max).all())
+        {
+            held.min = held.min.min(way.min - MARGIN);
+            held.max = held.max.max(way.max + MARGIN);
+            grown = true;
+            Struck::Left
+        } else if change > MARGIN {
+            Struck::Changed
+        } else {
+            continue;
+        };
+        scratch.ways[index] = (body.velocity, body.angular);
         any = true;
     }
     if !any {
         return false;
     }
 
-    broad::pairs(
-        &scratch.boxes,
-        &joints.joined,
-        &mut scratch.order,
-        &mut scratch.pairs,
-    );
+    if grown {
+        broad::pairs(
+            &scratch.boxes,
+            &joints.joined,
+            &mut scratch.order,
+            &mut scratch.pairs,
+        );
+    }
     scratch.fresh.clear();
     for &(a, b) in &scratch.pairs {
-        let struck = scratch.struck[a] || (b != narrow::GROUND && scratch.struck[b]);
-        if !struck {
+        let first = scratch.struck[a];
+        let second = if b == narrow::GROUND {
+            Struck::Not
+        } else {
+            scratch.struck[b]
+        };
+        if first == Struck::Not && second == Struck::Not {
+            continue;
+        }
+        let held = solve::holds(&scratch.contacts, (a, b));
+        if held
+            && first != Struck::Left
+            && second != Struck::Left
+            && solve::touches(&scratch.contacts, (a, b), &scratch.bodies)
+        {
             continue;
         }
         let now = |index: usize| swept_now(&scratch.colliders, &scratch.bodies, index, time, 0.0).0;
@@ -411,26 +477,27 @@ fn meet_struck(
         } else {
             narrow::collide(&[now(a), now(b)], (0, 1), MARGIN)
         };
-        if manifold.count == 0 {
-            continue;
-        }
-        if solve::holds(&scratch.contacts, (a, b)) {
-            solve::add_points(&mut scratch.contacts, (a, b), &manifold, &scratch.bodies);
-        } else {
+        if held {
+            solve::renew(
+                &mut scratch.contacts,
+                (a, b),
+                &manifold,
+                &mut scratch.bodies,
+                softness,
+            );
+        } else if manifold.count > 0 {
             let contact = solve::contact((a, b), &manifold, &scratch.bodies, &[], softness);
             scratch.fresh.push(contact);
         }
     }
-    if scratch.fresh.is_empty() {
-        return false;
+    if !scratch.fresh.is_empty() {
+        solve::add_contacts(&mut scratch.contacts, &mut scratch.fresh);
     }
-    solve::solve_contacts(
-        &mut scratch.fresh,
-        &mut scratch.bodies,
-        inv_h,
-        solve::Pass::Soft,
-    );
-    solve::add_contacts(&mut scratch.contacts, &mut scratch.fresh);
+    let struck = &scratch.struck;
+    solve::solve_struck(&mut scratch.contacts, &mut scratch.bodies, inv_h, |index| {
+        // The world, after the run's bodies, is never struck.
+        struck.get(index).is_some_and(|how| *how != Struck::Not)
+    });
     true
 }
 
@@ -438,8 +505,8 @@ fn meet_struck(
 ///
 /// It collides the bodies, starts each contact point and joint from its kept impulse, runs the substeps and
 /// keeps the impulses they sum to. A body struck within the step is collided again in the substep it is
-/// struck in, as [`meet_struck`] says. The result depends on its arguments' values alone, `threads` left
-/// out: any count gives the same bits.
+/// struck in, as [`meet_struck`] says, in rounds until none is struck, at most [`STRUCK_ROUNDS`]. The
+/// result depends on its arguments' values alone, `threads` left out: any count gives the same bits.
 pub(crate) fn step(
     bodies: &mut [(ObjectId, LiveBody)],
     joints: &Joints,
@@ -504,7 +571,7 @@ pub(crate) fn step(
             inv_h,
             solve::Pass::Soft,
         );
-        // A contact made here may strike a body in turn; a chain longer than the rounds is met a substep
+        // A contact solved here may strike a body in turn; a chain longer than the rounds is met a substep
         // late.
         let left = (substeps - substep) as f32 * h;
         for _ in 0..STRUCK_ROUNDS {

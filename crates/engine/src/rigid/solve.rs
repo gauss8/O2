@@ -32,8 +32,9 @@ pub(super) struct Body {
     pub(super) centre: Vec3,
     /// Whether gravity pulls on it.
     pub(super) falls: bool,
-    /// Whether a value of it is not finite, its size is not above zero or its rotation has no length: no
-    /// constraint holds it, and its rotation is left as it is.
+    /// Whether its position, velocity, angular velocity or rotation is not finite, its size is not finite
+    /// and above zero, or its rotation has no length: no constraint holds it, and its rotation is left as it
+    /// is.
     pub(super) ghost: bool,
     /// The radius, where it is a ball. A ball's surface is the same however it is turned: a contact point
     /// then stays where it is as the ball rolls, and does not ride round with it.
@@ -161,6 +162,15 @@ impl Moving {
     }
 }
 
+impl ContactPoint {
+    /// The separation now, along `normal`, of a contact whose second body has moved by `moved` against the
+    /// first since the step began, and whose points turn by `turn_a` and `turn_b`.
+    fn separation(&self, (moved, turn_a, turn_b): (Vec3, Mat3, Mat3), normal: Vec3) -> f32 {
+        let anchors = turn_b * self.local_b - turn_a * self.local_a;
+        (moved + anchors).dot(normal) + self.base
+    }
+}
+
 /// One contact point as the solve holds it.
 #[derive(Clone, Copy, Debug, Default)]
 struct ContactPoint {
@@ -196,10 +206,6 @@ pub(super) struct Contact {
     softness: Softness,
     /// Whether each body's points turn with it: not a ball's.
     turns: (bool, bool),
-    /// For two balls, the way from the first's centre to the second's when the step began and the sum of
-    /// their radii: the distance between their surfaces is then worked out anew each substep, where the
-    /// distance along the step's first normal would bring two balls that pass each other into contact.
-    balls: Option<(Vec3, f32)>,
     count: usize,
     points: [ContactPoint; 4],
 }
@@ -207,16 +213,55 @@ pub(super) struct Contact {
 impl Contact {
     /// Adds each point's summed impulse to `kept`.
     pub(super) fn keep(&self, kept: &mut Vec<KeptContact>) {
+        kept.extend(self.kept_points());
+    }
+
+    /// Each point's summed impulse, in the points' order.
+    fn kept_points(&self) -> impl Iterator<Item = KeptContact> {
+        self.points[..self.count].iter().map(|point| KeptContact {
+            a: self.pair.0,
+            b: self.pair.1,
+            id: point.id,
+            normal: point.normal_impulse,
+            friction: self.tangents[0] * point.tangent_impulse[0]
+                + self.tangents[1] * point.tangent_impulse[1],
+        })
+    }
+
+    /// How far the second body has moved against the first since the step began, and the turn of each
+    /// body's points.
+    fn frame(&self, bodies: &[Body]) -> (Vec3, Mat3, Mat3) {
+        let turn = |turns: bool, body: usize| {
+            if turns {
+                bodies[body].turn
+            } else {
+                Mat3::IDENTITY
+            }
+        };
+        (
+            bodies[self.b].delta - bodies[self.a].delta,
+            turn(self.turns.0, self.a),
+            turn(self.turns.1, self.b),
+        )
+    }
+
+    /// Applies each point's summed impulse, times `scale`, to the two bodies.
+    fn apply(&self, bodies: &mut [Body], scale: f32) {
+        let mut moving = self.moving(bodies);
         for point in &self.points[..self.count] {
-            kept.push(KeptContact {
-                a: self.pair.0,
-                b: self.pair.1,
-                id: point.id,
-                normal: point.normal_impulse,
-                friction: self.tangents[0] * point.tangent_impulse[0]
-                    + self.tangents[1] * point.tangent_impulse[1],
-            });
+            moving.push(self.normal, &point.normal, point.normal_impulse * scale);
+            moving.push(
+                self.tangents[0],
+                &point.tangents[0],
+                point.tangent_impulse[0] * scale,
+            );
+            moving.push(
+                self.tangents[1],
+                &point.tangents[1],
+                point.tangent_impulse[1] * scale,
+            );
         }
+        self.store(&moving, bodies);
     }
 
     fn moving(&self, bodies: &[Body]) -> Moving {
@@ -262,10 +307,17 @@ fn contact_point(
     let inv_mass = body_a.inv_mass + body_b.inv_mass;
     let moved = body_b.delta - body_a.delta;
     // Each body is held at the point of its own surface, half the separation to its side of the point:
-    // friction then turns it about its surface, however far apart the two still are.
+    // friction then turns it about its surface, however far apart the two still are. A ball is held at its
+    // surface along the normal: a normal taken where the two will meet need not point at the other now.
     let half_way = normal * (found.separation * 0.5);
-    let r_a = found.point - half_way - (body_a.centre + body_a.delta);
-    let r_b = found.point + half_way - (body_b.centre + body_b.delta);
+    let r_a = body_a.ball.map_or(
+        found.point - half_way - (body_a.centre + body_a.delta),
+        |radius| normal * radius,
+    );
+    let r_b = body_b.ball.map_or(
+        found.point + half_way - (body_b.centre + body_b.delta),
+        |radius| normal * -radius,
+    );
     let normal_row = Row::new(normal, r_a, r_b, body_a, body_b);
     let rows = [
         Row::new(tangents[0], r_a, r_b, body_a, body_b),
@@ -339,10 +391,6 @@ pub(super) fn contact(
             softness.ground
         },
         turns: (body_a.ball.is_none(), body_b.ball.is_none()),
-        balls: body_a
-            .ball
-            .zip(body_b.ball)
-            .map(|(radius_a, radius_b)| (body_b.centre - body_a.centre, radius_a + radius_b)),
         count: manifold.count,
         points: [ContactPoint::default(); 4],
     };
@@ -405,38 +453,77 @@ pub(super) fn holds(contacts: &[Contact], pair: (usize, usize)) -> bool {
         .is_ok()
 }
 
-/// Gives the contact of `pair`, which `contacts` hold, each point of `manifold` that features made which
-/// have made none of its points, while it holds fewer than four. `manifold` is of the two bodies where they
-/// now are.
+/// Whether the contact of `pair`, which `contacts` hold, has a point no farther apart now than [`TOUCH`].
+pub(super) fn touches(contacts: &[Contact], pair: (usize, usize), bodies: &[Body]) -> bool {
+    let Ok(at) = contacts.binary_search_by(|contact| contact.pair.cmp(&pair)) else {
+        return false;
+    };
+    let contact = &contacts[at];
+    let frame = contact.frame(bodies);
+    contact.points[..contact.count]
+        .iter()
+        .any(|point| point.separation(frame, contact.normal) <= TOUCH)
+}
+
+/// Makes the contact of `pair`, which `contacts` hold, anew from `manifold`, of the two bodies where they
+/// now are, or removes it where the manifold holds no point.
 ///
-/// It takes a point only while the manifold's normal is its own, to the bit, since its points are solved
-/// along that: the ground's contact always does, and two bodies' contact once either has turned does not.
-pub(super) fn add_points(
-    contacts: &mut [Contact],
+/// It first takes back from the two bodies the summed impulse of each of the contact's points, along its
+/// normal and tangents: all it has applied in this substep. The new contact's normal and points are the
+/// manifold's, each point starting from the summed impulse of the point of the same feature id the contact
+/// held, and the impulse of the points the manifold lacks shared evenly among its points of new feature
+/// ids. It then applies those along the new normal and tangents.
+pub(super) fn renew(
+    contacts: &mut Vec<Contact>,
     pair: (usize, usize),
     manifold: &Manifold,
-    bodies: &[Body],
+    bodies: &mut [Body],
+    softness: &ContactSoftness,
 ) {
     let Ok(at) = contacts.binary_search_by(|contact| contact.pair.cmp(&pair)) else {
         return;
     };
-    let contact = &mut contacts[at];
-    if manifold.normal != contact.normal {
+    let held = contacts[at];
+    held.apply(bodies, -1.0);
+    if manifold.count == 0 {
+        contacts.remove(at);
         return;
     }
-    let (body_a, body_b) = (&bodies[contact.a], &bodies[contact.b]);
-    let along = (contact.normal, contact.tangents);
-    for found in &manifold.points[..manifold.count] {
-        let held = contact.points[..contact.count]
-            .iter()
-            .any(|point| point.id == found.id);
-        if held || contact.count == contact.points.len() {
-            continue;
+    let found = &manifold.points[..manifold.count];
+    let mut kept = [KeptContact {
+        a: pair.0,
+        b: pair.1,
+        id: 0,
+        normal: 0.0,
+        friction: Vec3::ZERO,
+    }; 4];
+    let (mut dropped_normal, mut dropped_friction) = (0.0, Vec3::ZERO);
+    for point in held.kept_points() {
+        if !found.iter().any(|new| new.id == point.id) {
+            dropped_normal += point.normal;
+            dropped_friction += point.friction;
         }
-        contact.points[contact.count] = contact_point(found, along, body_a, body_b, None);
-        contact.count += 1;
     }
-    contact.points[..contact.count].sort_unstable_by_key(|point| point.id);
+    let gained = found
+        .iter()
+        .filter(|new| !held.points[..held.count].iter().any(|old| old.id == new.id))
+        .count();
+    let share = if gained > 0 { 1.0 / gained as f32 } else { 0.0 };
+    for (slot, new) in kept.iter_mut().zip(found) {
+        *slot = held
+            .kept_points()
+            .find(|old| old.id == new.id)
+            .unwrap_or(KeptContact {
+                a: pair.0,
+                b: pair.1,
+                id: new.id,
+                normal: dropped_normal * share,
+                friction: dropped_friction * share,
+            });
+    }
+    let renewed = contact(pair, manifold, bodies, &kept[..found.len()], softness);
+    renewed.apply(bodies, 1.0);
+    contacts[at] = renewed;
 }
 
 /// Moves the contacts of `fresh`, each of a pair `contacts` does not hold, into `contacts`, and puts them
@@ -449,21 +536,7 @@ pub(super) fn add_contacts(contacts: &mut Vec<Contact>, fresh: &mut Vec<Contact>
 /// Applies each contact point's summed impulse to its two bodies.
 pub(super) fn apply_kept_contacts(contacts: &[Contact], bodies: &mut [Body]) {
     for contact in contacts {
-        let mut moving = contact.moving(bodies);
-        for point in &contact.points[..contact.count] {
-            moving.push(contact.normal, &point.normal, point.normal_impulse);
-            moving.push(
-                contact.tangents[0],
-                &point.tangents[0],
-                point.tangent_impulse[0],
-            );
-            moving.push(
-                contact.tangents[1],
-                &point.tangents[1],
-                point.tangent_impulse[1],
-            );
-        }
-        contact.store(&moving, bodies);
+        contact.apply(bodies, 1.0);
     }
 }
 
@@ -481,11 +554,7 @@ pub(super) enum Pass {
     LastRigid,
 }
 
-/// Solves each contact once, in order: every point's normal, then every point's friction.
-///
-/// In every pass a point still apart is solved rigidly toward closing no faster than its separation times
-/// `inv_h`, one over the substep; a normal impulse never pulls; and friction stays within the friction
-/// coefficient times the point's normal impulse.
+/// Solves each contact once, in order, as [`solve_contact`] does.
 pub(super) fn solve_contacts(
     contacts: &mut [Contact],
     bodies: &mut [Body],
@@ -493,78 +562,85 @@ pub(super) fn solve_contacts(
     pass: Pass,
 ) {
     for contact in contacts {
-        let mut moving = contact.moving(bodies);
-        let turn = |turns: bool, body: usize| {
-            if turns {
-                bodies[body].turn
-            } else {
-                Mat3::IDENTITY
-            }
-        };
-        let (turn_a, turn_b) = (
-            turn(contact.turns.0, contact.a),
-            turn(contact.turns.1, contact.b),
-        );
-        let moved = bodies[contact.b].delta - bodies[contact.a].delta;
-        let normal = contact.normal;
-        let softness = contact.softness;
-        for point in &mut contact.points[..contact.count] {
-            let separation = match contact.balls {
-                Some((apart, radii)) => (apart + moved).length() - radii,
-                None => {
-                    let anchors = turn_b * point.local_b - turn_a * point.local_a;
-                    (moved + anchors).dot(normal) + point.base
-                }
-            };
-            let (bias, mass_scale, impulse_scale) = if separation > 0.0 {
-                (separation * inv_h, 1.0, 0.0)
-            } else if pass == Pass::Soft {
-                let overlap = (separation + ALLOWED_OVERLAP).min(0.0);
-                (
-                    (softness.bias_rate * overlap).max(-PUSH_OUT),
-                    softness.mass_scale,
-                    softness.impulse_scale,
-                )
-            } else {
-                (0.0, 1.0, 0.0)
-            };
-            let speed = moving.speed(normal, &point.normal);
-            let impulse = -point.normal_mass * mass_scale * (speed + bias)
-                - impulse_scale * point.normal_impulse;
-            let mut summed = (point.normal_impulse + impulse).max(0.0);
-            if pass == Pass::LastRigid && separation > TOUCH {
-                summed = summed.min(point.normal_impulse);
-            }
-            moving.push(normal, &point.normal, summed - point.normal_impulse);
-            point.normal_impulse = summed;
-        }
-        for point in &mut contact.points[..contact.count] {
-            let speed = [
-                moving.speed(contact.tangents[0], &point.tangents[0]),
-                moving.speed(contact.tangents[1], &point.tangents[1]),
-            ];
-            let [xx, xy, yy] = point.tangent_mass;
-            let mut summed = [
-                point.tangent_impulse[0] - (xx * speed[0] + xy * speed[1]),
-                point.tangent_impulse[1] - (xy * speed[0] + yy * speed[1]),
-            ];
-            let most = FRICTION * point.normal_impulse;
-            let size = summed[0].hypot(summed[1]);
-            if size > most {
-                let scale = if size > 0.0 { most / size } else { 0.0 };
-                summed = [summed[0] * scale, summed[1] * scale];
-            }
-            for axis in 0..2 {
-                moving.push(
-                    contact.tangents[axis],
-                    &point.tangents[axis],
-                    summed[axis] - point.tangent_impulse[axis],
-                );
-            }
-            point.tangent_impulse = summed;
-        }
-        contact.store(&moving, bodies);
+        solve_contact(contact, bodies, inv_h, pass);
     }
+}
+
+/// Solves once, in order, in the pass before the substep's move, each contact that holds a body `struck`
+/// names by its place.
+pub(super) fn solve_struck(
+    contacts: &mut [Contact],
+    bodies: &mut [Body],
+    inv_h: f32,
+    struck: impl Fn(usize) -> bool,
+) {
+    for contact in contacts {
+        if struck(contact.a) || struck(contact.b) {
+            solve_contact(contact, bodies, inv_h, Pass::Soft);
+        }
+    }
+}
+
+/// Solves a contact once: every point's normal, then every point's friction.
+///
+/// In every pass a point still apart is solved rigidly toward closing no faster than its separation times
+/// `inv_h`, one over the substep; a normal impulse never pulls; and friction stays within the friction
+/// coefficient times the point's normal impulse.
+fn solve_contact(contact: &mut Contact, bodies: &mut [Body], inv_h: f32, pass: Pass) {
+    let mut moving = contact.moving(bodies);
+    let frame = contact.frame(bodies);
+    let normal = contact.normal;
+    let softness = contact.softness;
+    for point in &mut contact.points[..contact.count] {
+        let separation = point.separation(frame, normal);
+        let (bias, mass_scale, impulse_scale) = if separation > 0.0 {
+            (separation * inv_h, 1.0, 0.0)
+        } else if pass == Pass::Soft {
+            let overlap = (separation + ALLOWED_OVERLAP).min(0.0);
+            (
+                (softness.bias_rate * overlap).max(-PUSH_OUT),
+                softness.mass_scale,
+                softness.impulse_scale,
+            )
+        } else {
+            (0.0, 1.0, 0.0)
+        };
+        let speed = moving.speed(normal, &point.normal);
+        let impulse =
+            -point.normal_mass * mass_scale * (speed + bias) - impulse_scale * point.normal_impulse;
+        let mut summed = (point.normal_impulse + impulse).max(0.0);
+        if pass == Pass::LastRigid && separation > TOUCH {
+            summed = summed.min(point.normal_impulse);
+        }
+        moving.push(normal, &point.normal, summed - point.normal_impulse);
+        point.normal_impulse = summed;
+    }
+    for point in &mut contact.points[..contact.count] {
+        let speed = [
+            moving.speed(contact.tangents[0], &point.tangents[0]),
+            moving.speed(contact.tangents[1], &point.tangents[1]),
+        ];
+        let [xx, xy, yy] = point.tangent_mass;
+        let mut summed = [
+            point.tangent_impulse[0] - (xx * speed[0] + xy * speed[1]),
+            point.tangent_impulse[1] - (xy * speed[0] + yy * speed[1]),
+        ];
+        let most = FRICTION * point.normal_impulse;
+        let size = summed[0].hypot(summed[1]);
+        if size > most {
+            let scale = if size > 0.0 { most / size } else { 0.0 };
+            summed = [summed[0] * scale, summed[1] * scale];
+        }
+        for axis in 0..2 {
+            moving.push(
+                contact.tangents[axis],
+                &point.tangents[axis],
+                summed[axis] - point.tangent_impulse[axis],
+            );
+        }
+        point.tangent_impulse = summed;
+    }
+    contact.store(&moving, bodies);
 }
 
 /// One ball joint as the solve holds it.
