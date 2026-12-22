@@ -386,12 +386,14 @@ The solver's own words arrive with its design and are added then.
 - **editor** — `crates/editor`, the workspace of #207 on the spike of #170: one Tauri window with a toolbar, an outliner
   and an inspector beside a viewport, and its standalone mode, which runs the viewport with no Tauri. See
   `docs/design/editor.md`.
+- **front view** — the outline of an object's body seen along -z, which the viewport fills and a click picks by. A
+  brick's is its turned box's outline, a ball's the square around it. `FrontView` in `crates/editor/src/scene.rs`.
 - **viewport** — the native Vulkan window, a child of the editor's window, placed over the workspace's empty element
   between the outliner and the inspector, that draws the scene's objects in authored order.
 - **outliner** — the React panel at the left of the editor, a listbox of the scene's objects, whose click or arrow keys
   select one, and which holds the controls that add, duplicate, delete, move and rename an object.
 - **inspector** — the React and TypeScript panel at the right of the editor, which shows and edits the selected object's
-  fields.
+  position, rotation, size and launch.
 - **GPU owner** — `crates/gpu`, package `o2-gpu` (#324): the one owner of the Vulkan loader, instance, debug messenger,
   device and queue, and of at most one window's surface, swapchains and frames. It declares `ash` and `gpu-allocator`
   alone, and holds `unsafe` for Vulkan. See `docs/design/editor.md`, section 2.
@@ -411,6 +413,8 @@ The solver's own words arrive with its design and are added then.
 - **numbered change** — a request of the editor's panels that carries a number from one counter: a selection, a step of the selection, an add,
   a duplicate, a delete, a rename, a move or an edit of one field. The scene makes it only when its number is above the last one it
   noted, and answers each with one `scene` event.
+- **launch** — the velocity the script gives an object at step 0, by the last input of that step that targets it.
+  `AuthoredState::launch` in the engine crate.
 - **live state** — what the simulation makes from the authored state: every body's position, velocity and angular
   velocity, and a run's joints, substep count, kept impulses and thread count (`docs/design/rigid-solver.md`). It is
   never edited, only made again on Reset. `LiveState` in the engine crate.

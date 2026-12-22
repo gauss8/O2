@@ -161,7 +161,7 @@ export function App() {
       .answered.then(() => note("change", null))
       .catch((cause: unknown) => note("change", notChanged(String(cause))));
   };
-  // The inspector shows a rejected command under its fields; one that reaches the scene clears the toolbar's
+  // The inspector shows a rejected command under its field; one that reaches the scene clears the toolbar's
   // line for a command rejected before it, as the outliner's do.
   const changeField: SendChange = (command, args) => {
     const sent = change(command, args);

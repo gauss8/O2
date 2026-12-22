@@ -49,7 +49,7 @@ pub use live::{LiveBody, LiveState, TIME_STEP};
 pub use playback::{MAX_STEPS_PER_FRAME, Playback};
 pub use rigid::{GRAVITY, MAX_THREADS};
 pub use units::{
-    BodyMetres, BodyToWorld, Kilograms, Metres, MetresPerSecondSquared, WorldMetres,
+    BodyMetres, BodyToWorld, Kilograms, Metres, MetresPerSecondSquared, WorldDegrees, WorldMetres,
     WorldMetresPerSecond, WorldRadiansPerSecond,
 };
 
