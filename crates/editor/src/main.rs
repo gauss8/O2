@@ -194,9 +194,9 @@ impl Inbox {
             .map_err(|error| format!("the viewport has stopped: {error}"))
     }
 
-    /// Sends one numbered change to the authored state. The scene makes it once, and the outline that
-    /// answers it carries the last number the scene noted: `number` where the change is made or the
-    /// authored state refuses it.
+    /// Sends one numbered change, of the authored state or the selection. The scene makes it once, and the
+    /// outline that answers it carries the last number the scene noted: `number` where the change is made
+    /// or refused.
     fn change(&self, change: Change, number: EditNumber) -> Result<(), String> {
         self.send(Message::Scene(Request::Change(change, number)))
     }
@@ -209,14 +209,14 @@ fn toward(step: i32) -> Result<Toward, String> {
 
 /// Selects object `id`, or nothing for `null`.
 #[tauri::command]
-fn select(inbox: State<'_, Inbox>, id: Option<ObjectId>) -> Result<(), String> {
-    inbox.send(Message::Scene(Request::Select(id)))
+fn select(inbox: State<'_, Inbox>, id: Option<ObjectId>, number: EditNumber) -> Result<(), String> {
+    inbox.change(Change::Select(id), number)
 }
 
 /// Moves the selection one object along the authored order: `step` is -1 for the previous, +1 for the next.
 #[tauri::command]
-fn move_selection(inbox: State<'_, Inbox>, step: i32) -> Result<(), String> {
-    inbox.send(Message::Scene(Request::MoveSelection(toward(step)?)))
+fn move_selection(inbox: State<'_, Inbox>, step: i32, number: EditNumber) -> Result<(), String> {
+    inbox.change(Change::Step(toward(step)?), number)
 }
 
 /// Adds a new object of `kind`, `brick` or `ball`, where the camera looks, and selects it. An unknown kind is

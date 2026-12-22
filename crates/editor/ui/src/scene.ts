@@ -24,14 +24,16 @@ export interface ObjectOutline {
 }
 
 /**
- * Every object in the authored order, the selection, whether the scripted motion is on, and the number of the
- * last change Rust noted, made or refused (0 for none).
+ * Every object in the authored order, the selection, whether the scripted motion is on, the number of the
+ * last change Rust noted, made or refused (0 for none), and why the last change to the authored state was
+ * refused, null where it was made. A change of the selection leaves that reason as it was.
  */
 export interface Outline {
   objects: ObjectOutline[];
   selected: ObjectId | null;
   animate: boolean;
   applied: number;
+  refused: string | null;
 }
 
 /** An authored field, as the `set_field` command names it. */
@@ -42,17 +44,21 @@ export const FIELDS: Field[] = ["x", "y", "width", "height"];
 
 export const LABELS: Record<Field, string> = { x: "X", y: "Y", width: "Width", height: "Height" };
 
-/** One numbered change on its way to Rust. */
+/** One numbered change, of the authored state or the selection, on its way to Rust. */
 export interface Sent {
   /** The change's number: an outline whose `applied` is at least this holds the change, or its refusal. */
   number: number;
-  /** Settles when the command is answered: rejected where it was refused or did not reach the render thread. */
+  /**
+   * Settles when the command is answered: resolved where the change reached the render thread, which says
+   * nothing of whether the scene made it; rejected where the command refused it or could not send it.
+   */
   answered: Promise<void>;
 }
 
 /**
- * Sends one numbered change to the scene, as its command and the command's arguments but the number. The
- * change takes the next number of the panels' one counter, and is sent once every change before it has been
- * answered, so Rust receives the changes in number order.
+ * Sends one numbered change to the scene, of the authored state or the selection, as its command and the
+ * command's arguments but the number. The change takes the next number of the panels' one counter, and is
+ * sent once the command of every change before it has been answered, so Rust receives the changes in number
+ * order.
  */
 export type SendChange = (command: string, args: Record<string, unknown>) => Sent;

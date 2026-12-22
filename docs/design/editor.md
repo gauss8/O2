@@ -40,7 +40,7 @@ no Tauri, for the timing comparison. Its version is the editor crate's package v
   brick, Add ball, Duplicate, Delete, Move up and Move down: the last four are disabled with nothing selected, and all
   six until the first `scene` event. F2 or a double click renames a row in place: Enter sends the rename unless the text
   is empty or unchanged; Escape or leaving the field cancels, and while the field is open its keys stop at the field.
-  Delete on the focused list deletes the selection. An empty scene shows the line "The scene holds no object. Add a
+  Delete on the focused list deletes the selection. Duplicate, Delete, Move up, Move down, the Delete and F2 keys and a rename's Enter do nothing until the outline on screen answers every number the panels have sent: the press is dropped, not held, and the buttons are not dimmed meanwhile; the rename's field stays open with its text. A number whose command was rejected (a value `set_field` refuses, say) is not waited for, since it never reached the scene. A double click opens its row's field at once: it names the row, not the selection. An empty scene shows the line "The scene holds no object. Add a
   brick or a ball."
 - The inspector (`Inspector.tsx`) shows the selected object's X, Y, Width and Height: the position's x and y, and a
   brick's x and y half extents doubled; for a ball, either Width or Height sets the radius to half the value. It has no
@@ -48,28 +48,30 @@ no Tauri, for the timing comparison. Its version is the editor crate's package v
   or a width or height under 0.01, is refused with its reason in red under the fields, which stays until that field is
   accepted or edited again. The fields are disabled while nothing is selected.
 - The toolbar holds Play, Pause, Step and Reset, present and disabled, each titled "<name>: playback is not built yet",
-  and #170's Animate toggle. Disabled controls are dimmed and take no focus.
+  and #170's Animate toggle. Disabled controls are dimmed and take no focus. While the outline holds a refusal, the status shows "The scene was not changed: REASON"; a later change to the authored state that is made clears it.
 - The platform owner (`o2-platform`, `crates/platform`, #324) owns the viewport's winit window: a child window
   (`WS_CHILD`) of Tauri's window, with no caption or border, made on the render thread by `ViewportWindow::child`, which
   refuses a parent that is gone. Its `SetWindowPos` places it over the React element, above the webview.
 - The render thread owns the child window, every Vulkan object, the scene and its selection, and the viewport's input.
   The selection is one object's id or none, owned by the scene on that thread; the outline the panels show is the scene's,
   and React only mirrors it.
-- Commands from React reach the render thread as Tauri commands that queue a message for it and never wait on it:
-  `select`, `move_selection`, `set_field`, `toggle_animate`, `set_viewport_rect` and `request_scene`, and
-  `add_object`, `duplicate_object`, `delete_object`, `rename_object` and `move_object`. Each of the five carries its number. A numbered change is an add, a duplicate, a delete, a rename, a
-  move or an edit of one field. The scene makes it once, only when its number is above the last one it noted; it notes
-  the number whether the authored state takes or refuses the change, and answers every numbered change, one whose
-  number is not new included, with one `scene` event. React keeps one counter and one send queue for them, from the
-  outliner and the inspector, seeded from the outline's `applied`, which is the last number the scene noted. The render thread
-  drains its queue each frame.
+- Commands from React reach the render thread as Tauri commands that queue a message for it and never wait on it.
+  Eight carry a number from one counter: `select`, `move_selection`, `set_field`, `add_object`, `duplicate_object`,
+  `delete_object`, `rename_object` and `move_object`. `toggle_animate`, `set_viewport_rect` and `request_scene` carry
+  none. A numbered change is a selection, a step of the selection, an add, a duplicate, a delete, a rename, a move or an
+  edit of one field. The scene makes it once, only when its number is above the last one it noted; it notes the number
+  whether the authored state takes or refuses the change, and answers every numbered change, one whose number is not
+  new included, with one `scene` event. React keeps one counter and one send queue for them, from the outliner and the
+  inspector, seeded from the outline's `applied`, which is the last number the scene noted, so Rust receives them in
+  number order. The render thread drains its queue each frame.
 - Events from the render thread reach React as two Tauri events: `scene` (the outline, the selection and Animate's
-  state; sent on `request_scene`, after a selection change and after each numbered change, accepted or refused) and
+  state; sent on `request_scene`, once for each numbered change (made, refused, or its number not new), after a click in the viewport that changes the selection, and after Animate is toggled) and
   `viewport-focus` (whether the viewport has the keyboard; sent when it changes, and on `request_scene`). The outline
   holds each object's id, name, kind (`brick` or `ball`), x, y, width, height and hue, in authored order, with
-  `applied`. Nothing is sent per frame. Until the first
+  `applied` and `refused`: the reason the last change to the authored state was refused, or null once one is made. A selection request, a number that is not new, a viewport click and Animate leave `refused` as it was. Nothing is sent per frame. Until the first
   `scene` event arrives, the panels send `request_scene` again once a second, since a queued request reports no failure
   to deliver its answer.
+- Known limit: a click in the viewport carries no number, so until its outline arrives the panels show the old selection; a selection request still waiting in the panels' queue reaches Rust after a viewport click made meanwhile, and then decides the selection.
 - Permissions: `crates/editor/capabilities/default.json` grants the window `main` only `core:event:default`, which
   Tauri 2.13 needs before the webview may listen to an event. The app's own commands need no permission while the app
   defines no ACL manifest.
@@ -213,7 +215,7 @@ look for:
    copy with F2 and delete the original; after each action the outliner's rows match what the viewport shows.
 9. **One object in three places.** Without `--empty`: click a row and the same object is outlined in the viewport and
    shown in the inspector; click an object in the viewport and its row is selected; Move up and Move down move the row
-   one place and keep it selected.
+   one place and keep it selected. Then press ArrowDown and Delete at once: the object that was selected before the step is never deleted; the next one goes, or none does.
 
 Steps 8 and 9 are the dev's, tracked in issue #228.
 

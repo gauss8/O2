@@ -408,8 +408,8 @@ The solver's own words arrive with its design and are added then.
   See `docs/design/editor.md`, section 5.
 - **authored order** — the order `AuthoredState::objects()` gives the scene's objects: the outliner lists them in it, the
   viewport draws them in it, and the arrow keys step through it. `AuthoredState::place` moves an object within it.
-- **numbered change** — an edit of the editor's scene that carries a number from one counter: an add, a duplicate, a
-  delete, a rename, a move or an edit of one field. The scene makes it only when its number is above the last one it
+- **numbered change** — a request of the editor's panels that carries a number from one counter: a selection, a step of the selection, an add,
+  a duplicate, a delete, a rename, a move or an edit of one field. The scene makes it only when its number is above the last one it
   noted, and answers each with one `scene` event.
 - **live state** — what the simulation makes from the authored state: every body's position, velocity and angular
   velocity, and a run's joints, substep count, kept impulses and thread count (`docs/design/rigid-solver.md`). It is
